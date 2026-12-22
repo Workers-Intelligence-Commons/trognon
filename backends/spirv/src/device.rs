@@ -119,7 +119,8 @@ impl Device {
     pub fn buffer(&self, bytes: usize) -> Result<Buffer> {
         let raw = &self.raw;
         let mut info = vk::BufferCreateInfo::new();
-        info.size = bytes.max(4) as u64;
+        // Kernels read small numbers by words of 32 bits, so the last word has to be whole.
+        info.size = bytes.max(1).next_multiple_of(4) as u64;
         info.usage = vk::STORAGE_BUFFER_USAGE;
         // From here on, dropping `buffer` gives back what was taken.
         let mut buffer = Buffer {

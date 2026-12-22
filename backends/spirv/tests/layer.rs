@@ -834,7 +834,7 @@ fn follows_the_references(
     let mut told = BTreeMap::new();
     for (i, id) in program.results.iter().enumerate() {
         let value = &program.values[*id];
-        let mut read = vec![0; (value.row * value.rows * value.kind.bytes()) as usize];
+        let mut read = vec![0; (value.row * value.rows * value.kind.bits() / 8) as usize];
         runner.read(i, &mut read);
         let far = distance(&exact[*id], &numbers(value.kind, &read));
         let accepted = 2.0 * distance(&exact[*id], &rounded[*id]);
@@ -961,8 +961,30 @@ fn a_whole_model_follows_the_references_for_several_tokens() {
     model_follows(16, ALL);
 }
 
+/// The same program with matrices of small numbers. Those of the experts have 4 bits
+/// and the others 8, except `search_keys`, which the program changes.
+fn with_small_matrices(text: &str) -> String {
+    let small = |line: &str| {
+        let matrix = line
+            .strip_prefix("give ")
+            .and_then(|l| l.split_once(" half 16 x "));
+        let Some((name, rows)) = matrix.filter(|m| m.0 != "search_keys") else {
+            return format!("{line}\n");
+        };
+        let kind = match name {
+            "first" | "second" => "eighth",
+            _ => "quarter",
+        };
+        let powers = rows.parse::<u32>().unwrap() / 32;
+        format!(
+            "give {name}_powers power 16 x {powers}\ngive {name} {kind} 16 x {rows} scaled by {name}_powers\n"
+        )
+    };
+    text.lines().map(small).collect()
+}
+
 /// The time of the layer at its real size, or of another one with BLOCK=experts or BLOCK=chosen. It
-/// says nothing of what is right.
+/// has matrices of small numbers with SMALL=1. The measurement says nothing of what is right.
 #[test]
 #[ignore = "a measurement"]
 fn measure_the_layer() {
@@ -998,6 +1020,10 @@ fn measure_the_layer() {
         Ok("experts") => experts.text(),
         Ok("chosen") => chosen.text(),
         _ => sizes.text(),
+    };
+    let text = match std::env::var("SMALL") {
+        Ok(_) => with_small_matrices(&text),
+        _ => text,
     };
     let workshop = Workshop::open(Device::open().unwrap(), &folder).unwrap();
     let program = Known::own().read(&text).unwrap();

@@ -29,6 +29,11 @@
 //! ask c = 0                                 second line gives its first column. Alone, the values here
 //! ```
 //!
+//! `memory right eighth4 16 x 49152 scaled by powers` is a value of numbers of 4 bits, read four at a
+//! time, and `quarter4` stands for numbers of 8 bits. The 4 is left out when they are read one at a
+//! time. `memory powers power 16 x 1536`, on a line before, holds their powers of two. The kernels
+//! receive numbers of 16 bits, already multiplied by these powers.
+//!
 //! `in turn` means that each thread in turn has four numbers side by side.
 
 use crate::{
@@ -76,7 +81,19 @@ pub enum Kind {
     Half,
     /// Numbers of 16 bits, read and written four at a time.
     Half4,
+    /// Numbers of 8 bits, one by one. Each group of [`SHARED`] numbers shares a power of two.
+    /// Kernels only read them, and receive them as numbers of 16 bits.
+    Quarter,
+    Quarter4,
+    /// The same with 4 bits.
+    Eighth,
+    Eighth4,
+    /// Powers of two, in 8 bits.
+    Power,
 }
+
+/// How many numbers that follow one another in a column share the same power of two.
+pub const SHARED: u32 = 32;
 
 impl Kind {
     pub fn name(self) -> &'static str {
@@ -85,18 +102,52 @@ impl Kind {
             Kind::Whole => "whole",
             Kind::Half => "half",
             Kind::Half4 => "half4",
+            Kind::Quarter => "quarter",
+            Kind::Quarter4 => "quarter4",
+            Kind::Eighth => "eighth",
+            Kind::Eighth4 => "eighth4",
+            Kind::Power => "power",
         }
     }
 
-    pub fn bytes(self) -> u32 {
+    /// The type that a kernel receives when it reads numbers of this type.
+    pub fn read_as(self) -> Kind {
         match self {
-            Kind::Single | Kind::Whole => 4,
-            Kind::Half | Kind::Half4 => 2,
+            Kind::Quarter | Kind::Eighth => Kind::Half,
+            Kind::Quarter4 | Kind::Eighth4 => Kind::Half4,
+            kind => kind,
+        }
+    }
+
+    /// Whether its numbers have to be multiplied by a power of two.
+    pub fn is_scaled(self) -> bool {
+        self.read_as() != self
+    }
+
+    /// The same numbers, read as many at a time as `kind`.
+    pub fn like(self, kind: Kind) -> Kind {
+        match (self, kind.together()) {
+            (Kind::Half, 4) => Kind::Half4,
+            (Kind::Quarter, 4) => Kind::Quarter4,
+            (Kind::Eighth, 4) => Kind::Eighth4,
+            _ => self,
+        }
+    }
+
+    pub fn bits(self) -> u32 {
+        match self {
+            Kind::Single | Kind::Whole => 32,
+            Kind::Half | Kind::Half4 => 16,
+            Kind::Quarter | Kind::Quarter4 | Kind::Power => 8,
+            Kind::Eighth | Kind::Eighth4 => 4,
         }
     }
 
     pub fn together(self) -> u32 {
-        if self == Kind::Half4 { 4 } else { 1 }
+        match self {
+            Kind::Half4 | Kind::Quarter4 | Kind::Eighth4 => 4,
+            _ => 1,
+        }
     }
 }
 
@@ -122,6 +173,8 @@ pub struct Value<N = u32> {
     pub row: N,
     /// Whole numbers are all below this one.
     pub below: Option<N>,
+    /// The name of the value that holds its powers of two, when it needs some.
+    pub scaled: Option<String>,
 }
 
 /// Where a kernel finds, or puts, one of its values.
@@ -315,6 +368,7 @@ impl<N, M> Change<'_, N, M> {
                 kind: v.kind,
                 row: (self.size)(&v.row)?,
                 below,
+                scaled: v.scaled.as_ref().map(|s| (self.value)(s)),
             })
         };
         let link = |l: &Link| {
@@ -580,11 +634,21 @@ impl<N: Size> Schedule<N> {
         if self.value(&name).is_ok() {
             return Err(NameTaken(name).into());
         }
-        let kinds = [Kind::Single, Kind::Whole, Kind::Half, Kind::Half4];
+        let kinds = [
+            Kind::Single,
+            Kind::Whole,
+            Kind::Half,
+            Kind::Half4,
+            Kind::Quarter,
+            Kind::Quarter4,
+            Kind::Eighth,
+            Kind::Eighth4,
+            Kind::Power,
+        ];
         let kind = kinds
             .into_iter()
             .find(|k| line.is(k.name()))
-            .ok_or_else(|| line.expected("`single`, `whole`, `half` or `half4`"))?;
+            .ok_or_else(|| line.expected("the type of a value, for example `half`,"))?;
         let row = N::read(line)?;
         let place = if own {
             Place::Own
@@ -598,12 +662,22 @@ impl<N: Size> Schedule<N> {
             }
         };
         let below = line.is("below").then(|| N::read(line)).transpose()?;
+        let scaled = if kind.is_scaled() {
+            line.expect("scaled")?;
+            line.expect("by")?;
+            let powers = line.name()?;
+            self.value(&powers)?;
+            Some(powers)
+        } else {
+            None
+        };
         self.values.push(Value {
             name,
             place,
             kind,
             row,
             below,
+            scaled,
         });
         Ok(None)
     }
@@ -775,6 +849,7 @@ impl fmt::Display for Schedule {
             kind,
             row,
             below,
+            scaled,
         } in &self.values
         {
             let kind = kind.name();
@@ -784,6 +859,9 @@ impl fmt::Display for Schedule {
                 Place::Own => write!(f, "own {name} {kind} {row}")?,
             }
             below.iter().try_for_each(|b| write!(f, " below {b}"))?;
+            scaled
+                .iter()
+                .try_for_each(|s| write!(f, " scaled by {s}"))?;
             writeln!(f)?;
         }
         for Link {

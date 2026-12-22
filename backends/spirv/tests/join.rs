@@ -191,3 +191,36 @@ fn every_operation_and_kernel_in_the_folders_is_known() {
         assert!(Known::own().kernels.iter().any(known), "{text}");
     }
 }
+
+/// The powers of two of small numbers are in the schedule too, before the numbers they scale.
+#[test]
+fn a_schedule_with_small_numbers_is_read_back_the_same() {
+    let program = program(
+        "give x half 512 x 4\ngive powers power 16 x 1024\ngive right eighth 16 x 32768 scaled by powers\nwant y = rms_norm(matrix_product(x, right), right_scale, floor = 0.1)"
+            .replace("give x", "give right_scale half 1024 x 1\ngive x")
+            .as_str(),
+    );
+    for schedule in ways(&program).concat() {
+        let text = schedule.to_string();
+        assert_eq!(Schedule::parse(&text).unwrap(), schedule, "{text}");
+    }
+}
+
+/// A kernel that hands the whole array to an instruction would take the codes for numbers.
+#[test]
+fn small_numbers_only_go_to_kernels_that_read_each_number() {
+    let with = |kind: &str| {
+        let text = format!(
+            "give x half 512 x 16\ngive powers power 16 x 1024\ngive right {kind}\nwant y = matrix_product(x, right)"
+        );
+        let ways = ways(&program(&text)).concat();
+        let sources = ways.iter().map(|s| s.kernels[0].source.clone());
+        sources.collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(with("half 16 x 32768").len(), 2);
+    let small = with("eighth 16 x 32768 scaled by powers");
+    assert_eq!(
+        small.into_iter().collect::<Vec<_>>(),
+        ["matrix_product_plain"]
+    );
+}

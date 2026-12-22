@@ -18,6 +18,23 @@
  * when `single( )` stands around the whole formula. A division by zero, the logarithm of a
  * number that is not above zero and the root of a negative number can give anything.
  *
+ * `quarter` numbers have 8 bits and `eighth` numbers 4, in the formats E4M3 and E2M1 of the Open
+ * Compute Project. They serve for the weights of a model. An operation can read them where it
+ * takes `half` numbers, when a kernel suits them, but it cannot change them. For example:
+ *
+ *     give powers power 16 x 1024
+ *     give right eighth 16 x 32768 scaled by powers
+ *
+ * `power` numbers are powers of two in 8 bits, in the format E8M0. Each one multiplies 32 numbers
+ * of the same column, in rows that follow one another. So they have as many numbers in a row, and
+ * 32 times fewer rows. The value that they scale comes on a later line, and its number of rows is
+ * a multiple of 32.
+ *
+ * Each product becomes a `half` number. It stays exact, unless it is too large or too small for a
+ * `half` number. A code that the format keeps for an invalid number can give anything.
+ *
+ * Two `eighth` numbers share a byte, and the first one is in its low bits.
+ *
  * `whole` numbers say places in other values, counted from 0. They have 32 bits, without a sign.
  * `give chosen whole 10 x 4 below 512` promises that they are all below 512. Trognon does not
  * check it, and a number that is not below the limit can make a kernel read or write outside a
@@ -139,7 +156,7 @@ enum {
     /* The machine cannot do it. */
     TROGNON_NO_DEVICE = 301,
     TROGNON_NO_MEMORY = 302,
-    /* No kernel that this machine can run does the operation on these sizes. */
+    /* No kernel that this machine can run does the operation on values of these types and sizes. */
     TROGNON_NO_KERNEL = 303,
     TROGNON_NO_COMPILER = 304,
     /* The device or its driver failed. When this happens in a run, a given value that is also

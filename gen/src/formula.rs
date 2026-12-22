@@ -224,13 +224,18 @@ pub fn work(program: &Program, number: usize) -> Option<Schedule> {
         let mut reads = read.iter().filter(|r| r.0.0 == *id);
         let whole = value.row.is_multiple_of(4)
             && reads.all(|r| r.0.1.is_multiple_of(4) && !is_chosen(&r.1.name));
-        let four = by_piece && value.kind == Kind::Half && whole;
+        let four = by_piece && value.kind.read_as() == Kind::Half && whole;
         values.push(Value {
             name: value.name.clone(),
             place: Place::Memory { rows: value.rows },
-            kind: if four { Kind::Half4 } else { value.kind },
+            kind: if four {
+                Kind::Half4
+            } else {
+                value.kind.read_as()
+            },
             row: value.row,
             below: value.below,
+            scaled: None,
         });
     }
     let run = |part: &str, arguments| Step::Run {
@@ -261,7 +266,7 @@ pub fn work(program: &Program, number: usize) -> Option<Schedule> {
     }
     let names = ports.iter().map(|p| p.name.clone());
     let names = names.filter(|n| n != "result" && !is_place(n)).collect();
-    Some(Schedule {
+    let schedule = Schedule {
         kernels: vec![Kernel {
             source: "formula".to_string(),
             formula: Some((names, formula.clone())),
@@ -273,5 +278,6 @@ pub fn work(program: &Program, number: usize) -> Option<Schedule> {
         groups,
         asks,
         steps,
-    })
+    };
+    Some(schedule.stored_as(program))
 }

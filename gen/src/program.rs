@@ -18,6 +18,12 @@
 //! places in other values. In a formula, each row of `x[chosen]` holds the numbers of the same row
 //! of `x` that are at the places in this row of `chosen`.
 //!
+//! `give right eighth 16 x 49152 scaled by powers` is a value of numbers of 4 bits, and `quarter`
+//! stands for numbers of 8 bits. `give powers power 16 x 1536`, on a line before, holds one power
+//! of two for each group of 32 numbers that follow one another in a column. An operation or a
+//! formula that reads `half` numbers can read such a value. Each number is then multiplied by its
+//! power, which gives a `half` number. The number of rows is a multiple of 32.
+//!
 //! In a formula, `sum(x)` is the sum of all the numbers of each row of `x`.
 //!
 //! An operation or a formula can also stand in place of a value that an operation only reads, as
@@ -33,7 +39,7 @@ use crate::{
     formula::{self, DEEPEST},
     mistake::{Misfit, Mistake, MistakeKind, MistakeKind::*, Place, Side, close},
     operation::{Operation, Operations, Own, PLACE, Port, Role, Shape, Unfit, kind},
-    schedule::Kind,
+    schedule::{Kind, SHARED},
     text::{Expression, Line, Sizes, Wrong, lines},
 };
 use std::{ops::Range, sync::Arc};
@@ -52,6 +58,8 @@ pub struct Value {
     pub rows: u32,
     /// Whole numbers are all below this one.
     pub below: Option<u32>,
+    /// The name of the value that holds its powers of two, when it needs some.
+    pub scaled: Option<String>,
 }
 
 impl Value {
@@ -187,7 +195,14 @@ impl Reader<'_> {
             if self.program.named(&name).is_some() {
                 return Err(NameTaken(name).into());
             }
-            let kind = kind(line)?;
+            let small = [Kind::Quarter, Kind::Eighth, Kind::Power];
+            let kind = match small.into_iter().find(|k| line.is(k.name())) {
+                Some(small) => small,
+                None => kind(line).map_err(|_| {
+                    line.expected("`half`, `single`, `whole`, `quarter`, `eighth` or `power`")
+                })?,
+            };
+            let from = line.at();
             let row = size(line)?;
             line.expect("x")?;
             let rows = size(line)?;
@@ -196,6 +211,15 @@ impl Reader<'_> {
                 size(line)
             });
             let below = below.transpose()?;
+            let scaled = if kind.is_scaled() {
+                if !rows.is_multiple_of(SHARED) {
+                    let many = Expected(format!("a number of rows that is a multiple of {SHARED}"));
+                    return Err(line.wrong(from + 2..from + 3, many));
+                }
+                Some(self.powers(line, &name, [row, rows])?)
+            } else {
+                None
+            };
             self.program.given.push(self.program.values.len());
             self.add(
                 Value {
@@ -204,6 +228,7 @@ impl Reader<'_> {
                     row,
                     rows,
                     below,
+                    scaled,
                 },
                 place,
             );
@@ -243,6 +268,44 @@ impl Reader<'_> {
             self.want(id);
         }
         Ok(())
+    }
+
+    /// The name after `scaled by`, once its value is known to hold one power of two for each group
+    /// of [`SHARED`] numbers in a column.
+    fn powers(&self, line: &mut Line, name: &str, [row, rows]: [u32; 2]) -> Result<String, Wrong> {
+        line.expect("scaled")?;
+        line.expect("by")?;
+        let words = line.at()..line.at() + 1;
+        let powers = line.name()?;
+        let value = &self.program.values[self.value(&powers)?];
+        let operation = "scaled by".to_string();
+        if value.kind != Kind::Power {
+            let kind = WrongType {
+                operation,
+                value: powers,
+                found: value.kind,
+                needed: Kind::Power,
+            };
+            return Err(line.wrong(words, kind));
+        }
+        for (side, found, needed, from) in [
+            (Side::Row, value.row, row, row),
+            (Side::Rows, value.rows, rows / SHARED, rows),
+        ] {
+            if found != needed {
+                let size = Misfit {
+                    value: powers,
+                    inside: false,
+                    side,
+                    found,
+                    needed: Some(needed),
+                    formula: (needed != from).then(|| format!("{from} / {SHARED}")),
+                    because: vec![(name.to_string(), side, from)],
+                };
+                return Err(line.wrong(words, WrongSize { operation, size }));
+            }
+        }
+        Ok(powers)
     }
 
     fn add(&mut self, value: Value, place: Place) -> Id {
@@ -324,6 +387,9 @@ impl Reader<'_> {
             let named = line.words(at..line.at()).to_string();
             if self.program.values[id].kind == Kind::Whole {
                 return Err(line.wrong(at..line.at(), WholeNumbers(named)));
+            }
+            if self.program.values[id].kind == Kind::Power {
+                return Err(line.wrong(at..line.at(), Powers(named)));
             }
             if line.is("[") && !line.then_number() {
                 let from = line.at();
@@ -436,7 +502,7 @@ impl Reader<'_> {
         let values = values.map(|(i, (name, (id, _)))| {
             let size = [size(i, false), size(i, true)];
             let value = &self.program.values[*id];
-            port(name, Role::Takes, value.kind, size, value.below)
+            port(name, Role::Takes, value.kind.read_as(), size, value.below)
         });
         let mut ports: Vec<Port> = values.collect();
         let kind = if single || adds {
@@ -635,6 +701,7 @@ impl Reader<'_> {
                 row: size(&port.row)?,
                 rows: size(&port.rows)?,
                 below: port.below.as_ref().map(size).transpose()?,
+                scaled: None,
             };
             if value.row == 0 || value.rows == 0 {
                 return Err(line.wrong(all.clone(), Empty(port.name.clone())));

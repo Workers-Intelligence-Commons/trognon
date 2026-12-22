@@ -63,7 +63,7 @@ pub enum Trouble {
     Refused(Refusal),
     Card(Failure),
     Store(io::Error),
-    /// No kernel that this card can run does this operation on values of this size.
+    /// No kernel that this card can run does this operation on values of these types and sizes.
     NothingRuns(String),
     /// The compiler refused one of these kernels from outside, for the reasons it gives.
     OutsideKernels {
@@ -508,7 +508,7 @@ impl Workshop {
     /// can be compared.
     fn random(&self, value: &Value, rows: u32) -> Result<Buffer, Trouble> {
         let count = value.row as usize * rows as usize;
-        let buffer = self.device.buffer(count * value.kind.bytes() as usize)?;
+        let buffer = self.device.buffer(count * value.kind.bits() as usize / 8)?;
         let mut seed = 1u64;
         let mut draw = || {
             seed = seed
@@ -522,6 +522,13 @@ impl Workshop {
                 let below = value.below.unwrap_or(1);
                 let mut place = || ((draw() + 1.0) / 2.0 * below as f32) as u32 % below;
                 buffer.write(&(0..count).map(|_| place()).collect::<Vec<_>>())
+            }
+            // Every code holds a number, and the power is always 2^-6, which keeps them small.
+            Kind::Power => buffer.write(&vec![121u8; count]),
+            Kind::Quarter | Kind::Quarter4 | Kind::Eighth | Kind::Eighth4 => {
+                let mut byte = || ((draw() + 1.0) * 128.0) as u8 & 0xf7;
+                let bytes = count * value.kind.bits() as usize / 8;
+                buffer.write(&(0..bytes).map(|_| byte()).collect::<Vec<u8>>())
             }
             Kind::Single => buffer.write(&(0..count).map(|_| draw()).collect::<Vec<f32>>()),
             _ => buffer.write(

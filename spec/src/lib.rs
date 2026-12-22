@@ -8,6 +8,8 @@
 pub mod attention;
 pub mod choice;
 pub mod dot;
+#[cfg(not(verus_only))]
+pub mod formats;
 pub mod formula;
 pub mod linear_attention;
 pub mod mlp;

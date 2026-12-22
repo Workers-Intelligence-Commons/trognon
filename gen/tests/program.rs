@@ -123,7 +123,7 @@ fn each_mistake_says_where_it_is_and_what_is_wrong() {
             "hafl 512 x 12",
             2,
             "hafl",
-            "`half`, `single` or `whole` is expected here",
+            "`half`, `single`, `whole`, `quarter`, `eighth` or `power` is expected here",
         ),
         (
             "half 512 x 12",
@@ -672,4 +672,80 @@ want after = memory + before
     // Its name already belongs to what the operation left there.
     let again = format!("{text}want memory = before + after\n");
     assert!(matches!(read(&again).unwrap_err().kind, NameTaken(name) if name == "memory"));
+}
+
+const SCALED: &str = "trognon program 1
+give x half 512 x 4
+give powers power 16 x 1024
+give right eighth 16 x 32768 scaled by powers
+want y = matrix_product(x, right)
+want z = right[0 to 8] * 2
+";
+
+#[test]
+fn an_operation_reads_small_numbers_like_the_others() {
+    let program = read(SCALED).unwrap();
+    let value = |name: &str| &program.values[program.named(name).unwrap()];
+    assert_eq!(value("right").scaled.as_deref(), Some("powers"));
+    assert_eq!(value("y").shape(), (Kind::Half, 1024, 4, None));
+    assert_eq!(value("z").shape(), (Kind::Half, 8, 32768, None));
+    read(&SCALED.replace("eighth", "quarter")).unwrap();
+}
+
+#[test]
+fn a_mistake_in_small_numbers_says_what_is_wrong() {
+    for (from, to, line, words, message) in [
+        (" scaled by powers", "", 4, "", "`scaled` is expected here"),
+        (
+            "scaled by powers",
+            "scaled by x",
+            4,
+            "x",
+            "`scaled by` needs `x` to be `power`, but it is `half`",
+        ),
+        (
+            "scaled by powers",
+            "scaled by power",
+            4,
+            "power",
+            "no value is named `power`. Did you mean `powers`?",
+        ),
+        (
+            "16 x 32768",
+            "16 x 32770",
+            4,
+            "32770",
+            "a number of rows that is a multiple of 32 is expected here",
+        ),
+        (
+            "power 16 x 1024",
+            "power 16 x 1000",
+            4,
+            "powers",
+            "`right` has 32768 rows, so `powers` needs 1024 rows (32768 / 32), but it has 1000",
+        ),
+        (
+            "matrix_product(x, right)",
+            "matrix_product(x, powers)",
+            5,
+            "powers",
+            "`matrix_product` needs `powers` to be `half`, but it is `power`",
+        ),
+        (
+            "right[0 to 8] * 2",
+            "powers * 2",
+            6,
+            "powers",
+            "`powers` holds powers of two, which can only scale another value, with `scaled by powers`",
+        ),
+    ] {
+        assert!(SCALED.contains(from), "{from}");
+        let mistake = read(&SCALED.replacen(from, to, 1)).unwrap_err();
+        let told = (
+            mistake.place.line,
+            mistake.words(),
+            mistake.kind.to_string(),
+        );
+        assert_eq!(told, (line, words.to_string(), message.to_string()));
+    }
 }

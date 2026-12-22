@@ -62,7 +62,7 @@ fn code(kind: &MistakeKind) -> i32 {
         WrongCount { .. } | ChangedTwice { .. } => 107,
         UnknownNumber { .. } | MissingNumber { .. } => 108,
         WrongResults { .. } | ChangedName { .. } => 109,
-        WrongType { .. } | WholeNumbers(_) => 110,
+        WrongType { .. } | WholeNumbers(_) | Powers(_) => 110,
         WrongSize { .. } | Uneven { .. } | WrongPart { .. } | Empty(_) => 111,
         Replaced(_) => 112,
         Overwritten(_) => 113,
@@ -100,7 +100,7 @@ impl From<Trouble> for Said {
             Trouble::NothingRuns(operation) => Said::new(
                 303,
                 format!(
-                    "no kernel that this machine can run does `{operation}` on values of this size"
+                    "no kernel that this machine can run does `{operation}` on values of these types and sizes"
                 ),
             ),
             Trouble::OutsideKernels { names, said } => Said::new(

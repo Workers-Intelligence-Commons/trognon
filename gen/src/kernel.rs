@@ -192,6 +192,7 @@ impl Kernel {
             },
             row: port.row.clone(),
             below: port.below.clone(),
+            scaled: None,
         });
         let start = Schedule {
             values: values.collect(),
@@ -278,6 +279,14 @@ impl Kernel {
         all
     }
 
+    /// Whether the code reads this port only one place at a time. Trognon can then calculate what
+    /// the kernel receives from the small numbers in memory.
+    fn reads_each(&self, port: &str) -> bool {
+        let array = format!("${port}_array");
+        let mut after = self.code.split(array.as_str()).skip(1);
+        after.all(|code| code.starts_with('['))
+    }
+
     /// The schedules that do an operation of a program, on its values. Their kernels and
     /// their indexes have names that no other operation has.
     pub fn works(&self, program: &Program, number: usize) -> Vec<Schedule> {
@@ -290,6 +299,10 @@ impl Kernel {
             let port = ports.iter().position(|p| p.name == name).unwrap();
             program.values[applied.values[port]].name.clone()
         };
+        let is_scaled = |port: usize| program.values[applied.values[port]].kind.is_scaled();
+        if (0..ports.len()).any(|p| is_scaled(p) && !self.reads_each(&ports[p].name)) {
+            return vec![];
+        }
         let own = |name: &str| format!("{name}_{number}");
         let index = |name: &str| Some(Expression::Name(own(name)));
         let change = Change {
@@ -304,6 +317,38 @@ impl Kernel {
             .filter_map(|sizes| self.with(&sizes));
         sized
             .filter_map(|schedule| change.schedule(&schedule))
+            .map(|schedule| schedule.stored_as(program))
             .collect()
+    }
+}
+
+impl Schedule {
+    /// The same schedule, where each value of small numbers has the type it has in the program,
+    /// and where its powers of two are in memory too.
+    pub(crate) fn stored_as(mut self, program: &Program) -> Schedule {
+        let find = |name: &str| program.named(name).map(|id| &program.values[id]);
+        let mut values: Vec<Value> = vec![];
+        for mut here in self.values {
+            if let Some(value) = find(&here.name).filter(|v| v.kind.is_scaled()) {
+                here.kind = value.kind.like(here.kind);
+                here.scaled.clone_from(&value.scaled);
+                let powers = value.scaled.as_deref().and_then(find);
+                let powers = powers.expect("a value of the program");
+                // A schedule only names what a line before describes.
+                if values.iter().all(|v| v.name != powers.name) {
+                    values.push(Value {
+                        name: powers.name.clone(),
+                        place: Place::Memory { rows: powers.rows },
+                        kind: powers.kind,
+                        row: powers.row,
+                        below: None,
+                        scaled: None,
+                    });
+                }
+            }
+            values.push(here);
+        }
+        self.values = values;
+        self
     }
 }

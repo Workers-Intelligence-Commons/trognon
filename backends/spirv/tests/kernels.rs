@@ -8,6 +8,7 @@ use trognon_spec::{
     attention::attention_reference,
     choice::{choice_reference, sum_reference},
     dot::dot_reference,
+    formats::{eighth, power, quarter},
     formula::formula_reference,
     linear_attention::{Correction, Token, linear_attention_reference},
     rms_norm::rms_norm_reference,
@@ -973,6 +974,127 @@ fn chosen_rows_are_the_ones_of_the_table() {
             let got = ready(&device, &program, &way)
                 .run(&device, &[("table", &table), ("chosen", &chosen)]);
             assert!(got[0] == wanted, "{rows} rows of {width} among {given}");
+        }
+    }
+}
+
+/// Programs where kernels and formulas read small numbers in different ways.
+fn small_programs(kind: &str) -> Vec<String> {
+    let give = |row: usize, rows: usize| {
+        format!(
+            "give powers power {row} x {}\ngive small {kind} {row} x {rows} scaled by powers\n",
+            rows / 32
+        )
+    };
+    vec![
+        // Four numbers at a time, one at a time, a sum, a part of a row, and chosen places.
+        format!("{}want y = small * 1", give(256, 64)),
+        format!("{}want y = small * 1", give(6, 64)),
+        // Six powers, which do not fill two words of 32 bits.
+        format!("{}want y = small * 1", give(6, 32)),
+        format!("{}want y = sum(small)", give(16, 64)),
+        format!("{}want y = small[3 to 8] * 1", give(16, 64)),
+        format!(
+            "{}give chosen whole 3 x 64 below 16\nwant y = small[chosen] * 1",
+            give(16, 64)
+        ),
+        format!(
+            "{}give chosen whole 1 x 5 below 64\nwant y = chosen_rows(small, chosen)",
+            give(256, 64)
+        ),
+        format!(
+            "give x half 64 x 4\n{}want y = matrix_product(x, small)",
+            give(16, 256)
+        ),
+        format!(
+            "give x half 64 x 3\n{}give chosen whole 2 x 3 below 4\nwant y = chosen_product(x, small, chosen, columns = 64)",
+            give(16, 1024)
+        ),
+    ]
+}
+
+/// Small numbers give the same bits as the numbers of 16 bits that they stand for.
+#[test]
+fn small_numbers_are_read_like_the_halves_they_stand_for() {
+    let device = Device::open().unwrap();
+    let mut random = Random(21);
+    for kind in ["quarter", "eighth"] {
+        for text in small_programs(kind) {
+            let small = program(&text);
+            // The same program with halves. Its kernels include those that read small numbers.
+            let lines = text.replace(kind, "half").replace(" scaled by powers", "");
+            let lines = lines.replace("give powers power", "give powers half");
+            let large = program(&lines);
+            let given: Vec<(&str, Vec<f32>)> = small
+                .given
+                .iter()
+                .map(|id| {
+                    let value = &small.values[*id];
+                    let count = (value.row * value.rows) as usize;
+                    let numbers = match value.kind {
+                        Kind::Whole => places(&mut random, count, value.below.unwrap() as usize),
+                        // Every product is exact in 16 bits, or is zero with the smallest power.
+                        Kind::Power => places(&mut random, count, 24)
+                            .iter()
+                            .map(|p| if *p == 0.0 { 0.0 } else { p + 111.0 })
+                            .collect(),
+                        // Every code that holds a number.
+                        Kind::Quarter => places(&mut random, count, 256)
+                            .iter()
+                            .map(|c| if *c as u8 & 127 == 127 { 0.0 } else { *c })
+                            .collect(),
+                        Kind::Eighth => places(&mut random, count, 16),
+                        _ => random.halves(count, 1.0),
+                    };
+                    (value.name.as_str(), numbers)
+                })
+                .collect();
+            let find = |name: &str| &given.iter().find(|g| g.0 == name).unwrap().1;
+            let row = small.values[small.named("small").unwrap()].row as usize;
+            let decoded: Vec<f32> = find("small")
+                .iter()
+                .enumerate()
+                .map(|(i, code)| {
+                    let number = match kind {
+                        "quarter" => quarter(*code as u8).unwrap(),
+                        _ => eighth(*code as u8),
+                    };
+                    let scale = power(find("powers")[i / row / 32 * row + i % row] as u8);
+                    trognon_vulkan::half::to(trognon_vulkan::half::from(
+                        (number * scale.unwrap()) as f32,
+                    ))
+                })
+                .collect();
+            let of_small: Vec<(&str, &[f32])> = given.iter().map(|g| (g.0, &g.1[..])).collect();
+            let of_large: Vec<(&str, &[f32])> = given
+                .iter()
+                .map(|g| {
+                    (
+                        g.0,
+                        if g.0 == "small" {
+                            &decoded[..]
+                        } else {
+                            &g.1[..]
+                        },
+                    )
+                })
+                .collect();
+            let large_ways = ways(&large);
+            for way in ways(&small) {
+                // The same kernels with the same settings, on halves.
+                let same = large_ways.iter().find(|w| {
+                    let pairs = w.iter().zip(&way);
+                    w.len() == way.len() && pairs.into_iter().all(|(a, b)| a.kernels == b.kernels)
+                });
+                let same = same.expect("a kernel that also reads halves");
+                let got = ready(&device, &small, &way).run(&device, &of_small);
+                let wanted = ready(&device, &large, same).run(&device, &of_large);
+                let bits = |all: &[Vec<f32>]| -> Vec<u32> {
+                    let of = |x: &f32| if x.is_nan() { u32::MAX } else { x.to_bits() };
+                    all.concat().iter().map(of).collect()
+                };
+                assert!(bits(&got) == bits(&wanted), "{text}\n{:?}", way[0].kernels);
+            }
         }
     }
 }

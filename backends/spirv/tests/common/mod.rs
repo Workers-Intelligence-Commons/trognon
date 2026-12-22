@@ -260,6 +260,12 @@ pub fn ways(program: &Program) -> Vec<Vec<Schedule>> {
     found
 }
 
+fn bytes_of(device: &Device, codes: Vec<f32>) -> Rc<Buffer> {
+    let buffer = device.buffer(codes.len()).unwrap();
+    buffer.write(&codes.iter().map(|c| *c as u8).collect::<Vec<u8>>());
+    Rc::new(buffer)
+}
+
 /// One way to calculate a program, ready to run on numbers.
 pub struct Ready {
     program: Program,
@@ -324,6 +330,12 @@ impl Ready {
                         let whole = |x: &f32| if x.is_nan() { u32::MAX } else { *x as u32 };
                         buffer.write(&numbers.iter().map(whole).collect::<Vec<u32>>());
                         Rc::new(buffer)
+                    }
+                    // Each number given is a code.
+                    Kind::Quarter | Kind::Power => bytes_of(device, numbers.to_vec()),
+                    Kind::Eighth => {
+                        let two = numbers.as_chunks::<2>().0;
+                        bytes_of(device, two.iter().map(|[a, b]| a + 16.0 * b).collect())
                     }
                     _ => halves(device, numbers),
                 }

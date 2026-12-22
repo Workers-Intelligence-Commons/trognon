@@ -175,6 +175,8 @@ pub enum MistakeKind {
     },
     /// A result without any number.
     Empty(String),
+    /// A formula calculates with powers of two.
+    Powers(String),
     /// A formula calculates with whole numbers, which only say places.
     WholeNumbers(String),
     /// A part that is empty, or that goes past the end of a row.
@@ -495,6 +497,10 @@ impl fmt::Display for MistakeKind {
                 other.0, other.1, other.2, first.0, first.1, first.2
             ),
             Empty(name) => write!(f, "`{name}` would hold no number at all"),
+            Powers(name) => write!(
+                f,
+                "`{name}` holds powers of two, which can only scale another value, with `scaled by {name}`"
+            ),
             WholeNumbers(name) => write!(
                 f,
                 "`{name}` holds whole numbers, which can only say what to read in another value, for example in `x[{name}]`"

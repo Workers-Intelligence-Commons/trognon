@@ -8,7 +8,7 @@ use trognon_gen::{
     operation::PLACE,
     parts::{self, Part},
     program::Program,
-    schedule::{self, Kind, Place, Schedule, Step, Value},
+    schedule::{self, Kind, Place, SHARED, Schedule, Step, Value},
     text::Expression,
 };
 
@@ -74,6 +74,8 @@ fn number_type(kind: Kind) -> &'static str {
         Kind::Whole => "uint",
         Kind::Half => "float16_t",
         Kind::Half4 => "f16vec4",
+        // A word holds four codes of 8 bits, or eight of 4 bits.
+        Kind::Quarter | Kind::Quarter4 | Kind::Eighth | Kind::Eighth4 | Kind::Power => "uint",
     }
 }
 
@@ -252,7 +254,7 @@ fn code_of(
             "    float in_{i} = float({array}[${port}_at(row, column)]);"
         )
         .unwrap();
-        let four = match (value.kind, one) {
+        let four = match (value.kind.read_as(), one) {
             (Kind::Half4, Some(column)) => {
                 format!(
                     "vec4(float({array}[${port}_at(row, column)][{}]))",
@@ -322,6 +324,80 @@ fn first_of_four(value: &Value, port: &str) -> String {
     } else {
         format!("(${port}_at(row, column) + 4 * gl_LocalInvocationIndex)")
     }
+}
+
+/// Three functions that turn four codes side by side into the numbers they stand for. The smallest
+/// quarters, whose exponent is 0, follow another formula, so they are calculated apart.
+const CODES: &str = "vec4 of_quarters(uint codes) {
+    uvec4 code = uvec4(codes, codes >> 8, codes >> 16, codes >> 24) & 255u;
+    vec4 size = uintBitsToFloat(((code & 127u) << 20) + 0x3c000000u);
+    size = mix(size, vec4(code & 7u) / 512.0, lessThan(code & 127u, uvec4(8)));
+    return mix(size, -size, greaterThan(code, uvec4(127)));
+}
+vec4 of_eighths(uint codes) {
+    uvec4 code = uvec4(codes, codes >> 4, codes >> 8, codes >> 12) & 15u;
+    vec4 size = vec4((uvec4(0xc8643210u) >> (4u * (code & 7u))) & 15u) * 0.5;
+    return mix(size, -size, greaterThan(code, uvec4(7)));
+}
+vec4 of_powers(uint codes) {
+    return uintBitsToFloat((uvec4(codes, codes >> 8, codes >> 16, codes >> 24) & 255u) << 23);
+}
+";
+
+/// The function that gives a kernel the numbers of a scaled value, in place of an array.
+fn reading(port: &str, value: &Value, powers: &str) -> String {
+    let (name, step) = (&value.name, value.row / value.kind.together());
+    let (words, codes) = match value.kind {
+        Kind::Quarter | Kind::Quarter4 => ("of_quarters", 8),
+        _ => ("of_eighths", 4),
+    };
+    let four = value.kind.together() == 4;
+    // A word holds 32 bits, so the numbers of one place start at some bit of it.
+    let word = |of: &str, at: &str, bits: u32| {
+        let wide = if four { 4 * bits } else { bits };
+        let many = 32 / wide;
+        format!("v_{of}[{at} / {many}] >> ({at} % {many} * {wide})")
+    };
+    let (kind, one) = match four {
+        true => ("f16vec4", ""),
+        false => ("float16_t", ".x"),
+    };
+    format!(
+        "{kind} {port}_read(uint at) {{
+    uint of = at / {step} / {SHARED} * {step} + at % {step};
+    return {kind}(({words}({}) * of_powers({})){one});
+}}
+",
+        word(name, "at", codes),
+        word(powers, "of", 8),
+    )
+}
+
+/// The code of a kernel where what was an array is a function: `a[b]` becomes `a_read(b)`.
+fn with_reading(code: &str, port: &str) -> String {
+    let array = format!("${port}_array[");
+    let mut parts = code.split(array.as_str());
+    let mut made = parts.next().unwrap_or_default().to_string();
+    // What is inside the brackets can itself read this port, so several can be open at once.
+    let mut open: Vec<usize> = vec![];
+    for part in parts {
+        write!(made, "${port}_read(").unwrap();
+        open.push(0);
+        for letter in part.chars() {
+            match (letter, open.last_mut()) {
+                ('[', Some(inside)) => *inside += 1,
+                (']', Some(0)) => {
+                    open.pop();
+                    made.push(')');
+                    continue;
+                }
+                (']', Some(inside)) => *inside -= 1,
+                _ => {}
+            }
+            made.push(letter);
+        }
+    }
+    made
 }
 
 pub fn write(known: &Known, schedule: &Schedule) -> Result<String, Refusal> {
@@ -429,18 +505,34 @@ pub fn write(known: &Known, schedule: &Schedule) -> Result<String, Refusal> {
         )
         .unwrap();
     }
+    if schedule.values.iter().any(|v| v.kind.is_scaled()) {
+        code.push_str(CODES);
+    }
+    for link in &schedule.links {
+        let value = schedule.values.iter().find(|v| v.name == link.value);
+        if let Some((value, powers)) = value.and_then(|v| Some((v, v.scaled.as_ref()?))) {
+            let port = format!("{}_{}", link.kernel, link.port);
+            code.push_str(&reading(&port, value, powers));
+        }
+    }
     if schedule.kernels.iter().any(|k| k.formula.is_some()) {
         code.push_str(TANH);
     }
     for (number, kernel) in schedule.kernels.iter().enumerate() {
         let source = known.kernel(&kernel.source);
-        let code_of_kernel = match &kernel.formula {
+        let mut code_of_kernel = match &kernel.formula {
             Some((ports, formula)) => code_of(schedule, kernel, ports, formula),
             None => source
                 .ok_or_else(|| Refusal::UnknownSource(kernel.source.clone()))?
                 .code
                 .clone(),
         };
+        for link in schedule.links.iter().filter(|l| l.kernel == kernel.name) {
+            let mut values = schedule.values.iter();
+            if values.any(|v| v.name == link.value && v.kind.is_scaled()) {
+                code_of_kernel = with_reading(&code_of_kernel, &link.port);
+            }
+        }
         for (setting, value) in &kernel.settings {
             writeln!(code, "#define {}_{setting} {value}", kernel.name).unwrap();
         }
@@ -472,7 +564,7 @@ pub fn write(known: &Known, schedule: &Schedule) -> Result<String, Refusal> {
 /// The bytes each group keeps for itself.
 pub fn group_memory(schedule: &Schedule) -> u32 {
     let here = schedule.values.iter().filter_map(|v| match v.place {
-        Place::Here { rows } => Some(rows * v.row * v.kind.bytes()),
+        Place::Here { rows } => Some(rows * v.row * v.kind.bits() / 8),
         _ => None,
     });
     here.sum()

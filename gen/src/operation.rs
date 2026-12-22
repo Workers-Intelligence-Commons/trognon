@@ -238,7 +238,9 @@ impl Operation {
             .chain(limit)
         };
         for (i, (port, (_, shape))) in given.iter().enumerate() {
-            if port.kind != shape.0 {
+            let reads = port.role == Role::Takes;
+            let found = if reads { shape.0.read_as() } else { shape.0 };
+            if port.kind != found {
                 return Err(Unfit::Type { port: i });
             }
             for (size, side, number) in sides(port, *shape) {
