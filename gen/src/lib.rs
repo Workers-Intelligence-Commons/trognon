@@ -5,5 +5,6 @@
 #![cfg_attr(not(verus_only), allow(unused_imports))]
 
 pub mod assembly;
-pub mod compositions;
+pub mod graph;
+pub mod join;
 pub mod rewrites;

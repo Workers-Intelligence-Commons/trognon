@@ -2,11 +2,15 @@
 //! remembers both (ADR 0010, ADR 0027).
 
 use crate::{
-    Buffer, Device, Failure, Kernel, Launch, Plan,
+    Buffer, Device, Failure, Kernel, Launch, Plan, bricks,
     compose::{self, Refusal},
 };
 use std::{collections::BTreeMap, io, path::Path, rc::Rc, time::Duration};
-use trognon_gen::assembly::{Composition, Kind, Place, Value};
+use trognon_gen::{
+    assembly::{Composition, Kind, Place, Value},
+    graph::Graph,
+    join::variants,
+};
 use trognon_registry::{race::race, store::Store};
 
 /// Compositions that run in order. Two values in memory with the same name are the same.
@@ -130,6 +134,14 @@ impl Workshop {
         Ok(self
             .device
             .kernel(&compose::words(code), buffers, 0, compose::THREADS)?)
+    }
+
+    /// Every way this backend knows to calculate a graph.
+    pub fn variants(&self, graph: &Graph) -> Vec<Variant> {
+        let works: Vec<_> = (0..graph.operations.len())
+            .map(|o| bricks::works(graph, o))
+            .collect();
+        variants(graph, &works)
     }
 
     /// Finds the fastest variant on this card, by measuring them the first time only.

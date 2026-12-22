@@ -7,8 +7,7 @@
 mod common;
 use common::*;
 use std::rc::Rc;
-use trognon_gen::compositions::Streams;
-use trognon_vulkan::{Buffer, Device, Kernel, Launch, compose};
+use trognon_vulkan::{Device, Launch, Plan, compose};
 
 const WIDTH: usize = 3072;
 /// The chain runs this many times in each measurement, to measure more than the launch.
@@ -50,93 +49,60 @@ fn main() {
         let streams = random.halves(tokens * 3 * WIDTH, 1.0);
         let weights: Vec<f32> = (0..tokens * 3).map(|_| random.share()).collect();
         let scale = random.halves(WIDTH, 1.0);
-        let [a, c] = [&streams, &scale].map(|x| halves(&device, x));
-        let b = singles(&device, &weights);
-        let empty = || halves(&device, &vec![f32::NAN; tokens * WIDTH]);
-        let mixed = empty();
+        let given: [(&str, &[f32]); 3] = [
+            ("streams", &streams),
+            ("weights", &weights),
+            ("scale", &scale),
+        ];
 
         let sizes = Streams {
             rows: tokens as u32,
             width: WIDTH as u32,
             streams: 3,
         };
-        let mix = ready(&device, &sizes.mix_alone());
-        let norm = ready(&device, &sizes.norm_alone());
-        let joined = ready(&device, &sizes.joined());
-        let by_hand = Rc::new(
-            device
-                .kernel(
-                    &compose::words(&compose::compile(BY_HAND).unwrap()),
-                    4,
-                    0,
-                    compose::THREADS,
+        let graph = sizes.both();
+        let mut plans: Vec<(String, Plan)> = ways(&graph)
+            .iter()
+            .map(|way| {
+                let kernel = ready(&device, &graph, way);
+                (
+                    format!("{} kernels", way.len()),
+                    kernel.plan(&device, &given, REPEATS),
                 )
-                .unwrap(),
-        );
+            })
+            .collect();
 
-        let results = [empty(), empty(), empty()];
-        let row = [tokens as u32, 1, 1];
-        let chains: [(&str, Vec<(&Rc<Kernel>, Vec<Rc<Buffer>>, [u32; 3])>); 3] = [
-            (
-                "apart",
-                vec![
-                    (
-                        &mix.kernel,
-                        vec![a.clone(), b.clone(), mixed.clone()],
-                        mix.groups,
-                    ),
-                    (
-                        &norm.kernel,
-                        vec![mixed.clone(), c.clone(), results[0].clone()],
-                        norm.groups,
-                    ),
-                ],
-            ),
-            (
-                "joined",
-                vec![(
-                    &joined.kernel,
-                    vec![a.clone(), b.clone(), c.clone(), results[1].clone()],
-                    row,
-                )],
-            ),
-            (
-                "by hand",
-                vec![(
-                    &by_hand,
-                    vec![a.clone(), b.clone(), c.clone(), results[2].clone()],
-                    row,
-                )],
-            ),
+        let code = compose::words(&compose::compile(BY_HAND).unwrap());
+        let kernel = Rc::new(device.kernel(&code, 4, 0, compose::THREADS).unwrap());
+        let result = halves(&device, &vec![f32::NAN; tokens * WIDTH]);
+        let buffers = [
+            halves(&device, &streams),
+            singles(&device, &weights),
+            halves(&device, &scale),
+            result,
         ];
-        let plans = chains.each_ref().map(|(_, chain)| {
-            let launches: Vec<Launch> = (0..REPEATS)
-                .flat_map(|_| {
-                    chain.iter().map(|(kernel, buffers, groups)| Launch {
-                        kernel,
-                        buffers,
-                        constants: &[],
-                        groups: *groups,
-                    })
-                })
-                .collect();
-            device.plan(&launches).unwrap()
-        });
-        let mut times = [vec![], vec![], vec![]];
+        let launch = Launch {
+            kernel: &kernel,
+            buffers: &buffers,
+            constants: &[],
+            groups: [tokens as u32, 1, 1],
+        };
+        plans.push((
+            "by hand".to_string(),
+            device.plan(&[launch; REPEATS]).unwrap(),
+        ));
+
+        let mut times = vec![vec![]; plans.len()];
         for _ in 0..RUNS {
-            for (times, plan) in times.iter_mut().zip(&plans) {
+            for (times, (_, plan)) in times.iter_mut().zip(&plans) {
                 times.push(plan.run().unwrap().as_secs_f64() * 1e6 / REPEATS as f64);
             }
         }
         println!("{tokens} tokens");
-        for (times, (name, _)) in times.iter_mut().zip(&chains) {
+        for (times, (name, _)) in times.iter_mut().zip(&plans) {
             times.sort_by(f64::total_cmp);
-            println!(
-                "  {name:8} {:8.2} µs  ({:.2} to {:.2})",
-                times[RUNS / 2],
-                times[RUNS / 10],
-                times[RUNS * 9 / 10]
-            );
+            let [low, middle, high] = [RUNS / 10, RUNS / 2, RUNS * 9 / 10].map(|i| times[i]);
+            println!("  {name:9} {middle:8.2} µs  ({low:.2} to {high:.2})");
         }
     }
 }

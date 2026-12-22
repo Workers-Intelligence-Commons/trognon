@@ -10,7 +10,9 @@ A kernel written by hand is called a brick, and it lives in the folder of its ba
 
 A composition says which parts of the bricks run, in which order, and where each value sits. It is written in the assembly language of Trognon, which `gen/src/assembly.rs` describes. The backend turns a composition into one kernel and compiles it.
 
-Joining bricks is not always faster, for example when the parts together need more memory than a group of threads can keep. So measure the joined version and the separate one, and keep the faster.
+A program describes a graph, which holds values and the operations between them. Each brick declares which piece of its inputs it needs and which piece of its result it gives. From these declarations, Trognon writes the compositions of a graph by itself. Two bricks can join only when their pieces match, when one of them can work on any piece it is asked for, and when nothing else needs the value between them.
+
+Joining bricks is not always faster, for example when the parts together need more memory than a group of threads can keep. So Trognon measures both on the machine and keeps the faster.
 
 Nobody should have to write a new kernel only to join two that exist. When a composition is slower than the same calculation written by hand, look for the cause first in the bricks and in the code that turns a composition into a kernel, because a correction there can serve other compositions too.
 
@@ -22,7 +24,9 @@ Test the accepted error itself. It has to accept a correct calculation that adds
 
 Before writing a brick, check that the existing ones cannot give the operation by composition. Trognon keeps as few bricks as it can ([ADR 0030](docs/adr/0030-more-ceremony-is-accepted-for-fewer-kernels-and-more-speed.md)).
 
-Then write the brick, and compare it with the reference on the hardware it is written for. Include very large, very small and negative numbers.
+Then write the brick and declare its pieces, so that Trognon can join it to others. A false declaration can give wrong results without any warning.
+
+Compare the brick with the reference on the hardware it is written for. Include very large, very small and negative numbers.
 
 Test the brick joined to others as well as alone, because it can be correct alone and wrong once joined ([ADR 0031](docs/adr/0031-kernels-are-composed-in-an-assembly-language-of-our-own.md)).
 

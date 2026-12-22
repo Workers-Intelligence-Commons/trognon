@@ -1,76 +1,15 @@
-//! Every kernel, alone and joined, against the reference of its operation.
-//! These tests need a graphics card, and fail where there is none.
+//! Every way that Trognon finds to calculate a program, against the references of its
+//! operations. These tests need a graphics card, and fail where there is none.
 
 mod common;
 use common::*;
-use trognon_gen::compositions::{FLOOR, Layer, Streams, Tile, VALUES};
 use trognon_spec::{
     dot::dot_reference,
     linear_attention::{Correction, Token, linear_attention_reference},
     rms_norm::rms_norm_reference,
     tolerance::{self, F16, F32},
 };
-use trognon_vulkan::{Device, Launch};
-
-const TILES: [Tile; 9] = [
-    Tile::Matrix {
-        rows: 1,
-        columns: 1,
-    },
-    Tile::Matrix {
-        rows: 2,
-        columns: 2,
-    },
-    Tile::Matrix {
-        rows: 1,
-        columns: 4,
-    },
-    Tile::Matrix {
-        rows: 4,
-        columns: 1,
-    },
-    Tile::Matrix {
-        rows: 4,
-        columns: 4,
-    },
-    Tile::Matrix {
-        rows: 8,
-        columns: 2,
-    },
-    Tile::Matrix {
-        rows: 8,
-        columns: 4,
-    },
-    Tile::Plain { rows: 4 },
-    Tile::Plain { rows: 16 },
-];
-
-fn layer(tokens: u32, terms: u32, heads: u32) -> Layer {
-    Layer {
-        tokens,
-        terms,
-        heads,
-        key: 128,
-        corrections: 3,
-    }
-}
-
-fn product(
-    device: &Device,
-    layer: &Layer,
-    kernel: &Ready,
-    input: &[f32],
-    weights: &[f32],
-) -> Vec<f32> {
-    let results = empty(device, (layer.tokens * layer.results()) as usize);
-    let buffers = [
-        halves(device, input),
-        halves(device, &packed(layer, weights)),
-        results.clone(),
-    ];
-    kernel.run(device, &buffers);
-    read_halves(&results)
-}
+use trognon_vulkan::{Device, compose};
 
 fn judge_product(what: &str, layer: &Layer, input: &[f32], weights: &[f32], results: &[f32]) {
     let rows = |x: &[f32]| -> Vec<_> { x.chunks(layer.terms as usize).map(wide).collect() };
@@ -88,17 +27,34 @@ fn judge_product(what: &str, layer: &Layer, input: &[f32], weights: &[f32], resu
 fn matrix_product_follows_its_reference() {
     let device = Device::open().unwrap();
     let mut random = Random(1);
-    for tile in TILES {
-        for (tokens, terms) in [(16, 16), (128, 48), (64, 1024)] {
-            let layer = layer(tokens, terms, 1);
-            if !layer.fits(tile) {
-                continue;
-            }
-            let kernel = ready(&device, &layer.product_alone(tile));
-            let (inputs, all) = (
-                (tokens * terms) as usize,
-                (layer.results() * terms) as usize,
-            );
+    for (tokens, terms, key) in [(16, 16, 16), (128, 48, 64), (64, 1024, 128)] {
+        let layer = Layer {
+            tokens,
+            terms,
+            heads: 1,
+            key,
+            corrections: 1,
+        };
+        let (inputs, all) = (
+            (tokens * terms) as usize,
+            (layer.results() * terms) as usize,
+        );
+        let graph = layer.product();
+        for way in ways(&graph) {
+            let kernel = ready(&device, &graph, &way);
+            let check = |what: &str, input: Vec<f32>, weights: Vec<f32>| {
+                let results = kernel.run(
+                    &device,
+                    &[("input", &input), ("weights", &packed(&layer, &weights))],
+                );
+                judge_product(
+                    &format!("{layer:?} {:?} {what}", way[0].bricks),
+                    &layer,
+                    &input,
+                    &weights,
+                    &results[0],
+                );
+            };
             for left in NUMBERS {
                 for right in NUMBERS {
                     // The longest sums are slow to check, so they only take the same kind on both sides.
@@ -107,26 +63,11 @@ fn matrix_product_follows_its_reference() {
                     }
                     let (input, weights) =
                         (random.of_kind(inputs, left), random.of_kind(all, right));
-                    let results = product(&device, &layer, &kernel, &input, &weights);
-                    judge_product(
-                        &format!("{layer:?} {tile:?} {left:?} x {right:?}"),
-                        &layer,
-                        &input,
-                        &weights,
-                        &results,
-                    );
+                    check(&format!("{left:?} x {right:?}"), input, weights);
                 }
             }
             // Some matrix instructions round even whole numbers, within the accepted error (ADR 0033).
-            let (input, weights) = (random.whole(inputs, 4), random.whole(all, 4));
-            let results = product(&device, &layer, &kernel, &input, &weights);
-            judge_product(
-                &format!("{layer:?} {tile:?} whole"),
-                &layer,
-                &input,
-                &weights,
-                &results,
-            );
+            check("whole", random.whole(inputs, 4), random.whole(all, 4));
         }
     }
 }
@@ -206,23 +147,21 @@ fn mix_follows_its_reference() {
     let device = Device::open().unwrap();
     let mut random = Random(6);
     for sizes in STREAMS {
-        let kernel = ready(&device, &sizes.mix_alone());
-        for kind in NUMBERS {
-            let mix = mix(&sizes, kind, &mut random);
-            let got = empty(&device, mix.results.len());
-            kernel.run(
-                &device,
-                &[
-                    halves(&device, &mix.streams),
-                    singles(&device, &mix.weights),
-                    got.clone(),
-                ],
-            );
-            judge(
-                &format!("{sizes:?} {kind:?}"),
-                &read_halves(&got),
-                expected(mix.results, mix.tolerances),
-            );
+        let graph = sizes.mix();
+        for way in ways(&graph) {
+            let kernel = ready(&device, &graph, &way);
+            for kind in NUMBERS {
+                let mix = mix(&sizes, kind, &mut random);
+                let got = kernel.run(
+                    &device,
+                    &[("streams", &mix.streams), ("weights", &mix.weights)],
+                );
+                judge(
+                    &format!("{sizes:?} {kind:?}"),
+                    &got[0],
+                    expected(mix.results, mix.tolerances),
+                );
+            }
         }
     }
 }
@@ -232,81 +171,74 @@ fn rms_norm_follows_its_reference() {
     let device = Device::open().unwrap();
     let mut random = Random(7);
     for sizes in STREAMS {
-        let kernel = ready(&device, &sizes.norm_alone());
-        for kind in NUMBERS {
-            let x = random.of_kind((sizes.rows * sizes.width) as usize, kind);
-            let scale = random.halves(sizes.width as usize, 1.0);
-            let got = empty(&device, x.len());
-            kernel.run(
-                &device,
-                &[halves(&device, &x), halves(&device, &scale), got.clone()],
-            );
-            let wanted = normalized(&sizes, &wide(&x), &scale, &vec![0.0; x.len()]);
-            judge(&format!("{sizes:?} {kind:?}"), &read_halves(&got), wanted);
+        let graph = sizes.norm();
+        for way in ways(&graph) {
+            let kernel = ready(&device, &graph, &way);
+            for kind in NUMBERS {
+                let x = random.of_kind((sizes.rows * sizes.width) as usize, kind);
+                let scale = random.halves(sizes.width as usize, 1.0);
+                let got = kernel.run(&device, &[("mixed", &x), ("scale", &scale)]);
+                let wanted = normalized(&sizes, &wide(&x), &scale, &vec![0.0; x.len()]);
+                judge(&format!("{sizes:?} {kind:?}"), &got[0], wanted);
+            }
         }
     }
 }
 
+/// Three operations in a row: every choice of what is joined follows the three references.
 #[test]
-fn mix_joined_to_rms_norm_follows_both_references() {
+fn a_chain_follows_its_references_however_it_is_joined() {
     let device = Device::open().unwrap();
     let mut random = Random(8);
     for sizes in STREAMS {
-        let kernel = ready(&device, &sizes.joined());
-        for kind in NUMBERS {
-            let mix = mix(&sizes, kind, &mut random);
-            // A mix too large for 16 bits is infinite, and nothing can be asked of what follows.
-            if mix.results.iter().any(|x| x.abs() > 65000.0) {
-                continue;
+        let graph = sizes.three();
+        let ways = ways(&graph);
+        let mut kernels: Vec<_> = ways.iter().map(|w| w.len()).collect();
+        kernels.sort();
+        assert_eq!(kernels, [1, 2, 2, 3]);
+        for way in ways {
+            let kernel = ready(&device, &graph, &way);
+            for kind in NUMBERS {
+                let mix = mix(&sizes, kind, &mut random);
+                // A mix too large for 16 bits is infinite, and nothing can be asked of what follows.
+                if mix.results.iter().any(|x| x.abs() > 65000.0) {
+                    continue;
+                }
+                let scale = random.halves(sizes.width as usize, 1.0);
+                let gains = random.halves(sizes.rows as usize, 2.0);
+                let given: [(&str, &[f32]); 4] = [
+                    ("streams", &mix.streams),
+                    ("weights", &mix.weights),
+                    ("scale", &scale),
+                    ("gains", &gains),
+                ];
+                let got = kernel.run(&device, &given);
+                // A kernel may round what passes from one operation to the next to 16 bits, or not.
+                let errors: Vec<f64> = mix
+                    .results
+                    .iter()
+                    .zip(&mix.tolerances)
+                    .map(|(x, t)| t + tolerance::stored(F16, *x))
+                    .collect();
+                let wanted = normalized(&sizes, &mix.results, &scale, &errors)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, n)| {
+                        let gain = gains[i / sizes.width as usize] as f64;
+                        let before = n.tolerance + tolerance::stored(F16, n.result);
+                        let own = tolerance::dot(F32, &[gain], &[n.result]);
+                        Expected {
+                            result: gain * n.result,
+                            tolerance: gain.abs() * before + own,
+                        }
+                    });
+                judge(
+                    &format!("{sizes:?} {kind:?}, {} kernels", way.len()),
+                    &got[0],
+                    wanted,
+                );
             }
-            let scale = random.halves(sizes.width as usize, 1.0);
-            let got = empty(&device, mix.results.len());
-            let streams = halves(&device, &mix.streams);
-            let buffers = [
-                streams,
-                singles(&device, &mix.weights),
-                halves(&device, &scale),
-                got.clone(),
-            ];
-            kernel.run(&device, &buffers);
-            // The kernel may round the mix to 16 bits or not.
-            let errors: Vec<f64> = mix
-                .results
-                .iter()
-                .zip(&mix.tolerances)
-                .map(|(x, t)| t + tolerance::stored(F16, *x))
-                .collect();
-            let wanted = normalized(&sizes, &mix.results, &scale, &errors);
-            judge(&format!("{sizes:?} {kind:?}"), &read_halves(&got), wanted);
         }
-    }
-}
-
-struct Attention {
-    results: Vec<f32>,
-    state: Vec<f32>,
-}
-
-fn attention(device: &Device, layer: &Layer, mixed: &[f32], rest: &Rest) -> Attention {
-    let kernel = ready(device, &layer.attention_alone());
-    let results = vec![f32::NAN; (layer.tokens * layer.heads * VALUES) as usize];
-    let buffers = [
-        halves(device, mixed),
-        singles(device, &rest.keep),
-        singles(device, &rest.strength),
-        singles(device, &rest.state),
-        halves(device, &results),
-    ];
-    let launch = Launch {
-        kernel: &kernel.kernel,
-        buffers: &buffers,
-        constants: &[],
-        groups: kernel.groups,
-    };
-    device.plan(&[launch]).unwrap().run().unwrap();
-    Attention {
-        results: read_halves(&buffers[4]),
-        state: buffers[3].read(),
     }
 }
 
@@ -359,7 +291,7 @@ fn mixed(layer: &Layer, random: &mut Random, values: Numbers) -> Vec<f32> {
 fn linear_attention_follows_its_reference() {
     let device = Device::open().unwrap();
     let mut random = Random(3);
-    for (count, key, corrections) in [
+    for (tokens_, key, corrections) in [
         (1, 128, 3),
         (16, 128, 3),
         (61, 128, 1),
@@ -367,17 +299,20 @@ fn linear_attention_follows_its_reference() {
         (1021, 16, 1),
     ] {
         let layer = Layer {
-            tokens: count,
+            tokens: tokens_,
             terms: 16,
             heads: 3,
             key,
             corrections,
         };
+        let graph = layer.attention();
+        let kernel = ready(&device, &graph, &ways(&graph)[0]);
         for kind in NUMBERS {
             let mixed = mixed(&layer, &mut random, kind);
             let rest = rest(&layer, &mut random);
-            let got = attention(&device, &layer, &mixed, &rest);
-            for row in (0..(layer.heads * VALUES) as usize).step_by(7) {
+            let got = kernel.run(&device, &given(&mixed, &rest));
+            let rows = (layer.heads * VALUES) as usize;
+            for row in (0..rows).step_by(7) {
                 let state = wide(&rest.state[row * key as usize..][..key as usize]);
                 let tokens = tokens(
                     &layer,
@@ -388,13 +323,7 @@ fn linear_attention_follows_its_reference() {
                 );
                 let tolerances = tolerance::linear_attention(F32, &state, &tokens);
                 let (wanted, _) = linear_attention_reference(state, &tokens);
-                let results: Vec<f32> = got
-                    .results
-                    .iter()
-                    .skip(row)
-                    .step_by((layer.heads * VALUES) as usize)
-                    .copied()
-                    .collect();
+                let results: Vec<f32> = got[0].iter().skip(row).step_by(rows).copied().collect();
                 judge(
                     &format!("{layer:?} {kind:?} row {row}"),
                     &results,
@@ -405,49 +334,68 @@ fn linear_attention_follows_its_reference() {
     }
 }
 
-/// Joined, the two kernels do the same calculation, so nothing may change.
+fn given<'a>(mixed: &'a [f32], rest: &'a Rest) -> [(&'a str, &'a [f32]); 4] {
+    [
+        ("mixed", mixed),
+        ("keep", &rest.keep),
+        ("strength", &rest.strength),
+        ("state", &rest.state),
+    ]
+}
+
+/// Joined to a matrix product, linear attention does the same calculation, so no bit changes.
 #[test]
-fn joining_changes_no_bit() {
+fn joining_a_product_to_attention_changes_no_bit() {
     let device = Device::open().unwrap();
     let mut random = Random(4);
-    for tile in TILES {
-        // A group has too little memory of its own for the tiles of 64 tokens.
-        if matches!(tile, Tile::Matrix { rows: 4 | 8, .. }) {
+    let layer = Layer {
+        tokens: 64,
+        terms: 256,
+        heads: 3,
+        key: 64,
+        corrections: 1,
+    };
+    let input = random.halves((layer.tokens * layer.terms) as usize, 0.5);
+    let weights = packed(
+        &layer,
+        &random.halves((layer.results() * layer.terms) as usize, 0.02),
+    );
+    let rest = rest(&layer, &mut random);
+    let given = [
+        &given(&[], &rest)[1..],
+        &[("input", &input[..]), ("weights", &weights[..])],
+    ]
+    .concat();
+    let graph = layer.both();
+    let (mut joined, mut apart) = (0, vec![]);
+    for way in ways(&graph) {
+        if way
+            .iter()
+            .any(|c| compose::group_memory(c) > device.group_memory())
+        {
             continue;
         }
-        let layer = layer(64, 256, 3);
-        let input = random.halves((layer.tokens * layer.terms) as usize, 0.5);
-        let weights = random.halves((layer.results() * layer.terms) as usize, 0.02);
-        let rest = rest(&layer, &mut random);
-        let mixed = product(
-            &device,
-            &layer,
-            &ready(&device, &layer.product_alone(tile)),
-            &input,
-            &weights,
-        );
-        let apart = attention(&device, &layer, &mixed, &rest);
-
-        let kernel = ready(&device, &layer.joined(tile));
-        let buffers = [
-            halves(&device, &input),
-            halves(&device, &packed(&layer, &weights)),
-            singles(&device, &rest.keep),
-            singles(&device, &rest.strength),
-            singles(&device, &rest.state),
-            halves(&device, &vec![f32::NAN; apart.results.len()]),
-        ];
-        let launch = Launch {
-            kernel: &kernel.kernel,
-            buffers: &buffers,
-            constants: &[],
-            groups: kernel.groups,
+        let results = ready(&device, &graph, &way).run(&device, &given);
+        assert!(results[0].iter().all(|x| x.is_finite()));
+        let product = |c: &trognon_gen::assembly::Composition| {
+            c.bricks
+                .iter()
+                .find(|b| b.source.starts_with("matrix_product"))
+                .cloned()
         };
-        device.plan(&[launch]).unwrap().run().unwrap();
-        assert!(apart.results.iter().all(|x| x.is_finite()));
-        assert_eq!(read_halves(&buffers[5]), apart.results, "{tile:?}");
-        assert_eq!(buffers[4].read::<f32>(), apart.state, "{tile:?}");
+        let brick = way.iter().find_map(product).unwrap();
+        if way.len() == 2 {
+            apart.push((brick, results));
+        } else {
+            let same = apart
+                .iter()
+                .find(|a| a.0 == brick)
+                .expect("the same product, apart");
+            assert!(same.1 == results, "{brick:?}");
+            joined += 1;
+        }
     }
+    assert!(joined > 5, "{joined}");
 }
 
 /// The clock of the card has given no time at all to kernels that ran for a millisecond.
@@ -455,31 +403,21 @@ fn joining_changes_no_bit() {
 fn the_card_and_the_processor_agree_on_time() {
     let device = Device::open().unwrap();
     let mut random = Random(5);
-    let layer = layer(256, 16, 24);
+    let layer = Layer {
+        tokens: 256,
+        terms: 16,
+        heads: 24,
+        key: 128,
+        corrections: 3,
+    };
     let (mixed, rest) = (
         mixed(&layer, &mut random, Numbers::Ordinary),
         rest(&layer, &mut random),
     );
-    let kernel = ready(&device, &layer.attention_alone());
-    let buffers = [
-        halves(&device, &mixed),
-        singles(&device, &rest.keep),
-        singles(&device, &rest.strength),
-        singles(&device, &rest.state),
-        halves(
-            &device,
-            &vec![0.0; (layer.tokens * layer.heads * VALUES) as usize],
-        ),
-    ];
-    let launch = Launch {
-        kernel: &kernel.kernel,
-        buffers: &buffers,
-        constants: &[],
-        groups: kernel.groups,
-    };
+    let graph = layer.attention();
+    let kernel = ready(&device, &graph, &ways(&graph)[0]);
     // Ten launches in a row, so that sending them takes little of the time.
-    let launches: Vec<_> = (0..10).map(|_| Launch { ..launch }).collect();
-    let plan = device.plan(&launches).unwrap();
+    let plan = kernel.plan(&device, &given(&mixed, &rest), 10);
     // Other programs can only make the processor wait longer, so the closest run counts.
     let mut closest = 0.0f64;
     for _ in 0..10 {

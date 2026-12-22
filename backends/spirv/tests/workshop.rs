@@ -1,7 +1,8 @@
 //! What the workshop chooses, and what it remembers. These tests need a graphics card.
 
+mod common;
+use common::{Layer, Streams, ways};
 use std::{fs, path::PathBuf};
-use trognon_gen::compositions::{Layer, Streams};
 use trognon_vulkan::{Device, compose, workshop::Workshop};
 
 struct Folder(PathBuf);
@@ -33,7 +34,7 @@ const STREAMS: Streams = Streams {
 #[test]
 fn more_of_the_same_work_is_never_chosen() {
     let folder = Folder::new("work");
-    let once = STREAMS.variants().remove(1);
+    let once = ways(&STREAMS.both()).remove(0);
     let thrice = [once.clone(), once.clone(), once.clone()].concat();
     let choice = folder.workshop().choose(&[thrice, once]).unwrap();
     assert_eq!(choice.best, 1, "{choice:?}");
@@ -42,12 +43,12 @@ fn more_of_the_same_work_is_never_chosen() {
 #[test]
 fn a_choice_is_remembered_for_its_size_only_and_nothing_is_compiled_twice() {
     let folder = Folder::new("memory");
-    let first = folder.workshop().choose(&STREAMS.variants()).unwrap();
+    let first = folder.workshop().choose(&ways(&STREAMS.both())).unwrap();
     assert!(!first.remembered);
     let compiled = folder.compiled();
     assert_eq!(compiled, 3);
     // As another program would, later.
-    let again = folder.workshop().choose(&STREAMS.variants()).unwrap();
+    let again = folder.workshop().choose(&ways(&STREAMS.both())).unwrap();
     assert!(again.remembered);
     assert_eq!((again.best, again.times), (first.best, first.times));
     // The kernels are the same for another number of rows, but their speed is not.
@@ -55,7 +56,7 @@ fn a_choice_is_remembered_for_its_size_only_and_nothing_is_compiled_twice() {
     assert!(
         !folder
             .workshop()
-            .choose(&other.variants())
+            .choose(&ways(&other.both()))
             .unwrap()
             .remembered
     );
@@ -75,7 +76,7 @@ fn a_variant_too_large_for_a_group_is_left_out() {
     let workshop = folder.workshop();
     let limit = workshop.device.group_memory();
     let fits = |v: &Vec<_>| v.iter().all(|c| compose::group_memory(c) <= limit);
-    let (small, large): (Vec<_>, Vec<_>) = layer.variants().into_iter().partition(fits);
+    let (small, large): (Vec<_>, Vec<_>) = ways(&layer.both()).into_iter().partition(fits);
     // One that fits is enough, and each one more takes time to compile.
     let variants = [small[..1].to_vec(), large].concat();
     let choice = workshop.choose(&variants).unwrap();

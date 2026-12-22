@@ -3,8 +3,10 @@
 //!
 //!     cargo run --release -p trognon-vulkan --example choose
 
+#[path = "../tests/common/mod.rs"]
+mod common;
+use common::{Layer, Streams};
 use std::time::Instant;
-use trognon_gen::compositions::{Layer, Streams};
 use trognon_vulkan::{Device, workshop::Workshop};
 
 fn main() {
@@ -22,17 +24,19 @@ fn main() {
         streams: 3,
     };
     let calculations = [
-        ("mix and norm, 1 token", streams(1).variants()),
-        ("mix and norm, 256 tokens", streams(256).variants()),
-        ("product and attention, 16 tokens", layer(16).variants()),
-        ("product and attention, 256 tokens", layer(256).variants()),
+        ("mix and norm, 1 token", streams(1).both()),
+        ("mix and norm, 256 tokens", streams(256).both()),
+        ("mix, norm and gain, 256 tokens", streams(256).three()),
+        ("product and attention, 16 tokens", layer(16).both()),
+        ("product and attention, 256 tokens", layer(256).both()),
     ];
     for _ in 0..2 {
         // Opened again, as another program would.
         let workshop = Workshop::open(Device::open().unwrap(), &folder).unwrap();
-        for (name, variants) in &calculations {
+        for (name, graph) in &calculations {
             let start = Instant::now();
-            let choice = workshop.choose(variants).unwrap();
+            let variants = workshop.variants(graph);
+            let choice = workshop.choose(&variants).unwrap();
             let took = start.elapsed();
             let kernels = variants[choice.best].len();
             println!(
@@ -45,13 +49,13 @@ fn main() {
                 choice.times[choice.best].unwrap()
             );
             if !choice.remembered {
-                for (kind, wanted) in [("joined", 1), ("apart", 2)] {
+                for kernels in 1..=graph.operations.len() {
                     let of_kind = variants
                         .iter()
                         .zip(&choice.times)
-                        .filter(|(v, _)| v.len() == wanted);
+                        .filter(|(v, _)| v.len() == kernels);
                     println!(
-                        "    best {kind}: {:.1?}",
+                        "    best with {kernels}: {:.1?}",
                         of_kind.filter_map(|(_, t)| *t).min()
                     );
                 }
