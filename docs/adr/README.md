@@ -41,7 +41,7 @@ A new record starts from [template.md](template.md).
 | [0014](0014-every-artifact-given-out-is-signed.md) | Every artifact given out is signed |
 | [0019](0019-every-artifact-is-named-by-its-hash.md) | Every artifact is named by its hash |
 | [0020](0020-anyone-can-rebuild-an-artifact.md) | Anyone can rebuild an artifact and get the same one |
-| [0022](0022-the-specification-gives-the-result-and-tests-judge-every-kernel-against-it.md) | The specification gives the result, and tests judge every kernel against it |
+| [0022](0022-the-specification-gives-the-result-and-tests-judge-every-kernel-against-it.md) | The specification gives the result, and tests judge every kernel against it; its rule on identical bits is replaced by 0033 |
 | [0023](0023-specifications-references-and-proofs-are-in-rust-and-checked-by-verus.md) | Specifications, references and proofs are in Rust and checked by Verus |
 | [0024](0024-the-generator-applies-only-rewrites-proved-with-verus.md) | The generator applies only rewrites proved with Verus |
 | [0025](0025-the-generator-is-written-in-rust.md) | The generator is written in Rust |
@@ -52,6 +52,7 @@ A new record starts from [template.md](template.md).
 | [0030](0030-more-ceremony-is-accepted-for-fewer-kernels-and-more-speed.md) | More ceremony is accepted for fewer kernels and more speed |
 | [0031](0031-kernels-are-composed-in-an-assembly-language-of-our-own.md) | Kernels are composed in an assembly language of our own |
 | [0032](0032-a-kernel-declares-the-operations-it-covers.md) | A kernel declares the operations it covers |
+| [0033](0033-the-accepted-error-judges-every-result.md) | The accepted error judges every result |
 
 ## Open questions
 

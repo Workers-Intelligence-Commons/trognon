@@ -7,6 +7,7 @@
 
 pub mod attention;
 pub mod dot;
+pub mod linear_attention;
 pub mod mlp;
 pub mod numbers;
 // Tolerances are about rounding, which Verus does not see.

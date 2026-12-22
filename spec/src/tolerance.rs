@@ -3,7 +3,7 @@
 //! Each tolerance grows like the square root of the number of terms added, as
 //! rounding errors usually do (ADR 0012).
 
-use crate::attention::attention_reference;
+use crate::{attention::attention_reference, dot::dot_reference, linear_attention::Token};
 
 /// The number format a kernel calculates in.
 #[derive(Clone, Copy)]
@@ -17,6 +17,11 @@ pub struct Format {
 pub const F32: Format = Format {
     unit: f32::EPSILON as f64 / 2.0,
     smallest: f32::MIN_POSITIVE as f64,
+};
+
+pub const F16: Format = Format {
+    unit: 1.0 / 2048.0,
+    smallest: 1.0 / 16384.0,
 };
 
 /// Margin over the usual error of a sum.
@@ -58,4 +63,39 @@ pub fn attention(format: Format, q: &Vec<f64>, k: &Vec<Vec<f64>>, v: &Vec<f64>) 
     let relative = 2.0 * (from_scores + EXP_ROUNDINGS * format.unit + sum(format, k.len()));
     relative * attention_reference(q, k, &sizes)
         + format.smallest * (sizes.iter().sum::<f64>() + k.len() as f64)
+}
+
+/// Error added when a result calculated in a larger format is stored in this one.
+pub fn stored(format: Format, result: f64) -> f64 {
+    format.unit * result.abs() + format.smallest
+}
+
+/// One tolerance per token. The error on the state is followed as a length,
+/// token after token: fading shrinks it, a correction whose strength and key
+/// are not too large never makes it longer, and each step adds its own
+/// roundings, which add up like the square root of their number.
+pub fn linear_attention(format: Format, state: &[f64], tokens: &[Token<f64>]) -> Vec<f64> {
+    let length = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let rounding = |size: f64| MARGIN * format.unit * size + too_small(format, state.len());
+    let mut state = state.to_vec();
+    let mut error = 0.0f64;
+    let mut tolerances = vec![];
+    for token in tokens {
+        state.iter_mut().for_each(|s| *s *= token.keep);
+        error = (error * token.keep.abs()).hypot(rounding(length(&state)));
+        for c in &token.corrections {
+            let key = length(&c.key);
+            let missing = c.strength * (c.value - dot_reference(&state, &c.key));
+            let from_known = c.strength.abs() * dot(format, &state, &c.key) * key;
+            state
+                .iter_mut()
+                .zip(&c.key)
+                .for_each(|(s, k)| *s += missing * k);
+            let steps = rounding(length(&state) + 3.0 * missing.abs() * key);
+            let growth = (1.0 - c.strength * key * key).abs().max(1.0);
+            error = (error * growth).hypot(from_known + steps);
+        }
+        tolerances.push(length(&token.query) * error + dot(format, &state, &token.query));
+    }
+    tolerances
 }

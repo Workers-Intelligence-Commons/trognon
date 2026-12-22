@@ -1,5 +1,5 @@
 [workspace]
-members = ["gen", "spec"]
+members = ["backends/spirv", "gen", "spec"]
 resolver = "3"
 
 [workspace.package]

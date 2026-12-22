@@ -4,6 +4,7 @@
 use trognon_spec::{
     attention::attention_reference,
     dot::dot_reference,
+    linear_attention::{Correction, Token, linear_attention_reference},
     mlp::mlp_reference,
     tolerance::{self, F32},
 };
@@ -164,6 +165,129 @@ fn correct_calculations_are_accepted() {
                 assert!(
                     accepted(kernel, reference, tolerance::attention(F32, &x, &rows, &b)),
                     "attention, size {n}, scale {scale}"
+                );
+            }
+        }
+    }
+}
+
+/// A mistake a kernel could make at one token, and at no other.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Mistake {
+    ForgetsToFade,
+    LosesTheLastCorrection,
+    CorrectsAllAtOnce,
+    ReadsBeforeCorrecting,
+}
+
+fn linear_attention_f32(
+    state: &[f64],
+    tokens: &[Token<f64>],
+    wrong: Option<(usize, Mistake)>,
+) -> Vec<f32> {
+    let mut state: Vec<f64> = state.to_vec();
+    let mut results = vec![];
+    for (t, token) in tokens.iter().enumerate() {
+        let wrong = wrong.filter(|w| w.0 == t).map(|w| w.1);
+        if wrong != Some(Mistake::ForgetsToFade) {
+            state
+                .iter_mut()
+                .for_each(|s| *s = (*s as f32 * token.keep as f32) as f64);
+        }
+        let before = state.clone();
+        let count =
+            token.corrections.len() - (wrong == Some(Mistake::LosesTheLastCorrection)) as usize;
+        for c in &token.corrections[..count] {
+            let seen = if wrong == Some(Mistake::CorrectsAllAtOnce) {
+                &before
+            } else {
+                &state
+            };
+            let missing = c.strength as f32 * (c.value as f32 - dot_f32(seen, &c.key, None));
+            state
+                .iter_mut()
+                .zip(&c.key)
+                .for_each(|(s, k)| *s = (*s as f32 + missing * *k as f32) as f64);
+        }
+        let read = if wrong == Some(Mistake::ReadsBeforeCorrecting) {
+            &before
+        } else {
+            &state
+        };
+        results.push(dot_f32(&token.query, read, None));
+    }
+    results
+}
+
+#[test]
+fn linear_attention_accepts_the_right_calculation_and_refuses_mistakes() {
+    use Mistake::*;
+    let mut random = Random(4);
+    let (width, corrections, rows) = (64, 3, 64);
+    let unit = |mut v: Vec<f64>| {
+        let length = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+        v.iter_mut().for_each(|x| *x = (*x / length) as f32 as f64);
+        v
+    };
+    for count in [1, 7, 256] {
+        for _ in 0..5 {
+            let tokens: Vec<_> = (0..count)
+                .map(|_| Token {
+                    query: unit(random.numbers(width, 1.0)),
+                    keep: 0.9 + random.numbers(1, 0.05)[0],
+                    corrections: (0..corrections)
+                        .map(|_| Correction {
+                            key: unit(random.numbers(width, 1.0)),
+                            value: 0.0,
+                            strength: 0.5 + random.numbers(1, 0.25)[0],
+                        })
+                        .collect(),
+                })
+                .collect();
+            // The rows of one head share everything but their state and their values.
+            // On a single row, a mistake can by chance change almost nothing.
+            let head: Vec<_> = (0..rows)
+                .map(|_| {
+                    let mut row = |c: &Correction<f64>| Correction {
+                        key: c.key.clone(),
+                        value: random.numbers(1, 1.5)[0],
+                        strength: c.strength,
+                    };
+                    let tokens: Vec<_> = tokens
+                        .iter()
+                        .map(|t| Token {
+                            query: t.query.clone(),
+                            keep: t.keep,
+                            corrections: t.corrections.iter().map(&mut row).collect(),
+                        })
+                        .collect();
+                    (random.numbers(width, 0.5), tokens)
+                })
+                .collect();
+            let head_accepted = |wrong| {
+                head.iter().all(|(state, tokens)| {
+                    let tolerances = tolerance::linear_attention(F32, state, tokens);
+                    let (wanted, _) = linear_attention_reference(state.clone(), tokens);
+                    let results = linear_attention_f32(state, tokens, wrong);
+                    (0..count).all(|t| {
+                        // A kernel may store its results in 16 bits, which hides the most.
+                        let tolerance =
+                            tolerances[t] + tolerance::stored(tolerance::F16, wanted[t]);
+                        accepted(results[t], wanted[t], tolerance)
+                    })
+                })
+            };
+            assert!(head_accepted(None), "{count} tokens");
+            // The hardest place: at the last token, nothing after it shows the mistake.
+            for mistake in [
+                ForgetsToFade,
+                LosesTheLastCorrection,
+                CorrectsAllAtOnce,
+                ReadsBeforeCorrecting,
+            ] {
+                assert!(
+                    !head_accepted(Some((count - 1, mistake))),
+                    "{mistake:?}, {count} tokens"
                 );
             }
         }

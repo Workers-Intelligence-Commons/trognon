@@ -1,0 +1,221 @@
+//! Turns a composition into one kernel in GLSL, and compiles it to SPIR-V.
+
+use std::{fmt::Write, io, process::Command};
+use trognon_gen::assembly::{Composition, Kind, Place, Step, Value};
+
+/// Threads of a group, which are also one team of the graphics card.
+pub const THREADS: u32 = 64;
+
+const BRICKS: [(&str, &str); 3] = [
+    (
+        "matrix_product",
+        include_str!("../kernels/matrix_product.glsl"),
+    ),
+    (
+        "matrix_product_plain",
+        include_str!("../kernels/matrix_product_plain.glsl"),
+    ),
+    (
+        "linear_attention",
+        include_str!("../kernels/linear_attention.glsl"),
+    ),
+];
+
+#[derive(Debug)]
+pub enum Refusal {
+    /// No brick has this source.
+    UnknownSource(String),
+    /// The compiler refused the kernel, for the reasons it gives.
+    Compiler(String),
+    /// The compiler `glslang` could not be run.
+    NoCompiler(io::Error),
+}
+
+/// The language has names of its own, so those of the composition get a prefix.
+fn expression(text: &str) -> String {
+    let mut result = String::new();
+    let mut inside = false;
+    for c in text.chars() {
+        let part = c.is_ascii_alphanumeric() || c == '_';
+        if part && !inside && c.is_ascii_lowercase() {
+            result.push_str("i_");
+        }
+        inside = part;
+        result.push(c);
+    }
+    result
+}
+
+fn number_type(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Single => "float",
+        Kind::Half => "float16_t",
+        Kind::Half4 => "f16vec4",
+    }
+}
+
+fn indexes<'a>(steps: &'a [Step], found: &mut Vec<&'a str>) {
+    for step in steps {
+        if let Step::Each { index, steps, .. } = step {
+            if !found.contains(&index.as_str()) {
+                found.push(index);
+            }
+            indexes(steps, found);
+        }
+    }
+}
+
+fn body(steps: &[Step], code: &mut String) {
+    for step in steps {
+        match step {
+            Step::Wait => code.push_str("barrier();\n"),
+            Step::Run {
+                brick,
+                part,
+                arguments,
+            } => {
+                let given: Vec<_> = arguments.iter().map(|a| expression(a)).collect();
+                writeln!(code, "{brick}_{part}({});", given.join(", ")).unwrap();
+            }
+            Step::Each {
+                index,
+                from,
+                to,
+                by,
+                steps,
+            } => {
+                writeln!(
+                    code,
+                    "for (i_{index} = {from}u; i_{index} < {to}u; i_{index} += {by}u) {{"
+                )
+                .unwrap();
+                body(steps, code);
+                code.push_str("}\n");
+            }
+        }
+    }
+}
+
+/// The values in memory, in the order of the buffers the kernel takes.
+pub fn buffers(composition: &Composition) -> Vec<&str> {
+    let memory = composition
+        .values
+        .iter()
+        .filter(|v| v.place == Place::Memory);
+    memory.map(|v| v.name.as_str()).collect()
+}
+
+pub fn glsl(composition: &Composition) -> Result<String, Refusal> {
+    let mut code = String::from(
+        "#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+",
+    );
+    writeln!(code, "layout(local_size_x = {THREADS}) in;").unwrap();
+    let mut binding = 0;
+    for Value {
+        name,
+        place,
+        kind,
+        row,
+    } in &composition.values
+    {
+        let kind_name = number_type(*kind);
+        match place {
+            Place::Memory => {
+                writeln!(code, "layout(set = 0, binding = {binding}) restrict buffer Memory{binding} {{ {kind_name} v_{name}[]; }};").unwrap();
+                binding += 1;
+            }
+            Place::Here { rows } => {
+                writeln!(
+                    code,
+                    "shared {kind_name} v_{name}[{}];",
+                    rows * row / kind.together()
+                )
+                .unwrap();
+            }
+        }
+    }
+    let mut names: Vec<&str> = composition.groups.iter().map(|g| g.0.as_str()).collect();
+    indexes(&composition.steps, &mut names);
+    for name in &names {
+        writeln!(code, "uint i_{name};").unwrap();
+    }
+    for link in &composition.links {
+        let value = composition
+            .values
+            .iter()
+            .find(|v| v.name == link.value)
+            .unwrap();
+        let together = value.kind.together();
+        let port = format!("{}_{}", link.brick, link.port);
+        let taken: Vec<_> = link.indexes.iter().map(|i| format!("uint i_{i}")).collect();
+        let (row, column) = (expression(&link.at_row), expression(&link.at_column));
+        let step = value.row / together;
+        writeln!(code, "#define {port}_array v_{}", value.name).unwrap();
+        writeln!(code, "#define {port}_row {step}").unwrap();
+        writeln!(
+            code,
+            "uint {port}_at({}) {{ return ({row}) * {step} + ({column}) / {together}; }}",
+            taken.join(", ")
+        )
+        .unwrap();
+    }
+    for brick in &composition.bricks {
+        let source = BRICKS.iter().find(|b| b.0 == brick.source);
+        let source = source
+            .ok_or(Refusal::UnknownSource(brick.source.clone()))?
+            .1;
+        for (setting, value) in &brick.settings {
+            writeln!(code, "#define {}_{setting} {value}", brick.name).unwrap();
+        }
+        code.push_str(&source.replace('$', &format!("{}_", brick.name)));
+    }
+    code.push_str("void main() {\n");
+    for ((name, _), axis) in composition.groups.iter().zip(["x", "y", "z"]) {
+        writeln!(code, "i_{name} = gl_WorkGroupID.{axis};").unwrap();
+    }
+    body(&composition.steps, &mut code);
+    code.push_str("}\n");
+    Ok(code)
+}
+
+/// How many groups run along each axis.
+pub fn groups(composition: &Composition) -> [u32; 3] {
+    let mut groups = [1; 3];
+    for (count, (_, wanted)) in groups.iter_mut().zip(&composition.groups) {
+        *count = *wanted;
+    }
+    groups
+}
+
+pub fn compile(glsl: &str) -> Result<Vec<u32>, Refusal> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let base = std::env::temp_dir().join(format!("trognon-{}-{number}", std::process::id()));
+    let (source, target) = (base.with_extension("comp"), base.with_extension("spv"));
+    std::fs::write(&source, glsl).map_err(Refusal::NoCompiler)?;
+    let run = Command::new("glslang")
+        .args(["--target-env", "vulkan1.3", "-V", "-o"])
+        .args([&target, &source])
+        .output();
+    let code = std::fs::read(&target);
+    let _ = std::fs::remove_file(&source);
+    let _ = std::fs::remove_file(&target);
+    let run = run.map_err(Refusal::NoCompiler)?;
+    if !run.status.success() {
+        return Err(Refusal::Compiler(
+            String::from_utf8_lossy(&run.stdout).into_owned(),
+        ));
+    }
+    let code = code.map_err(Refusal::NoCompiler)?;
+    Ok(code
+        .chunks_exact(4)
+        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+        .collect())
+}

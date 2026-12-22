@@ -1,6 +1,6 @@
 # 0022. The specification gives the result, and tests judge every kernel against it
 
-Status: not yet followed, 2026-12-22.
+Status: not yet followed, 2026-12-22. Its rule on results that are the same bit for bit is replaced by [ADR 0033](0033-the-accepted-error-judges-every-result.md).
 
 ## Context
 

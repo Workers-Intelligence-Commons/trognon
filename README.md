@@ -2,7 +2,7 @@
 
 Trognon is the compute library of [Workers' Intelligence Commons](https://workers-intelligence-commons.org). It holds the kernels, the functions a graphics card or a processor runs to do the calculations of an AI model. It is made to run them as fast as the hardware allows, on every kind of machine, without depending on anyone else's kernels or kernel compiler.
 
-Trognon has no kernel yet. It holds the first specifications and the first rewrites of its generator. Its design is a set of decision records, listed in [docs/adr](docs/adr/README.md) with the questions that are still open.
+Trognon cannot run a model yet. It holds the first specifications, the first rewrites of its generator and the first kernels for graphics cards, and nothing offers them through the C interface. Its design is a set of decision records, listed in [docs/adr](docs/adr/README.md) with the questions that are still open.
 
 ## How it works
 
@@ -13,7 +13,7 @@ The generator receives the graph of a model, joins operations into one kernel wh
 ## Folders
 
 - `spec`: what each operation computes, with its proofs and the error accepted.
-- `gen`: the generator, and the rewrites it may apply with their proofs.
+- `gen`: the generator, with the assembly language that joins kernels, and the rewrites it may apply with their proofs.
 - `backends`: the kernels written by hand, for each kind of hardware.
 - `registry`: the variants, their conditions and the measurements that choose between them.
 - `runtime`: the code behind the C interface, which loads the backends.
@@ -29,6 +29,8 @@ The proofs need [Verus](https://github.com/verus-lang/verus), a tool that proves
 scripts/verify   # the proofs
 cargo test       # the tests
 ```
+
+The tests of the kernels need a graphics card that Vulkan can use, with matrix instructions, and the program `glslang`.
 
 ## License
 
