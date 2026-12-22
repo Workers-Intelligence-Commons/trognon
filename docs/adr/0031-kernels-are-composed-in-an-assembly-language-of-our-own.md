@@ -1,6 +1,6 @@
 # 0031. Kernels are composed in an assembly language of our own
 
-Status: not yet followed, 2026-12-22.
+Status: not yet followed, 2026-12-22. When its compositions are measured, and how many of them, is decided by [ADR 0034](0034-every-variant-is-measured-before-a-model-first-runs.md).
 
 ## Context
 

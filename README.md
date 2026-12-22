@@ -15,7 +15,7 @@ The generator receives the graph of a model, joins operations into one kernel wh
 - `spec`: what each operation computes, with its proofs and the error accepted.
 - `gen`: the generator, with the assembly language that joins kernels, and the rewrites it may apply with their proofs.
 - `backends`: the kernels written by hand, for each kind of hardware.
-- `registry`: how the fastest variant is found, and what a machine remembers: its measurements and its compiled kernels.
+- `registry`: how the fastest variant is found, and what a machine remembers, which is its measurements and its compiled kernels.
 - `runtime`: the code behind the C interface, which loads the backends.
 - `include`: the public C interface.
 - `tests`: the comparison of every kernel with its specification.

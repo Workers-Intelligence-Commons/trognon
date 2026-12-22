@@ -1,6 +1,6 @@
 # 0010. Each machine measures the variants it can run and keeps the fastest
 
-Status: not yet followed, 2026-12-22.
+Status: not yet followed, 2026-12-22. When the variants are measured, and on which sizes, is replaced by [ADR 0034](0034-every-variant-is-measured-before-a-model-first-runs.md).
 
 ## Context
 
