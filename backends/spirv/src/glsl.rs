@@ -326,8 +326,9 @@ fn first_of_four(value: &Value, port: &str) -> String {
     }
 }
 
-/// Three functions that turn four codes side by side into the numbers they stand for. The smallest
-/// quarters, whose exponent is 0, follow another formula, so they are calculated apart.
+/// The functions that turn codes into the numbers they stand for, one code at a time or four side
+/// by side. The smallest quarters, whose exponent is 0, follow another formula, so they are
+/// calculated apart.
 const CODES: &str = "vec4 of_quarters(uint codes) {
     uvec4 code = uvec4(codes, codes >> 8, codes >> 16, codes >> 24) & 255u;
     vec4 size = uintBitsToFloat(((code & 127u) << 20) + 0x3c000000u);
@@ -339,17 +340,26 @@ vec4 of_eighths(uint codes) {
     vec4 size = vec4((uvec4(0xc8643210u) >> (4u * (code & 7u))) & 15u) * 0.5;
     return mix(size, -size, greaterThan(code, uvec4(7)));
 }
+float of_quarter(uint code) {
+    uint size = code & 127u;
+    float number = size < 8u ? float(size) / 512.0 : uintBitsToFloat((size << 20) + 0x3c000000u);
+    return uintBitsToFloat(floatBitsToUint(number) | (code & 128u) << 24);
+}
+float of_eighth(uint code) {
+    float number = float(0xc8643210u >> 4u * (code & 7u) & 15u) * 0.5;
+    return uintBitsToFloat(floatBitsToUint(number) | (code & 8u) << 28);
+}
 vec4 of_powers(uint codes) {
     return uintBitsToFloat((uvec4(codes, codes >> 8, codes >> 16, codes >> 24) & 255u) << 23);
 }
 ";
 
-/// The function that gives a kernel the numbers of a scaled value, in place of an array.
+/// The code that gives a kernel the numbers of a scaled value, in place of an array.
 fn reading(port: &str, value: &Value, powers: &str) -> String {
     let (name, step) = (&value.name, value.row / value.kind.together());
     let (words, codes) = match value.kind {
-        Kind::Quarter | Kind::Quarter4 => ("of_quarters", 8),
-        _ => ("of_eighths", 4),
+        Kind::Quarter | Kind::Quarter4 => ("of_quarter", 8),
+        _ => ("of_eighth", 4),
     };
     let four = value.kind.together() == 4;
     // A word holds 32 bits, so the numbers of one place start at some bit of it.
@@ -358,40 +368,59 @@ fn reading(port: &str, value: &Value, powers: &str) -> String {
         let many = 32 / wide;
         format!("v_{of}[{at} / {many}] >> ({at} % {many} * {wide})")
     };
-    let (kind, one) = match four {
-        true => ("f16vec4", ""),
-        false => ("float16_t", ".x"),
-    };
-    format!(
-        "{kind} {port}_read(uint at) {{
-    uint of = at / {step} / {SHARED} * {step} + at % {step};
-    return {kind}(({words}({}) * of_powers({})){one});
+    let of = format!("uint of = at / {step} / {SHARED} * {step} + at % {step};");
+    let (code, power) = (word(name, "at", codes), word(powers, "of", 8));
+    if !four {
+        return format!(
+            "float16_t {port}_read(uint at) {{
+    {of}
+    return float16_t({words}({code}) * uintBitsToFloat(({power} & 255u) << 23));
 }}
-",
-        word(name, "at", codes),
-        word(powers, "of", 8),
+"
+        );
+    }
+    // A kernel can take a single one of the four. The second function then calculates only that.
+    format!(
+        "f16vec4 {port}_read(uint at) {{
+    {of}
+    return f16vec4({words}s({code}) * of_powers({power}));
+}}
+float16_t {port}_read(uint at, uint one) {{
+    {of}
+    float power = uintBitsToFloat((({power}) >> 8 * one & 255u) << 23);
+    return float16_t({words}(({code}) >> {codes} * one) * power);
+}}
+"
     )
 }
 
-/// The code of a kernel where what was an array is a function: `a[b]` becomes `a_read(b)`.
+/// The code of a kernel where what was an array is a function: `a[b]` becomes `a_read(b)`, and
+/// `a[b][c]` becomes `a_read(b, c)`.
 fn with_reading(code: &str, port: &str) -> String {
     let array = format!("${port}_array[");
     let mut parts = code.split(array.as_str());
     let mut made = parts.next().unwrap_or_default().to_string();
-    // What is inside the brackets can itself read this port, so several can be open at once.
-    let mut open: Vec<usize> = vec![];
+    // What is inside the brackets can itself read this port, so several reads can be open at once.
+    // Each one has the number of brackets open inside it, and whether its second place has begun.
+    let mut open: Vec<(usize, bool)> = vec![];
     for part in parts {
         write!(made, "${port}_read(").unwrap();
-        open.push(0);
-        for letter in part.chars() {
+        open.push((0, false));
+        let mut letters = part.chars().peekable();
+        while let Some(letter) = letters.next() {
             match (letter, open.last_mut()) {
-                ('[', Some(inside)) => *inside += 1,
-                (']', Some(0)) => {
-                    open.pop();
-                    made.push(')');
+                ('[', Some((inside, _))) => *inside += 1,
+                (']', Some((0, second))) => {
+                    if !*second && letters.next_if_eq(&'[').is_some() {
+                        *second = true;
+                        made.push_str(", ");
+                    } else {
+                        open.pop();
+                        made.push(')');
+                    }
                     continue;
                 }
-                (']', Some(inside)) => *inside -= 1,
+                (']', Some((inside, _))) => *inside -= 1,
                 _ => {}
             }
             made.push(letter);

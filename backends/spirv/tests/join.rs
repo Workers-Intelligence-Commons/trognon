@@ -224,3 +224,16 @@ fn small_numbers_only_go_to_kernels_that_read_each_number() {
         ["matrix_product_plain"]
     );
 }
+
+/// An operation can read the same value in two places, and its memory is still described once.
+#[test]
+fn a_value_read_in_two_places_is_in_a_schedule_once() {
+    let program = program(
+        "give q half 256 x 3\ngive values half 128 x 3\ngive keep single 2 x 3\ngive state single 128 x 128\nwant y, state = linear_attention(q, q, values, keep, keep, state)",
+    );
+    for schedule in ways(&program).concat() {
+        let mut names: Vec<_> = schedule.values.iter().map(|v| &v.name).collect();
+        names.sort();
+        assert_eq!(names, ["keep", "q", "state", "values", "y"]);
+    }
+}

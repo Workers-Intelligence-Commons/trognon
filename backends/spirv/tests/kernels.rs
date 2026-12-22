@@ -994,6 +994,16 @@ fn small_programs(kind: &str) -> Vec<String> {
         format!("{}want y = small * 1", give(6, 32)),
         format!("{}want y = sum(small)", give(16, 64)),
         format!("{}want y = small[3 to 8] * 1", give(16, 64)),
+        // Each thread takes another number of the four that one read gives.
+        format!(
+            "give q half 256 x 32\ngive keep single 2 x 32\ngive state single 128 x 128\n{}want y, state = linear_attention(q, q, small, keep, keep, state)",
+            give(128, 32)
+        ),
+        // A single number of the four that one read gives.
+        format!(
+            "give x half 256 x 64\n{}want y = x + small[4 to 5]",
+            give(256, 64)
+        ),
         format!(
             "{}give chosen whole 3 x 64 below 16\nwant y = small[chosen] * 1",
             give(16, 64)

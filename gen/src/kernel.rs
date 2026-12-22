@@ -316,13 +316,28 @@ impl Kernel {
             .into_iter()
             .filter_map(|sizes| self.with(&sizes));
         sized
-            .filter_map(|schedule| change.schedule(&schedule))
+            .filter_map(|schedule| change.schedule(&schedule)?.with_values_once())
             .map(|schedule| schedule.stored_as(program))
             .collect()
     }
 }
 
 impl Schedule {
+    /// The same schedule, where a value that several ports read is described once. Nothing when
+    /// they read it by different numbers at once.
+    fn with_values_once(mut self) -> Option<Schedule> {
+        let mut values: Vec<Value> = vec![];
+        for value in self.values {
+            match values.iter().find(|v| v.name == value.name) {
+                Some(same) if same.kind != value.kind => return None,
+                Some(_) => {}
+                None => values.push(value),
+            }
+        }
+        self.values = values;
+        Some(self)
+    }
+
     /// The same schedule, where each value of small numbers has the type it has in the program,
     /// and where its powers of two are in memory too.
     pub(crate) fn stored_as(mut self, program: &Program) -> Schedule {
