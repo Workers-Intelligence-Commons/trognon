@@ -1,0 +1,10 @@
+trognon operation 1
+# Like `choose`, but only among the first numbers of each row. `among` says how many of them for
+# each row. When there are fewer than `count`, all are chosen. In each row of the result, the
+# chosen places come first, in any order, and the rest is 0.
+operation choose_among
+takes input single width x rows
+takes among whole 1 x rows below width + 1
+number count
+size left = width - count
+gives places whole count x rows below width

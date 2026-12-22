@@ -1,12 +1,14 @@
-//! A whole layer of a recent model, written as one program: the one of Mistral 5 Nano with
-//! linear attention, then its dense block, and its block of experts. They are compared with the references of its operations,
-//! one after the other in 64 bits.
+//! Three programs like the layers of Mistral 5 Nano, a recent model, with random numbers. One does
+//! linear attention then a dense block, one does attention on chosen tokens, and one does a block of
+//! experts. They are compared with the references of their operations, calculated one after the
+//! other in 64 bits.
 
 mod common;
 use common::*;
 use std::collections::BTreeMap;
 use trognon_gen::{operation::PLACE, program::Program, schedule::Kind};
 use trognon_spec::{
+    attention::attention_reference,
     choice::{choice_reference, sum_reference},
     dot::dot_reference,
     formula::formula_reference,
@@ -279,6 +281,123 @@ update = from_experts + matrix_product(bent_dense * bent_dense, from_hidden)
     }
 }
 
+/// Attention where each token searches the ones it reads, among all that came before it and itself.
+struct Chosen {
+    tokens: usize,
+    width: usize,
+    heads: usize,
+    key: usize,
+    /// How many tokens the memory can hold, and how many are read at most.
+    places: usize,
+    count: usize,
+}
+
+/// The heads of the search, and the numbers in each of their keys.
+const SEARCH: (usize, usize) = (4, 128);
+
+impl Chosen {
+    /// The tokens that are in the memory before the program runs.
+    fn before(&self) -> usize {
+        self.places - self.tokens - 1
+    }
+
+    fn text(&self) -> String {
+        let Chosen {
+            tokens,
+            width,
+            heads,
+            key,
+            places,
+            count,
+        } = *self;
+        let (search_heads, search_key) = SEARCH;
+        let mut text = String::from("trognon program 1\n");
+        for s in 1..=3 {
+            text += &format!("give stream_{s} half {width} x {tokens}\n");
+            for number in ["read", "kept", "written"] {
+                text += &format!("give {number}_{s} single 1 x 1\n");
+            }
+        }
+        for (name, terms, columns) in [
+            ("to_queries", width, heads * key),
+            ("to_key", width, key),
+            ("to_value", width, key),
+            ("to_width", heads * key, width),
+            ("to_search", width, search_heads * search_key),
+            // The key of the search, then one weight for each head, and nothing in the rest.
+            ("to_found", width, search_key + 16),
+            ("search_keys", search_key, places),
+        ] {
+            text += &format!("give {name} half 16 x {}\n", terms * columns / 16);
+        }
+        for (name, row) in [
+            ("scale", width),
+            ("search_scale", width),
+            ("search_bias", width),
+            ("key_scale", search_key),
+            ("key_bias", search_key),
+        ] {
+            text += &format!("give {name} half {row} x 1\n");
+        }
+        text + &format!(
+            "give keys half {key} x {places}
+give values half {key} x {places}
+give search_heads whole {search_heads} x {tokens} below {search_heads}
+give first whole 1 x 1 below {}
+give filled whole 1 x {tokens} below {}
+normed = rms_norm(read_1 * stream_1 + read_2 * stream_2 + read_3 * stream_3, scale, floor = 0.00001)
+centered = normed - sum(normed) / {width}
+searched = rms_norm(centered, search_scale, floor = 0.000001) + search_bias
+search = chosen_product(searched, to_search, search_heads, columns = {search_key})
+found = matrix_product(normed, to_found)
+found_centered = found[0 to {search_key}] - sum(found[0 to {search_key}]) / {search_key}
+found_key = found_centered / sqrt(sum(found_centered * found_centered) / {search_key} + 0.000001) * key_scale + key_bias
+search_keys = store_packed(found_key, first, search_keys)
+weights = single(found[{search_key} to {}] / {})
+scores = mix(max(0, matrix_product(search, search_keys)), weights)
+chosen = choose_among(single(scores), filled, count = {count})
+keys = store(matrix_product(normed, to_key), first, keys)
+values = store(matrix_product(normed, to_value), first, values)
+queries = matrix_product(normed, to_queries) / {}
+attended = chosen_attention(queries, keys, values, chosen, filled)
+update = matrix_product(attended, to_width)
+want stream_1 = kept_1 * stream_1 + written_1 * update
+want stream_2 = kept_2 * stream_2 + written_2 * update
+want stream_3 = kept_3 * stream_3 + written_3 * update
+",
+            places - tokens + 1,
+            places + 1,
+            search_key + search_heads,
+            ((search_heads * search_key) as f64).sqrt(),
+            (key as f64).sqrt(),
+        )
+    }
+
+    fn numbers(&self, program: &Program, random: &mut Random) -> Vec<Vec<f32>> {
+        let mut numbers = |id: &usize| {
+            let value = &program.values[*id];
+            let count = (value.row * value.rows) as usize;
+            match &value.name[..] {
+                "to_width" => random.halves(count, (3.0 / (self.heads * self.key) as f32).sqrt()),
+                name if name.starts_with("to_") => {
+                    random.halves(count, (3.0 / self.width as f32).sqrt())
+                }
+                "search_bias" | "key_bias" => random.halves(count, 0.1),
+                name if name.ends_with("scale") => vec![1.0; count],
+                "search_heads" => (0..count).map(|i| (i % SEARCH.0) as f32).collect(),
+                "first" => vec![self.before() as f32],
+                "filled" => (1..=count).map(|i| (self.before() + i) as f32).collect(),
+                name if name.starts_with("written") => vec![0.5; count],
+                name if name.starts_with("read") || name.starts_with("kept") => {
+                    vec![0.899_902_34; count]
+                }
+                _ => random.halves(count, 1.0),
+            }
+        };
+        program.given.iter().map(&mut numbers).collect()
+    }
+}
+
 /// The program by the references. `stored` is what becomes of a number between two operations.
 fn reference(
     program: &Program,
@@ -358,6 +477,57 @@ fn reference(
                     places.map(|p| p as f64).collect::<Vec<_>>()
                 });
                 vec![places.collect()]
+            }
+            "choose_among" => {
+                let count = size("count");
+                let places = rows(0).into_iter().zip(value(1)).flat_map(|(x, among)| {
+                    let chosen = choice_reference(&x[..*among as usize].to_vec(), count);
+                    let mut places: Vec<f64> = (0..chosen.len())
+                        .filter(|p| chosen[*p])
+                        .map(|p| p as f64)
+                        .collect();
+                    places.resize(count, 0.0);
+                    places
+                });
+                vec![places.collect()]
+            }
+            "chosen_attention" => {
+                let (keys, values, key) = (rows(1), rows(2), row(1));
+                let result = rows(0).into_iter().enumerate().flat_map(|(t, queries)| {
+                    let many = row(3).min(value(4)[t] as usize);
+                    let chosen = || value(3)[t * row(3)..][..many].iter().map(|p| *p as usize);
+                    let keys: Vec<_> = chosen().map(|p| keys[p].clone()).collect();
+                    let values: Vec<_> = (0..row(2))
+                        .map(|i| chosen().map(|p| values[p][i]).collect::<Vec<_>>())
+                        .collect();
+                    let heads = queries.chunks(key).flat_map(|q| {
+                        let q = q.to_vec();
+                        values
+                            .iter()
+                            .map(|v| attention_reference(&q, &keys, v))
+                            .collect::<Vec<_>>()
+                    });
+                    heads.collect::<Vec<_>>()
+                });
+                vec![result.collect()]
+            }
+            "store" => {
+                let mut memory = rows(2);
+                let first = value(1)[0] as usize;
+                for (i, row) in rows(0).into_iter().enumerate() {
+                    memory[first + i] = row;
+                }
+                vec![memory.concat()]
+            }
+            "store_packed" => {
+                let mut memory = value(2).clone();
+                for (i, row) in rows(0).iter().enumerate() {
+                    let column = value(1)[0] as usize + i;
+                    for (t, x) in row.iter().enumerate() {
+                        memory[(column / 16 * row.len() + t) * 16 + column % 16] = *x;
+                    }
+                }
+                vec![memory]
             }
             "chosen_product" => {
                 let (terms, columns) = (row(0), size("columns"));
@@ -571,6 +741,30 @@ fn experts_follow(tokens: usize, features: &[&str]) {
     follows_the_references(&name, &sizes.text(), given, features);
 }
 
+fn chosen_tokens_follow(tokens: usize, features: &[&str]) {
+    let sizes = Chosen {
+        tokens,
+        width: 512,
+        heads: 4,
+        key: 64,
+        places: 256,
+        count: 48,
+    };
+    let given = |program: &Program, random: &mut Random| sizes.numbers(program, random);
+    let name = format!("chosen tokens of {tokens}");
+    follows_the_references(&name, &sizes.text(), given, features);
+}
+
+#[test]
+fn chosen_tokens_follow_the_references_for_one_token() {
+    chosen_tokens_follow(1, ALL);
+}
+
+#[test]
+fn chosen_tokens_follow_the_references_without_matrix_instructions() {
+    chosen_tokens_follow(16, &["clusters"]);
+}
+
 #[test]
 fn experts_follow_the_references_for_one_token() {
     experts_follow(1, ALL);
@@ -597,8 +791,8 @@ fn a_whole_layer_follows_the_references_without_matrix_instructions() {
     layer_follows(16, &["clusters"]);
 }
 
-/// The time of the layer at its real size, or of the experts with BLOCK=experts. It takes a minute,
-/// and says nothing of what is right.
+/// The time of the layer at its real size, or of another one with BLOCK=experts or BLOCK=chosen. It
+/// says nothing of what is right.
 #[test]
 #[ignore = "a measurement"]
 fn measure_the_layer() {
@@ -621,8 +815,18 @@ fn measure_the_layer() {
         experts: 64,
         count: 10,
     };
+    let places = std::env::var("PLACES").map_or(4096, |p| p.parse().unwrap());
+    let chosen = Chosen {
+        tokens,
+        width: 3072,
+        heads: 16,
+        key: 256,
+        places,
+        count: 2048,
+    };
     let text = match std::env::var("BLOCK").as_deref() {
         Ok("experts") => experts.text(),
+        Ok("chosen") => chosen.text(),
         _ => sizes.text(),
     };
     let workshop = Workshop::open(Device::open().unwrap(), &folder).unwrap();

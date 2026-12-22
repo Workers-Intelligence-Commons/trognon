@@ -1,0 +1,9 @@
+trognon operation 1
+# Puts each row of `input` in a column of `memory`, one after the other from the column `first`. The
+# columns are packed like those that `matrix_product` takes as `right`. The other columns of
+# `memory` stay as they are.
+operation store_packed
+takes input half terms x count
+takes first whole 1 x 1 below columns - count + 1
+changes memory half 16 x packed
+size columns = packed / terms * 16

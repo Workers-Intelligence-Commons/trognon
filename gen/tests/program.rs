@@ -654,3 +654,22 @@ fn a_mistake_in_a_choice_says_what_is_wrong() {
         assert_eq!(told, (line, words.to_string(), message.to_string()));
     }
 }
+
+/// A line after a change reads the new numbers, so it cannot be joined with what came before.
+#[test]
+fn a_changed_value_can_be_read_again() {
+    let text = "trognon program 1
+give x half 256 x 1
+give first whole 1 x 1 below 32
+give memory half 256 x 32
+before = memory[0 to 256] * 2
+memory = store(x, first, memory)
+want after = memory + before
+";
+    let program = read(text).unwrap();
+    let memory = program.named("memory").unwrap();
+    assert_eq!(program.results[0], memory);
+    // Its name already belongs to what the operation left there.
+    let again = format!("{text}want memory = before + after\n");
+    assert!(matches!(read(&again).unwrap_err().kind, NameTaken(name) if name == "memory"));
+}

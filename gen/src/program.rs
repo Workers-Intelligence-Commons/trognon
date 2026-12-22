@@ -27,6 +27,7 @@
 //! A result can take the name, and the place, of a value that comes from outside. No line
 //! after it can use the value that was there. An operation that changes a value gives the new
 //! one under the same name, after its other results: `want y, state = linear_attention(..., state)`.
+//! The lines after it read the new one.
 
 use crate::{
     formula::{self, DEEPEST},
@@ -106,6 +107,8 @@ struct Reader<'a> {
     program: Program,
     /// The values whose place a result took.
     replaced: Vec<Id>,
+    /// The values that an operation changed. Their names now stand for what it left there.
+    changed: Vec<Id>,
 }
 
 impl Program {
@@ -114,6 +117,7 @@ impl Program {
             operations,
             program: Program::default(),
             replaced: vec![],
+            changed: vec![],
         };
         for mut line in lines(text, "program", READ)? {
             reader
@@ -653,7 +657,7 @@ impl Reader<'_> {
             results.push(result.map_err(|kind| line.wrong(words, kind))?);
         }
         let changed: Vec<Id> = changes.iter().map(|t| ids[*t]).collect();
-        self.replaced.extend(&changed);
+        self.changed.extend(&changed);
         let (mut taken, mut made) = (ids.into_iter(), results.iter().copied());
         let ports = operation.ports.iter();
         let values = ports
@@ -727,7 +731,10 @@ impl Reader<'_> {
         let Some(id) = same else {
             return Ok(self.add(value, place));
         };
-        if !wanted || !self.program.given.contains(&id) || self.replaced.contains(&id) {
+        let is_free = self.program.given.contains(&id)
+            && !self.replaced.contains(&id)
+            && !self.changed.contains(&id);
+        if !wanted || !is_free {
             return Err(NameTaken(value.name));
         }
         if taken.contains(&id) {

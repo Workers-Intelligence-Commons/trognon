@@ -28,6 +28,6 @@ A model whose experts calculate something else runs without a new kernel when fo
 
 A program that chooses has more lines than with one operation for the whole block. Its speed then depends on how well Trognon joins these operations.
 
-If the software gives a whole number that is not below its limit, a kernel can read outside the value.
+If the software gives a whole number that is not below its limit, a kernel can read or write outside the value.
 
-Reading only some of the earlier tokens needs operations that Trognon does not have yet.
+To read only some of the earlier tokens, a program also needs a context, which [ADR 0043](0043-the-context-is-a-value-whose-size-does-not-change.md) describes.

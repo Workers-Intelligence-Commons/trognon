@@ -5,6 +5,7 @@ mod common;
 use common::*;
 use trognon_gen::{schedule::Kind, text::Expression};
 use trognon_spec::{
+    attention::attention_reference,
     choice::{choice_reference, sum_reference},
     dot::dot_reference,
     formula::formula_reference,
@@ -780,6 +781,173 @@ fn sums_and_chosen_places_follow_their_references() {
                         count += 1;
                     }
                     assert_eq!(count, got.len());
+                }
+            }
+        }
+    }
+}
+
+/// Among the first numbers of a row only, when they are fewer or more than what is chosen.
+#[test]
+fn choose_among_follows_its_reference() {
+    let device = Device::open().unwrap();
+    let mut random = Random(15);
+    for (width, rows, count) in [(512, 6, 10), (300, 6, 300), (3, 4, 2), (4500, 6, 2048)] {
+        let program = program(&format!(
+            "give x single {width} x {rows}\ngive among whole 1 x {rows} below {}\nwant places = choose_among(x, among, count = {count})",
+            width + 1
+        ));
+        for way in ways(&program) {
+            let kernel = ready(&device, &program, &way);
+            let mut check = |what: &str, x: Vec<f32>| {
+                let mut among = places(&mut random, rows, width + 1);
+                let limits = [0, 1, count, count + 1, width];
+                for (among, limit) in among.iter_mut().zip(limits) {
+                    *among = limit.min(width) as f32;
+                }
+                let got = &kernel.run(&device, &[("x", &x), ("among", &among)])[0];
+                for (row, got) in got.chunks(count).enumerate() {
+                    let among = among[row] as usize;
+                    let chosen = choice_reference(&wide(&x[row * width..][..among]), count);
+                    let wanted: Vec<_> = (0..among).filter(|i| chosen[*i]).collect();
+                    let mut got: Vec<_> = got.iter().map(|p| *p as usize).collect();
+                    assert!(
+                        got[wanted.len()..].iter().all(|p| *p == 0),
+                        "{what}, {among} of {width}: what is left has to be 0"
+                    );
+                    got.truncate(wanted.len());
+                    got.sort();
+                    assert_eq!(got, wanted, "{what}, {count} among {among} of {width}");
+                }
+            };
+            let all = width * rows;
+            let mut random = Random(16);
+            for kind in NUMBERS {
+                check(&format!("{kind:?}"), random.of_kind(all, kind));
+            }
+            check("whole", random.whole(all, 3));
+            let odd = [
+                0.0,
+                -0.0,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::MAX,
+                -1e-30,
+            ];
+            let of = places(&mut random, all, odd.len());
+            check("odd", of.iter().map(|i| odd[*i as usize]).collect());
+        }
+    }
+}
+
+/// Each token with places of its own, from a single one to all that a row can hold.
+#[test]
+fn chosen_attention_follows_its_reference() {
+    let device = Device::open().unwrap();
+    let mut random = Random(17);
+    for (heads, key, rows, count, tokens) in
+        [(16, 256, 40, 12, 3), (8, 64, 100, 7, 4), (16, 16, 5, 5, 1)]
+    {
+        let program = program(&format!(
+            "give q half {} x {tokens}\ngive k half {key} x {rows}\ngive v half {key} x {rows}\ngive places whole {count} x {tokens} below {rows}\ngive among whole 1 x {tokens} below {}\nwant y = chosen_attention(q, k, v, places, among)",
+            heads * key,
+            rows + 1
+        ));
+        let kernels: Vec<_> = ways(&program)
+            .into_iter()
+            .map(|way| (ready(&device, &program, &way), way))
+            .collect();
+        for scores in NUMBERS {
+            for values in NUMBERS {
+                let q = random.of_kind(heads * key * tokens, scores);
+                let k = random.of_kind(key * rows, scores);
+                let v = random.of_kind(key * rows, values);
+                let places = places(&mut random, count * tokens, rows);
+                // One place, then more than a row of places holds, then some of them.
+                let among: Vec<f32> = (0..tokens)
+                    .map(|t| [1, rows, count / 2 + 1, count][t % 4] as f32)
+                    .collect();
+                let given: [(&str, &[f32]); 5] = [
+                    ("q", &q),
+                    ("k", &k),
+                    ("v", &v),
+                    ("places", &places),
+                    ("among", &among),
+                ];
+                let row = |all: &[f32], row: usize| wide(&all[row * key..][..key]);
+                let wanted = (0..tokens).flat_map(|t| {
+                    let many = (among[t] as usize).min(count);
+                    let chosen = places[t * count..][..many].iter().map(|p| *p as usize);
+                    let chosen: Vec<_> = chosen.collect();
+                    let keys: Vec<_> = chosen.iter().map(|p| row(&k, *p)).collect();
+                    let values: Vec<_> = chosen.iter().map(|p| row(&v, *p)).collect();
+                    let q = &q;
+                    (0..heads * key).map(move |i| {
+                        let query = row(q, t * heads + i / key);
+                        let value = values.iter().map(|v| v[i % key]).collect();
+                        Expected {
+                            result: attention_reference(&query, &keys, &value),
+                            tolerance: tolerance::attention(F32, &query, &keys, &value),
+                        }
+                    })
+                });
+                // The reference is slow, so it serves for every way.
+                let (results, tolerances): (Vec<f64>, Vec<f64>) =
+                    wanted.map(|e| (e.result, e.tolerance)).unzip();
+                for (kernel, way) in &kernels {
+                    let what = format!(
+                        "{heads} x {key}, {count} of {rows}, {scores:?} {values:?} {:?}",
+                        way[0].kernels
+                    );
+                    let got = kernel.run(&device, &given);
+                    judge(
+                        &what,
+                        &got[0],
+                        expected(results.clone(), tolerances.clone()),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Both ways to put rows in a memory: the new ones are there, and no other number has moved.
+#[test]
+fn stores_change_only_their_rows() {
+    let device = Device::open().unwrap();
+    let mut random = Random(18);
+    for (width, count, rows) in [(256, 1, 32), (128, 5, 16), (64, 16, 16), (16, 3, 48)] {
+        let text = "give x half WIDTH x COUNT\ngive first whole 1 x 1 below LIMIT\n"
+            .replace("WIDTH", &width.to_string())
+            .replace("COUNT", &count.to_string())
+            .replace("LIMIT", &(rows - count + 1).to_string());
+        for (operation, row, all) in [
+            ("store", width, rows),
+            ("store_packed", 16, rows / 16 * width),
+        ] {
+            let program = program(&format!(
+                "{text}give memory half {row} x {all}\nmemory = {operation}(x, first, memory)"
+            ));
+            for way in ways(&program) {
+                let kernel = ready(&device, &program, &way);
+                for first in [0, 1.min(rows - count), rows - count] {
+                    let x = random.of_kind(width * count, Numbers::Spread);
+                    let before = random.of_kind(width * rows, Numbers::Spread);
+                    let first_given = [first as f32];
+                    let mut wanted = before.clone();
+                    wanted[first * width..][..count * width].copy_from_slice(&x);
+                    let as_stored = |m: &[f32]| match operation {
+                        "store" => m.to_vec(),
+                        _ => packed(width as u32, m),
+                    };
+                    let memory = as_stored(&before);
+                    let given: [(&str, &[f32]); 3] =
+                        [("x", &x), ("first", &first_given), ("memory", &memory)];
+                    let got = kernel.run(&device, &given);
+                    assert!(
+                        got[0] == as_stored(&wanted),
+                        "{operation}, {count} rows of {width} from {first} in {rows}"
+                    );
                 }
             }
         }

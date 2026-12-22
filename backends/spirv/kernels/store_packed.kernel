@@ -1,0 +1,23 @@
+trognon kernel 1
+# Copies each row of `input` into a column of `memory`, from the column `first`. The numbers of a
+# column are 16 apart. Each thread copies one number.
+
+kernel store_packed terms=terms count=count
+does store_packed
+size numbers = terms * count
+size groups_needed = (numbers + 63 - (numbers + 63) % 64) / 64
+
+store_packed.input(row, term) = input[row, term]
+store_packed.first(row) = first[row, 0]
+store_packed.memory(term, column) -> memory[column / 16 * terms + term, column % 16]
+
+groups part groups_needed
+store_packed.copy part
+
+code
+void $copy(uint part) {
+    uint number = part * 64 + gl_LocalInvocationIndex;
+    if (number >= $terms * $count) return;
+    uint row = number / $terms, term = number % $terms;
+    $memory_array[$memory_at(term, $first_array[$first_at(0)] + row)] = $input_array[$input_at(row, term)];
+}

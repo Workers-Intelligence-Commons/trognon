@@ -1,0 +1,7 @@
+trognon operation 1
+# Puts the rows of `input` in `memory`, one after the other from the row `first`. The other rows of
+# `memory` stay as they are.
+operation store
+takes input half width x count
+takes first whole 1 x 1 below rows - count + 1
+changes memory half width x rows

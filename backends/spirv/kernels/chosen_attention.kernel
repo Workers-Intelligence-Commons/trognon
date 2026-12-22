@@ -1,0 +1,75 @@
+trognon kernel 1
+# Softmax attention on the chosen rows, for `heads` heads of one token in each team of `sharing`
+# threads. For each head, a thread keeps four numbers of the query and four of the result.
+#
+# The largest score is only known at the end, so each head remembers the largest one so far. The
+# sums are made smaller each time a larger one comes, which gives the same result.
+#
+# `together` places are read at once, so that a thread does not wait for each row before it asks for
+# the next one.
+
+kernel chosen_attention key=key count=count heads=heads_here sharing=sharing together=together
+does chosen_attention
+uses clusters
+by 4 queries keys values result
+try heads_here 1 2 4 8 16
+try together 1 4 8 16
+only value = key
+only 256 % key = 0
+size sharing = key / 4
+size teams = 64 / sharing
+size heads_of_group = teams * heads_here
+size parts = heads / heads_of_group
+
+chosen_attention.queries(token, head, i) = queries[token, head * key + i]
+chosen_attention.keys(row, i) = keys[row, i]
+chosen_attention.values(row, i) = values[row, i]
+chosen_attention.places(token, i) = places[token, i]
+chosen_attention.among(token) = among[token, 0]
+chosen_attention.result(token, head, i) -> result[token, head * value + i]
+
+groups part parts token tokens
+chosen_attention.read token, part * heads_of_group
+
+code
+void $read(uint token, uint first) {
+    uint mine = gl_LocalInvocationIndex % $sharing * 4;
+    first += gl_LocalInvocationIndex / $sharing * $heads;
+    vec4 query[$heads], sum[$heads];
+    float largest[$heads], weights[$heads];
+    [[unroll]] for (uint h = 0; h < $heads; h++) {
+        query[h] = vec4($queries_array[$queries_at(token, first + h, mine)]);
+        sum[h] = vec4(0.0);
+        largest[h] = -1.0 / 0.0;
+        weights[h] = 0.0;
+    }
+    uint many = min($among_array[$among_at(token)], $count);
+    for (uint start = 0; start < many; start += $together) {
+        vec4 key[$together], value[$together];
+        [[unroll]] for (uint i = 0; i < $together; i++) {
+            // A place after the last one is read again and counts for nothing.
+            uint row = $places_array[$places_at(token, min(start + i, many - 1))];
+            key[i] = vec4($keys_array[$keys_at(row, mine)]);
+            value[i] = vec4($values_array[$values_at(row, mine)]);
+        }
+        [[unroll]] for (uint h = 0; h < $heads; h++) {
+            float score[$together];
+            float larger = largest[h];
+            [[unroll]] for (uint i = 0; i < $together; i++) {
+                score[i] = subgroupClusteredAdd(dot(query[h], key[i]), $sharing);
+                if (start + i < many) larger = max(larger, score[i]);
+            }
+            float smaller = exp(largest[h] - larger);
+            sum[h] *= smaller;
+            weights[h] *= smaller;
+            largest[h] = larger;
+            [[unroll]] for (uint i = 0; i < $together; i++) {
+                float weight = start + i < many ? exp(score[i] - larger) : 0.0;
+                sum[h] += weight * value[i];
+                weights[h] += weight;
+            }
+        }
+    }
+    [[unroll]] for (uint h = 0; h < $heads; h++)
+        $result_array[$result_at(token, first + h, mine)] = f16vec4(sum[h] / weights[h]);
+}

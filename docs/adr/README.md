@@ -62,6 +62,7 @@ A new record starts from [template.md](template.md).
 | [0040](0040-a-program-writes-calculations-on-each-number-as-formulas.md) | A program writes calculations on each number as formulas |
 | [0041](0041-software-can-add-its-own-operations-and-kernels.md) | Software can add its own operations and kernels |
 | [0042](0042-a-program-can-choose-what-it-reads.md) | A program can choose what it reads |
+| [0043](0043-the-context-is-a-value-whose-size-does-not-change.md) | The context is a value whose size does not change |
 
 ## Open questions
 

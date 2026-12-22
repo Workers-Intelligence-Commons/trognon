@@ -20,7 +20,8 @@
  *
  * `whole` numbers say places in other values, counted from 0. They have 32 bits, without a sign.
  * `give chosen whole 10 x 4 below 512` promises that they are all below 512. Trognon does not
- * check it, and a number that is not below the limit can make a kernel read outside a value.
+ * check it, and a number that is not below the limit can make a kernel read or write outside a
+ * value.
  */
 #ifndef TROGNON_H
 #define TROGNON_H
