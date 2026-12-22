@@ -2,6 +2,16 @@
 
 Trognon is a library of kernels, the functions that do the calculations of an AI model on a graphics card or a processor. The [README](README.md) says what each folder holds and how to run the checks.
 
+## The words we share
+
+Use these three words in the code and in the texts ([ADR 0036](docs/adr/0036-a-program-says-what-it-wants-and-a-schedule-says-how.md)):
+
+- A **program** says which values it gives, which operations it applies and which results it wants. It says nothing of kernels, of order or of memory.
+- A **schedule** says which parts of the kernels run, in which order, and where each value sits. Trognon writes it, and a person can write one too.
+- A **kernel** does the calculation. A person writes it by hand for one kind of hardware or several.
+
+The code and the rest of this file still use older words. There, a graph is a program, a composition is a schedule, the assembly language is the language of schedules, and a brick is a kernel. Two of the new words also have an older meaning there: a program can be the software that uses Trognon, and a kernel can be what the backend makes from a whole composition. Write new code with the new words.
+
 ## How the parts work together
 
 An operation is described in `spec` by its formula, a plain calculation that is proved to follow the formula, and the error accepted from a kernel. The plain calculation is called the reference. A kernel is correct when its results stay within the accepted error of the reference.

@@ -55,6 +55,8 @@ A new record starts from [template.md](template.md).
 | [0033](0033-the-accepted-error-judges-every-result.md) | The accepted error judges every result |
 | [0034](0034-every-variant-is-measured-before-a-model-first-runs.md) | Every variant is measured before a model first runs |
 | [0035](0035-one-language-describes-the-kernels-and-what-is-made-of-them.md) | One language describes the kernels and what is made of them |
+| [0036](0036-a-program-says-what-it-wants-and-a-schedule-says-how.md) | A program says what it wants and a schedule says how |
+| [0037](0037-every-text-carries-the-version-of-its-language.md) | Every text carries the version of its language |
 
 ## Open questions
 
