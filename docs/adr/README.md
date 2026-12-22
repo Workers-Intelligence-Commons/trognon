@@ -47,6 +47,7 @@ A new record starts from [template.md](template.md).
 | [0025](0025-the-generator-is-written-in-rust.md) | The generator is written in Rust |
 | [0026](0026-kernels-are-compiled-before-the-model-runs.md) | Kernels are compiled before the model runs |
 | [0027](0027-a-kernel-is-compiled-once-kept-and-can-be-passed-on.md) | A kernel is compiled once, kept, and can be passed on |
+| [0028](0028-the-portable-path-comes-first-through-vulkan.md) | The portable path comes first, through Vulkan, and AMD's own path second |
 
 ## Open questions
 
@@ -54,6 +55,6 @@ A new record starts from [template.md](template.md).
 | --- | --- |
 | [0015](0015-which-language-is-the-generator-written-in.md) | Which language is the generator written in? Answered by 0025 |
 | [0016](0016-what-can-a-prologue-or-an-epilogue-hold.md) | What can a prologue or an epilogue hold? |
-| [0017](0017-which-backend-comes-first.md) | Which backend comes first? |
+| [0017](0017-which-backend-comes-first.md) | Which backend comes first? Answered by 0028 |
 | [0018](0018-which-reductions-are-fused-and-how.md) | Which reductions are fused automatically, and how? |
 | [0021](0021-who-holds-the-signing-keys.md) | Who holds the signing keys, and how? |

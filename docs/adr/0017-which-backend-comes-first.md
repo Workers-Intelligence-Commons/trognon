@@ -1,6 +1,6 @@
 # 0017. Which backend comes first?
 
-Status: open, 2026-12-22.
+Status: answered by [ADR 0028](0028-the-portable-path-comes-first-through-vulkan.md), 2026-12-22.
 
 ## Context
 
