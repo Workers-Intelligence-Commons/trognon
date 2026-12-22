@@ -344,55 +344,76 @@ fn numbers(kind: Kind, bytes: &[u8]) -> Vec<f64> {
 
 /// A calculation that stores each value between two operations in the format of the program is
 /// right, and is off by some distance after a whole layer. Trognon must not do much worse.
-#[test]
-fn a_whole_layer_follows_the_references() {
-    let folder = std::env::temp_dir().join(format!("trognon-test-{}-layer", std::process::id()));
+fn follows_the_references(tokens: usize, features: &[&str]) {
+    let folder = std::env::temp_dir().join(format!(
+        "trognon-test-{}-layer-{tokens}-{}",
+        std::process::id(),
+        features.len()
+    ));
     let mut random = Random(12);
-    for tokens in [1, 16] {
-        let sizes = Sizes {
-            tokens,
-            width: 512,
-            heads: 4,
-            key: 64,
-            hidden: 1024,
-        };
-        let workshop = Workshop::open(Device::open().unwrap(), &folder).unwrap();
-        let runner =
-            Runner::new(workshop.into(), &sizes.text(), None).unwrap_or_else(|e| panic!("{e:?}"));
-        let program = &Workshop::read(&sizes.text()).unwrap();
-        let given = sizes.numbers(program, &mut random);
-        let kind = |id: &usize| program.values[*id].kind;
-        let exact = reference(program, &given, |_, x| x);
-        let rounded = reference(program, &given, |kind, x| match kind {
-            Kind::Single => x as f32 as f64,
-            _ => half::to(half::from(x as f32)) as f64,
-        });
-        let memory: Vec<Vec<u8>> = program
-            .given
-            .iter()
-            .zip(&given)
-            .map(|(id, x)| bytes(kind(id), x))
-            .collect();
-        let pointers: Vec<Option<&[u8]>> = memory.iter().map(|m| Some(&m[..])).collect();
-        runner.run(&pointers).unwrap();
-        let mut told = BTreeMap::new();
-        for (i, id) in program.results.iter().enumerate() {
-            let value = &program.values[*id];
-            let mut read = vec![0; (value.row * value.rows * value.kind.bytes()) as usize];
-            runner.read(i, &mut read);
-            let far = distance(&exact[*id], &numbers(value.kind, &read));
-            let accepted = 2.0 * distance(&exact[*id], &rounded[*id]);
-            assert!(
-                far <= accepted,
-                "{} {tokens} tokens: {far:e} for {accepted:e}",
-                value.name
-            );
-            assert!(accepted < 0.01, "{}: {accepted}", value.name);
-            told.insert(value.name.clone(), format!("{far:.1e} of {accepted:.1e}"));
-        }
-        eprintln!("{tokens} tokens: {told:?}");
+    let sizes = Sizes {
+        tokens,
+        width: 512,
+        heads: 4,
+        key: 64,
+        hidden: 1024,
+    };
+    let device = Device::open_with(features).unwrap();
+    assert_eq!(device.features(), features);
+    let workshop = Workshop::open(device, &folder).unwrap();
+    let runner =
+        Runner::new(workshop.into(), &sizes.text(), None).unwrap_or_else(|e| panic!("{e:?}"));
+    let program = &Workshop::read(&sizes.text()).unwrap();
+    let given = sizes.numbers(program, &mut random);
+    let kind = |id: &usize| program.values[*id].kind;
+    let exact = reference(program, &given, |_, x| x);
+    let rounded = reference(program, &given, |kind, x| match kind {
+        Kind::Single => x as f32 as f64,
+        _ => half::to(half::from(x as f32)) as f64,
+    });
+    let memory: Vec<Vec<u8>> = program
+        .given
+        .iter()
+        .zip(&given)
+        .map(|(id, x)| bytes(kind(id), x))
+        .collect();
+    let pointers: Vec<Option<&[u8]>> = memory.iter().map(|m| Some(&m[..])).collect();
+    runner.run(&pointers).unwrap();
+    let mut told = BTreeMap::new();
+    for (i, id) in program.results.iter().enumerate() {
+        let value = &program.values[*id];
+        let mut read = vec![0; (value.row * value.rows * value.kind.bytes()) as usize];
+        runner.read(i, &mut read);
+        let far = distance(&exact[*id], &numbers(value.kind, &read));
+        let accepted = 2.0 * distance(&exact[*id], &rounded[*id]);
+        assert!(
+            far <= accepted,
+            "{} {tokens} tokens: {far:e} for {accepted:e}",
+            value.name
+        );
+        assert!(accepted < 0.01, "{}: {accepted}", value.name);
+        told.insert(value.name.clone(), format!("{far:.1e} of {accepted:.1e}"));
     }
+    eprintln!("{tokens} tokens with {features:?}: {told:?}");
     let _ = std::fs::remove_dir_all(folder);
+}
+
+const ALL: &[&str] = &["matrices", "clusters"];
+
+#[test]
+fn a_whole_layer_follows_the_references_for_one_token() {
+    follows_the_references(1, ALL);
+}
+
+#[test]
+fn a_whole_layer_follows_the_references_for_several_tokens() {
+    follows_the_references(16, ALL);
+}
+
+/// Many cards have no instructions for matrices, and every operation has to run on them too.
+#[test]
+fn a_whole_layer_follows_the_references_without_matrix_instructions() {
+    follows_the_references(16, &["clusters"]);
 }
 
 /// The time of the layer at its real size. It takes a minute, and says nothing of what is right.
@@ -412,7 +433,7 @@ fn measure_the_layer() {
     let workshop = Workshop::open(Device::open().unwrap(), &folder).unwrap();
     let program = Workshop::read(&sizes.text()).unwrap();
     let start = std::time::Instant::now();
-    let parts = trognon_vulkan::glsl::parts(&program).len();
+    let parts = trognon_vulkan::glsl::parts(&program, workshop.device.features()).len();
     eprintln!(
         "{} operations, {parts} parts found in {:?}",
         program.operations.len(),

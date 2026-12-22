@@ -10,6 +10,7 @@ trognon kernel 1
 
 kernel matrix_product_plain terms=terms rows=height sharing=sharing
 does matrix_product
+uses clusters
 by 4 left right result
 try height 1 4 16 32
 try width 16 32 64
@@ -35,7 +36,7 @@ void $tile(uint row, uint column) {
     uint share = gl_LocalInvocationIndex % $sharing;
     float sum[$rows];
     [[unroll]] for (uint r = 0; r < $rows; r++) sum[r] = 0.0;
-    for (uint t = 0; t < $terms / $sharing; t += 4) {
+    $long for (uint t = 0; t < $terms / $sharing; t += 4) {
         uint term = share * ($terms / $sharing) + t;
         vec4 right;
         [[unroll]] for (uint e = 0; e < 4; e++) right[e] = float($right_array[$right_at(term + e, mine)][mine % 4]);

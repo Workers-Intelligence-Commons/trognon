@@ -17,6 +17,10 @@ pub const THREADS: u32 = 64;
 /// A loop of at most this many rounds is written out, round by round.
 const WRITTEN_OUT: u32 = 16;
 
+/// A kernel copied more often than this keeps its long loops, which it marks with `$long`. Some
+/// drivers write them out by themselves, and with many copies they take minutes or never end.
+const FEW_COPIES: u32 = 4;
+
 /// The kernels of this backend. Each file says what its kernel does, then holds its code.
 const KERNELS: [&str; 7] = [
     include_str!("../kernels/mix.kernel"),
@@ -26,6 +30,22 @@ const KERNELS: [&str; 7] = [
     include_str!("../kernels/matrix_product.kernel"),
     include_str!("../kernels/matrix_product_plain.kernel"),
     include_str!("../kernels/linear_attention.kernel"),
+];
+
+/// What only some cards have, with what a kernel that uses it asks of the compiler.
+pub const FEATURES: [(&str, &str); 2] = [
+    // Instructions that multiply matrices of 16 by 16 numbers.
+    (
+        "matrices",
+        "#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+",
+    ),
+    // Additions between a few threads that follow one another.
+    (
+        "clusters",
+        "#extension GL_KHR_shader_subgroup_clustered : require\n",
+    ),
 ];
 
 /// The operations that programs can name.
@@ -45,10 +65,12 @@ pub fn kernels() -> &'static [Kernel] {
     })
 }
 
-/// Everything this backend can do in a program, by one kernel or by a few joined.
-pub fn parts(program: &Program) -> Vec<Part> {
+/// Everything that a card with these features can do in a program, by one kernel or by a few joined.
+pub fn parts(program: &Program, features: &[&str]) -> Vec<Part> {
+    let able = |k: &&Kernel| k.uses.iter().all(|f| features.contains(&f.as_str()));
     let works = |o| {
-        let written = kernels().iter().flat_map(|k| k.works(program, o));
+        let able = kernels().iter().filter(able);
+        let written = able.flat_map(|k| k.works(program, o));
         written.chain(formula::work(program, o)).collect()
     };
     let works: Vec<_> = (0..program.operations.len()).map(works).collect();
@@ -91,6 +113,30 @@ fn indexes<'a>(steps: &'a [Step], found: &mut Vec<&'a str>) {
     }
 }
 
+/// Rounds of a loop.
+fn rounds(from: u32, to: u32, by: u32) -> u32 {
+    to.saturating_sub(from).div_ceil(by)
+}
+
+/// How many times the code of a kernel is copied once the loops are written out.
+fn copies(steps: &[Step], name: &str) -> u32 {
+    let copied = |step: &Step| match step {
+        Step::Run { kernel, .. } => (kernel == name) as u32,
+        Step::Each {
+            from,
+            to,
+            by,
+            steps,
+            ..
+        } => match rounds(*from, *to, *by) {
+            rounds @ ..=WRITTEN_OUT => rounds * copies(steps, name),
+            _ => copies(steps, name),
+        },
+        _ => 0,
+    };
+    steps.iter().map(copied).sum()
+}
+
 fn body(steps: &[Step], code: &mut String) {
     for step in steps {
         match step {
@@ -114,7 +160,7 @@ fn body(steps: &[Step], code: &mut String) {
             } => {
                 // Written out, each round knows its index, so what a thread keeps can sit in
                 // registers. The compiler asks for a counter that belongs to the loop alone.
-                let rounds = to.saturating_sub(*from).div_ceil(*by);
+                let rounds = rounds(*from, *to, *by);
                 let hint = if rounds <= WRITTEN_OUT {
                     "[[unroll]] "
                 } else {
@@ -276,15 +322,19 @@ pub fn write(schedule: &Schedule) -> Result<String, Refusal> {
     let schedule = &schedule.alone();
     let mut code = String::from(
         "#version 450
-#extension GL_KHR_cooperative_matrix : require
-#extension GL_KHR_memory_scope_semantics : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
-#extension GL_KHR_shader_subgroup_clustered : require
 ",
     );
+    let uses = |feature: &str| {
+        let mut sources = schedule.kernels.iter().map(|k| &k.source);
+        let kernel = |s: &String| kernels().iter().find(|k| k.name == *s);
+        sources.any(|s| kernel(s).is_some_and(|k| k.uses.iter().any(|u| u == feature)))
+    };
+    let used = FEATURES.iter().filter(|f| uses(f.0));
+    code.extend(used.map(|f| f.1));
     writeln!(code, "layout(local_size_x = {THREADS}) in;").unwrap();
     let mut binding = 0;
     for Value {
@@ -384,6 +434,11 @@ pub fn write(schedule: &Schedule) -> Result<String, Refusal> {
         for (setting, value) in &kernel.settings {
             writeln!(code, "#define {}_{setting} {value}", kernel.name).unwrap();
         }
+        let long = match copies(&schedule.steps, &kernel.name) {
+            ..=FEW_COPIES => "",
+            _ => "[[dont_unroll]]",
+        };
+        writeln!(code, "#define {}_long {long}", kernel.name).unwrap();
         code.push_str(&code_of_kernel.replace('$', &format!("{}_", kernel.name)));
     }
     code.push_str("void main() {\n");

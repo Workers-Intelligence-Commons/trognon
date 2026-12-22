@@ -8,6 +8,7 @@ trognon kernel 1
 
 kernel matrix_product terms=terms rows=tile_rows columns=tile_columns
 does matrix_product
+uses matrices
 by 4 left right result
 try tile_rows 1 2 4 8
 try tile_columns 1 2 4
@@ -36,7 +37,7 @@ void $tile(uint row, uint column) {
     $Sum sum[$rows][$columns];
     [[unroll]] for (uint r = 0; r < $rows; r++)
         [[unroll]] for (uint c = 0; c < $columns; c++) sum[r][c] = $Sum(0.0);
-    for (uint term = 0; term < $terms; term += 16) {
+    $long for (uint term = 0; term < $terms; term += 16) {
         $Half(gl_MatrixUseA) left[$rows];
         [[unroll]] for (uint r = 0; r < $rows; r++)
             coopMatLoad(left[r], $left_array, $left_at(row + 16 * r, term), $left_row, gl_CooperativeMatrixLayoutRowMajor);

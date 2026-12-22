@@ -9,6 +9,7 @@
 //! try tile 4 16 32                          a size that Trognon may choose
 //! size down = rows / tile                   a size calculated from others
 //! only width = 64                           a size that has to be this one
+//! uses matrices                             what the hardware must have, in the words of the backend
 //! ```
 //!
 //! Then comes a schedule that runs the kernel alone, where names of sizes can stand for
@@ -31,6 +32,7 @@ const READ: &[u32] = &[1];
 pub struct Kernel {
     pub name: String,
     pub code: String,
+    pub uses: Vec<String>,
     operation: Arc<Operation>,
     tries: Vec<(String, Vec<u32>)>,
     /// Each size with its formula, in the order they are calculated.
@@ -45,6 +47,7 @@ struct Head {
     kernel: Option<schedule::Kernel>,
     operation: Option<Arc<Operation>>,
     by_four: Vec<String>,
+    uses: Vec<String>,
     tries: Vec<(String, Vec<u32>)>,
     sizes: Vec<(String, Expression)>,
     only: Vec<(Expression, Expression)>,
@@ -79,6 +82,11 @@ impl Head {
             }
             while !line.is_done() {
                 self.by_four.push(line.name()?);
+            }
+        } else if line.is("uses") {
+            self.uses.push(line.name()?);
+            while !line.is_done() {
+                self.uses.push(line.name()?);
             }
         } else if line.is("try") {
             let (name, mut tried) = (line.name()?, vec![line.whole()?]);
@@ -118,6 +126,7 @@ impl Kernel {
             kernel,
             operation,
             by_four,
+            uses,
             tries,
             sizes,
             only,
@@ -176,6 +185,7 @@ impl Kernel {
         Ok(Kernel {
             name: kernel.name,
             code: code.to_string(),
+            uses,
             operation,
             tries,
             sizes,

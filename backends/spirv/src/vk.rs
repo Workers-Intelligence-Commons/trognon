@@ -30,6 +30,10 @@ pub const QUERY_TIMESTAMP: u32 = 2;
 pub const QUERY_64_WAIT: u32 = 3;
 pub const FULL_SUBGROUPS: u32 = 2;
 pub const MORE_DEVICE_PROPERTIES: u32 = 1000059001;
+/// Types of numbers and a scope, for matrices.
+pub const HALF: u32 = 0;
+pub const SINGLE: u32 = 1;
+pub const TEAM: u32 = 3;
 pub const SUBGROUP_ARITHMETIC: u32 = 4;
 pub const SUBGROUP_CLUSTERED: u32 = 0x40;
 
@@ -77,6 +81,8 @@ structures! {
     MemoryModelFeatures = 1000211000 { sType: u32, pNext: Next, model: u32, deviceScope: u32, chains: u32 }
     SubgroupSizeFeatures = 1000225002 { sType: u32, pNext: Next, control: u32, full: u32 }
     SubgroupProperties = 1000094000 { sType: u32, pNext: Next, size: u32, stages: u32, operations: u32, quad: u32 }
+    SubgroupSizeProperties = 1000225000 { sType: u32, pNext: Next, least: u32, most: u32, teams: u32, stages: u32 }
+    MatrixProperties = 1000506001 { sType: u32, pNext: Next, rows: u32, columns: u32, terms: u32, left: u32, right: u32, sum: u32, result: u32, saturating: u32, scope: u32 }
     RequiredSubgroupSize = 1000225001 { sType: u32, pNext: Next, size: u32 }
     HostQueryResetFeatures = 1000261000 { sType: u32, pNext: Next, reset: u32 }
     MatrixFeatures = 1000506000 { sType: u32, pNext: Next, matrix: u32, robust: u32 }
@@ -90,6 +96,17 @@ structures! {
     MemoryProperties { typeCount: u32, types: [MemoryType; 32], heapCount: u32, heaps: [MemoryHeap; 16] }
     MemoryRequirements { size: u64, alignment: u64, kinds: u32 }
 }
+
+/// `VkExtensionProperties`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ExtensionProperties {
+    pub name: [c_char; 256],
+    pub version: u32,
+}
+
+/// `vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR`, which only some drivers have.
+pub type ListMatrices = unsafe extern "C" fn(Pointer, *mut u32, *mut MatrixProperties) -> i32;
 
 /// `VkPhysicalDeviceProperties2`, which gives what its next structures ask for.
 #[repr(C)]
@@ -144,6 +161,8 @@ functions! {
     enumerate_devices = "vkEnumeratePhysicalDevices"(P, *mut u32, *mut P) -> i32;
     device_properties = "vkGetPhysicalDeviceProperties"(P, *mut DeviceProperties);
     more_device_properties = "vkGetPhysicalDeviceProperties2"(P, *mut MoreDeviceProperties);
+    extensions = "vkEnumerateDeviceExtensionProperties"(P, *const c_char, *mut u32, *mut ExtensionProperties) -> i32;
+    instance_function = "vkGetInstanceProcAddr"(P, *const c_char) -> *const c_void;
     queue_families = "vkGetPhysicalDeviceQueueFamilyProperties"(P, *mut u32, *mut QueueFamilyProperties);
     memory_properties = "vkGetPhysicalDeviceMemoryProperties"(P, *mut MemoryProperties);
     create_device = "vkCreateDevice"(P, *const DeviceCreateInfo, Next, *mut P) -> i32;
@@ -228,6 +247,9 @@ mod tests {
         assert_eq!(size_of::<HalfStorageFeatures>(), 32);
         assert_eq!(size_of::<MemoryModelFeatures>(), 32);
         assert_eq!(size_of::<SubgroupProperties>(), 32);
+        assert_eq!(size_of::<SubgroupSizeProperties>(), 32);
+        assert_eq!(size_of::<MatrixProperties>(), 56);
+        assert_eq!(size_of::<ExtensionProperties>(), 260);
         assert_eq!(size_of::<MoreDeviceProperties>(), 840);
     }
 }

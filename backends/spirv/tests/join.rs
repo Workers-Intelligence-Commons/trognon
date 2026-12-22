@@ -184,6 +184,9 @@ fn every_operation_and_kernel_in_the_folders_is_known() {
     assert_eq!(kernels.len(), glsl::kernels().len());
     for text in kernels {
         let kernel = Kernel::parse(&text, glsl::operations()).unwrap();
+        // A kernel that uses an unknown feature would never run.
+        let feature = |u: &String| glsl::FEATURES.iter().any(|f| f.0 == u);
+        assert!(kernel.uses.iter().all(feature), "{text}");
         let known = |k: &Kernel| format!("{k:?}") == format!("{kernel:?}");
         assert!(glsl::kernels().iter().any(known), "{text}");
     }

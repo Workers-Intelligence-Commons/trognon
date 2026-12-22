@@ -8,6 +8,7 @@ trognon kernel 1
 
 kernel rms_norm_groups group=group floor=floor
 does rms_norm
+uses clusters
 by 4 input scale result
 only 256 % group = 0
 size parts = width / 256

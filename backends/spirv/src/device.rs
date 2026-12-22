@@ -1,8 +1,16 @@
 //! A graphics card, its memory, its kernels, and plans: lists of launches
 //! prepared once and run many times.
 
-use crate::vk::{self, Handle, Pointer};
-use std::{ffi::c_void, ptr::null, rc::Rc, time::Duration};
+use crate::{
+    glsl::{FEATURES, THREADS},
+    vk::{self, Handle, Pointer},
+};
+use std::{
+    ffi::{CStr, c_void},
+    ptr::null,
+    rc::Rc,
+    time::Duration,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
@@ -53,11 +61,17 @@ pub struct Device {
     raw: Rc<Raw>,
     properties: vk::DeviceProperties,
     name: String,
+    features: Vec<&'static str>,
 }
 
 impl Device {
     /// The first graphics card that has what the kernels need.
     pub fn open() -> Result<Device> {
+        Device::open_with(&FEATURES.map(|f| f.0))
+    }
+
+    /// The same, with only these features when the card has them.
+    pub fn open_with(wanted: &[&str]) -> Result<Device> {
         let mut application = vk::ApplicationInfo::new();
         application.apiVersion = vk::API_1_3;
         let mut info = vk::InstanceCreateInfo::new();
@@ -72,7 +86,7 @@ impl Device {
         let mut failure = Failure::NoDevice;
         if code == vk::SUCCESS || code == vk::INCOMPLETE {
             for card in &cards[..count as usize] {
-                match open_card(instance, *card) {
+                match open_card(instance, *card, wanted) {
                     Ok(device) => return Ok(device),
                     Err(f) => failure = f,
                 }
@@ -84,6 +98,11 @@ impl Device {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// What this card has, among the features that some kernels use.
+    pub fn features(&self) -> &[&'static str] {
+        &self.features
     }
 
     /// What tells this card and its driver from any other.
@@ -317,7 +336,43 @@ impl Device {
     }
 }
 
-fn open_card(instance: Pointer, card: Pointer) -> Result<Device> {
+const MATRICES: &CStr = c"VK_KHR_cooperative_matrix";
+
+/// Whether the card multiplies matrices as the kernels do: 16 by 16 numbers of 16 bits, added in
+/// 32 bits, by the threads of a team.
+fn has_matrices(instance: Pointer, card: Pointer) -> bool {
+    let mut count = 0;
+    let known = unsafe { vk::extensions(card, null(), &mut count, std::ptr::null_mut()) };
+    let empty = vk::ExtensionProperties {
+        name: [0; 256],
+        version: 0,
+    };
+    let mut extensions = vec![empty; count as usize];
+    let listed = unsafe { vk::extensions(card, null(), &mut count, extensions.as_mut_ptr()) };
+    let named =
+        |e: &vk::ExtensionProperties| unsafe { CStr::from_ptr(e.name.as_ptr()) == MATRICES };
+    if known != vk::SUCCESS || listed != vk::SUCCESS || !extensions.iter().any(named) {
+        return false;
+    }
+    let name = c"vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR";
+    let list = unsafe { vk::instance_function(instance, name.as_ptr()) };
+    if list.is_null() {
+        return false;
+    }
+    let list: vk::ListMatrices = unsafe { std::mem::transmute(list) };
+    let mut kinds = [vk::MatrixProperties::new(); 256];
+    let mut count = kinds.len() as u32;
+    let code = unsafe { list(card, &mut count, kinds.as_mut_ptr()) };
+    (code == vk::SUCCESS || code == vk::INCOMPLETE)
+        && kinds[..count as usize].iter().any(|k| {
+            (k.rows, k.columns, k.terms) == (16, 16, 16)
+                && (k.left, k.right) == (vk::HALF, vk::HALF)
+                && (k.sum, k.result) == (vk::SINGLE, vk::SINGLE)
+                && k.scope == vk::TEAM
+        })
+}
+
+fn open_card(instance: Pointer, card: Pointer, wanted: &[&str]) -> Result<Device> {
     let mut properties = vk::DeviceProperties([0; 824]);
     let mut memory: vk::MemoryProperties = unsafe { std::mem::zeroed() };
     let mut families: [vk::QueueFamilyProperties; 16] = unsafe { std::mem::zeroed() };
@@ -331,17 +386,30 @@ fn open_card(instance: Pointer, card: Pointer) -> Result<Device> {
     if properties.kind() == 4 {
         return Err(Failure::NoDevice);
     }
+    let mut sizes = vk::SubgroupSizeProperties::new();
     let mut together = vk::SubgroupProperties::new();
+    together.pNext = &mut sizes as *mut _ as *const c_void;
     let mut more = vk::MoreDeviceProperties {
         sType: vk::MORE_DEVICE_PROPERTIES,
         pNext: &mut together as *mut _ as *mut c_void,
         properties: vk::DeviceProperties([0; 824]),
     };
     unsafe { vk::more_device_properties(card, &mut more) };
-    let needed = vk::SUBGROUP_ARITHMETIC | vk::SUBGROUP_CLUSTERED;
-    if together.stages & vk::COMPUTE_STAGE == 0 || together.operations & needed != needed {
+    // Every kernel adds between the threads of a team, and all its threads are one team.
+    let adds = together.stages & vk::COMPUTE_STAGE != 0
+        && together.operations & vk::SUBGROUP_ARITHMETIC != 0;
+    let teams = sizes.stages & vk::COMPUTE_STAGE != 0;
+    if !adds || !teams || !(sizes.least..=sizes.most).contains(&THREADS) {
         return Err(Failure::Unsupported);
     }
+    let has = |feature: &str| match feature {
+        "matrices" => has_matrices(instance, card),
+        "clusters" => together.operations & vk::SUBGROUP_CLUSTERED != 0,
+        _ => false,
+    };
+    let features = FEATURES.map(|f| f.0).into_iter();
+    let features: Vec<_> = features.filter(|f| wanted.contains(f) && has(f)).collect();
+    let matrices = features.contains(&"matrices");
     // A queue without graphics does not wait for what draws the screen.
     let usable =
         |i: &usize| families[*i].flags & vk::QUEUE_COMPUTE != 0 && families[*i].timestampBits != 0;
@@ -357,7 +425,9 @@ fn open_card(instance: Pointer, card: Pointer) -> Result<Device> {
     model.pNext = &matrix as *const _ as *const c_void;
     let mut teams = vk::SubgroupSizeFeatures::new();
     (teams.control, teams.full) = (1, 1);
-    teams.pNext = &model as *const _ as *const c_void;
+    if matrices {
+        teams.pNext = &model as *const _ as *const c_void;
+    }
     let mut reset = vk::HostQueryResetFeatures::new();
     reset.reset = 1;
     reset.pNext = &teams as *const _ as *const c_void;
@@ -373,12 +443,12 @@ fn open_card(instance: Pointer, card: Pointer) -> Result<Device> {
     queue_info.family = family;
     queue_info.count = 1;
     queue_info.priorities = &priority;
-    let extensions = [c"VK_KHR_cooperative_matrix".as_ptr()];
+    let extensions = [MATRICES.as_ptr()];
     let mut info = vk::DeviceCreateInfo::new();
     info.pNext = &storage as *const _ as *const c_void;
     info.queueCount = 1;
     info.queues = &queue_info;
-    info.extensionCount = extensions.len() as u32;
+    info.extensionCount = matrices as u32;
     info.extensions = extensions.as_ptr();
     let (mut device, mut queue) = (std::ptr::null_mut(), std::ptr::null_mut());
     unsafe {
@@ -390,6 +460,7 @@ fn open_card(instance: Pointer, card: Pointer) -> Result<Device> {
     let clock_step = properties.clock_step();
     Ok(Device {
         name: properties.name(),
+        features,
         properties,
         raw: Rc::new(Raw {
             instance,

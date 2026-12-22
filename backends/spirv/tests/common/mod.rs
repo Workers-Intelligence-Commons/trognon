@@ -232,7 +232,7 @@ impl Layer {
 
 /// Every way this backend has to calculate a program: parts that hold each operation once.
 pub fn ways(program: &Program) -> Vec<Vec<Schedule>> {
-    let parts = glsl::parts(program);
+    let parts = glsl::parts(program, &glsl::FEATURES.map(|f| f.0));
     let mut found = vec![];
     let mut open: Vec<Vec<usize>> = vec![vec![]];
     while let Some(chosen) = open.pop() {

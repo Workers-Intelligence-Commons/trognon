@@ -83,8 +83,10 @@ impl From<io::Error> for Trouble {
 /// A measurement lasts at least this long, by launching short parts again and again.
 const LONG_ENOUGH: Duration = Duration::from_micros(200);
 const MOST_REPEATS: u32 = 8;
+/// Runs that wake the card up before the first measurement.
+const WAKING: usize = 5;
 /// Changes when parts are measured in another way, so that no time from before is used.
-const METHOD: &str = "measured 1";
+const METHOD: &str = "measured 2";
 /// Bytes read before each measurement, so that the caches hold nothing of the earlier ones.
 const FORGET: usize = 32 << 20;
 /// Bytes that one group reads.
@@ -216,7 +218,7 @@ impl Workshop {
     /// Finds the fastest way to calculate a program on this card. Each part is compiled and
     /// measured the first time only, whichever program it comes from.
     pub fn prepare(&self, program: &Program) -> Result<Prepared, Trouble> {
-        let parts = glsl::parts(program);
+        let parts = glsl::parts(program, self.device.features());
         let limit = self.device.group_memory();
         let mut found: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
         let mut unique: Vec<Same> = vec![];
@@ -374,18 +376,27 @@ impl Workshop {
         let sources: Vec<&str> = some.iter().map(|s| s.source.as_str()).collect();
         let codes = self.compiled(&sources)?;
         let around = self.surroundings()?;
-        let mut plans = vec![];
-        for (same, code) in some.iter().zip(&codes) {
-            let schedule = &parts[same.part].schedule;
-            let (plain, _) = schedule.plain();
-            let pipeline = Rc::new(self.load(&plain, code)?);
-            let part = self.ready(schedule, pipeline, memory)?;
-            let warm: Vec<Ready> = same.warm.iter().map(|n| around.touch(&memory[n])).collect();
-            plans.push(self.long_enough(&around, &warm, &[&part])?);
+        // The witness has to know its time on a card that is awake.
+        let awake = self.plan(&around, &[], &[], 1)?;
+        for _ in 0..WAKING {
+            witness.watch(|| run(&awake))?;
         }
-        Ok(race(plans.len(), rivals, |p| {
-            witness.watch(|| run(&plans[p]))
-        })?)
+        let mut plans: Vec<Option<Plan>> = some.iter().map(|_| None).collect();
+        race(plans.len(), rivals, |p| {
+            if let Some(plan) = &plans[p] {
+                return Ok(witness.watch(|| run(plan))?);
+            }
+            // The run that says how often to repeat a part is also its first time in the race, so
+            // a slow one runs only once.
+            let schedule = &parts[some[p].part].schedule;
+            let pipeline = Rc::new(self.load(&schedule.plain().0, &codes[p])?);
+            let part = self.ready(schedule, pipeline, memory)?;
+            let warm = some[p].warm.iter().map(|n| around.touch(&memory[n]));
+            let warm: Vec<Ready> = warm.collect();
+            let (plan, time) = self.long_enough(&around, &warm, &[&part], witness)?;
+            plans[p] = Some(plan);
+            Ok(time)
+        })
     }
 
     fn run_whole(
@@ -402,7 +413,8 @@ impl Workshop {
             chain.push(self.ready(schedule, pipeline, memory)?);
         }
         let chain: Vec<&Ready> = chain.iter().collect();
-        let plan = self.long_enough(&around, &[], &chain)?;
+        // Its first runs only load the code, because nothing comes after to correct a bad time.
+        let (plan, _) = self.long_enough(&around, &[], &chain, witness)?;
         Ok(witness.watch(|| run(&plan))?)
     }
 
@@ -471,24 +483,25 @@ impl Workshop {
         Ok(buffer)
     }
 
-    /// Repeats short work, so that it can be measured well.
+    /// Repeats short work, so that it can be measured well. Gives the time of this work too.
     fn long_enough(
         &self,
         around: &Surroundings,
         warm: &[Ready],
         work: &[&Ready],
-    ) -> Result<Plan, Failure> {
+        witness: &mut Witness,
+    ) -> Result<(Plan, Duration), Failure> {
         let once = self.plan(around, warm, work, 1)?;
-        // The first run also wakes the card up, so it only says how often to repeat.
-        let time = run(&once)?
-            .1
-            .min(run(&once)?.1)
-            .max(Duration::from_nanos(1));
-        let repeats = LONG_ENOUGH.div_duration_f64(time).ceil();
-        match repeats.min(MOST_REPEATS as f64) as u32 {
-            0 | 1 => Ok(once),
-            repeats => self.plan(around, warm, work, repeats),
+        let time = witness.watch(|| run(&once))?;
+        if time >= LONG_ENOUGH {
+            return Ok((once, time));
         }
+        // The first run of a short part also loads its code.
+        let time = time.min(run(&once)?.1).max(Duration::from_nanos(1));
+        let repeats = LONG_ENOUGH.div_duration_f64(time).ceil();
+        let plan = self.plan(around, warm, work, repeats.min(MOST_REPEATS as f64) as u32)?;
+        let time = witness.watch(|| run(&plan))?;
+        Ok((plan, time))
     }
 
     /// Repeats three stretches: fill the caches with something else, read the values that would
