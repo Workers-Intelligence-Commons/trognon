@@ -201,6 +201,15 @@ pub enum MistakeKind {
     LooseEnd,
     /// Nothing says how many groups run.
     NoGroups,
+    /// An operation defined outside Trognon, whose name could become one of its own.
+    NoPrefix(String),
+    /// The kernel uses something that no hardware has under this name.
+    UnknownFeature {
+        name: String,
+        known: Vec<String>,
+    },
+    /// No line `code` comes before the code of the kernel, or nothing comes after it.
+    NoCode(String),
     /// Nothing says which operation the kernel does, or what the operation is.
     NoOperation,
 }
@@ -482,8 +491,21 @@ impl fmt::Display for MistakeKind {
                 "too many operations or signs depend on one another here. Name some results on lines before"
             ),
             EndlessEach => write!(f, "this `each` never ends"),
+            NoPrefix(name) => write!(
+                f,
+                "`{name}` needs a prefix and a dot, for example `lab.{name}`, because Trognon can use any name without a dot"
+            ),
+            UnknownFeature { name, known } => write!(
+                f,
+                "`{name}` is not a feature that Trognon knows. A kernel can use {}",
+                list(known)
+            ),
             LooseEnd => write!(f, "this `end` closes nothing"),
             NoGroups => write!(f, "no line says how many groups run"),
+            NoCode(name) => write!(
+                f,
+                "the kernel `{name}` has no code. A line with the word `code` comes before it"
+            ),
             NoOperation => write!(f, "no line names the operation"),
         }
     }

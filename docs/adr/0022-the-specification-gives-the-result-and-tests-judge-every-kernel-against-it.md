@@ -1,6 +1,6 @@
 # 0022. The specification gives the result, and tests judge every kernel against it
 
-Status: not yet followed, 2026-12-22. Its rule on results that are the same bit for bit is replaced by [ADR 0033](0033-the-accepted-error-judges-every-result.md).
+Status: not yet followed, 2026-12-22. Its rule on results that are the same bit for bit is replaced by [ADR 0033](0033-the-accepted-error-judges-every-result.md). It does not hold for the kernels written outside Trognon ([ADR 0041](0041-software-can-add-its-own-operations-and-kernels.md)).
 
 ## Context
 

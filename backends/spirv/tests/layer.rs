@@ -12,7 +12,7 @@ use trognon_spec::{
     linear_attention::{Correction, Token, linear_attention_reference},
     rms_norm::rms_norm_reference,
 };
-use trognon_vulkan::{Device, half, runner::Runner, workshop::Workshop};
+use trognon_vulkan::{Device, half, known::Known, runner::Runner, workshop::Workshop};
 
 struct Sizes {
     tokens: usize,
@@ -363,7 +363,7 @@ fn follows_the_references(tokens: usize, features: &[&str]) {
     let workshop = Workshop::open(device, &folder).unwrap();
     let runner =
         Runner::new(workshop.into(), &sizes.text(), None).unwrap_or_else(|e| panic!("{e:?}"));
-    let program = &Workshop::read(&sizes.text()).unwrap();
+    let program = &Known::own().read(&sizes.text()).unwrap();
     let given = sizes.numbers(program, &mut random);
     let kind = |id: &usize| program.values[*id].kind;
     let exact = reference(program, &given, |_, x| x);
@@ -431,9 +431,10 @@ fn measure_the_layer() {
         hidden: 12288,
     };
     let workshop = Workshop::open(Device::open().unwrap(), &folder).unwrap();
-    let program = Workshop::read(&sizes.text()).unwrap();
+    let program = Known::own().read(&sizes.text()).unwrap();
     let start = std::time::Instant::now();
-    let parts = trognon_vulkan::glsl::parts(&program, workshop.device.features()).len();
+    let parts =
+        trognon_vulkan::glsl::parts(&Known::own(), &program, workshop.device.features()).len();
     eprintln!(
         "{} operations, {parts} parts found in {:?}",
         program.operations.len(),

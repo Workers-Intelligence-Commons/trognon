@@ -60,6 +60,7 @@ A new record starts from [template.md](template.md).
 | [0038](0038-parts-are-measured-and-the-best-whole-is-calculated.md) | Parts are measured and the best whole is calculated |
 | [0039](0039-the-interface-prepares-runs-and-frees-a-program.md) | The interface prepares, runs and frees a program |
 | [0040](0040-a-program-writes-calculations-on-each-number-as-formulas.md) | A program writes calculations on each number as formulas |
+| [0041](0041-software-can-add-its-own-operations-and-kernels.md) | Software can add its own operations and kernels |
 
 ## Open questions
 

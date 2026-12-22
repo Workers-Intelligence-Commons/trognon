@@ -10,7 +10,7 @@ use trognon_gen::{
     schedule::{Kind, Schedule},
 };
 use trognon_spec::tolerance::{F16, stored};
-use trognon_vulkan::{Buffer, Device, Launch, Pipeline, Plan, glsl, half};
+use trognon_vulkan::{Buffer, Device, Launch, Pipeline, Plan, glsl, half, known::Known};
 
 pub struct Random(pub u64);
 
@@ -163,7 +163,8 @@ impl Streams {
 /// Reads a program after its first line, which is always the same.
 pub fn program(lines: &str) -> Program {
     let text = format!("trognon program 1\n{lines}");
-    Program::parse(&text, glsl::operations())
+    Known::own()
+        .read(&text)
         .unwrap_or_else(|mistake| panic!("{mistake:?}\n{text}"))
 }
 
@@ -232,7 +233,7 @@ impl Layer {
 
 /// Every way this backend has to calculate a program: parts that hold each operation once.
 pub fn ways(program: &Program) -> Vec<Vec<Schedule>> {
-    let parts = glsl::parts(program, &glsl::FEATURES.map(|f| f.0));
+    let parts = glsl::parts(&Known::own(), program, &glsl::FEATURES.map(|f| f.0));
     let mut found = vec![];
     let mut open: Vec<Vec<usize>> = vec![vec![]];
     while let Some(chosen) = open.pop() {
@@ -267,7 +268,7 @@ pub struct Ready {
 
 pub fn ready(device: &Device, program: &Program, variant: &[Schedule]) -> Ready {
     let kernels = variant.iter().map(|schedule| {
-        let glsl = glsl::write(schedule).unwrap();
+        let glsl = glsl::write(&Known::own(), schedule).unwrap();
         let code = glsl::words(&glsl::compile(&glsl).unwrap_or_else(|r| panic!("{r:?}\n{glsl}")));
         let names: Vec<_> = glsl::buffers(schedule)
             .iter()

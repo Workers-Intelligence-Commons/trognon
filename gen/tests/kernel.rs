@@ -66,6 +66,28 @@ fn the_code_is_kept_as_it_is() {
     assert_eq!(kernel.code, "# this line belongs to the code\n");
 }
 
+/// Some editors end the lines in another way.
+#[test]
+fn the_ends_of_lines_change_nothing() {
+    let other = KERNEL
+        .replace('\n', "\r\n")
+        .replace("\ncode\r", "\ncode  \r");
+    let kernel = Kernel::parse(&other, &operations()).unwrap();
+    assert_eq!(kernel.code, "# this line belongs to the code\r\n");
+    assert_eq!(kernel.code_line, 16);
+    assert_eq!(works(&other, 384), works(KERNEL, 384));
+}
+
+#[test]
+fn the_sizes_of_a_result_come_from_what_is_read() {
+    let text = "trognon operation 1\noperation lab.half\ntakes x half width x rows\nsize part = width / 2\ngives y half part x rows\n";
+    assert!(operation::read(&[text]).is_ok());
+    for (from, to, line) in [("part x", "past x", 5), ("width / 2", "part / 2", 4)] {
+        let mistake = operation::read(&[&text.replace(from, to)]).unwrap_err();
+        assert_eq!(mistake.place.line, line, "{mistake}");
+    }
+}
+
 #[test]
 fn an_operation_that_does_not_suit_gets_nothing() {
     // 384 is three pieces of 128, so only the first tile suits it.

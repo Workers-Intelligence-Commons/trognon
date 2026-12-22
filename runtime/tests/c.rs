@@ -50,7 +50,8 @@ fn a_program_in_c_uses_the_library() {
         .unwrap();
     let ran = compiled.success().then(|| {
         let mut run = Command::new(&program);
-        run.env("TROGNON_CACHE", folder.join("cache"))
+        run.arg(here.join("tests"))
+            .env("TROGNON_CACHE", folder.join("cache"))
             .output()
             .unwrap()
     });

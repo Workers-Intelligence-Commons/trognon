@@ -106,6 +106,35 @@ impl Operation {
         if operation.name.is_empty() {
             return Err(Mistake::new(text, start(), NoOperation));
         }
+        // A size comes from the values that the operation reads, or from sizes before it.
+        let mut known: Vec<&str> = operation.numbers.iter().map(|n| n.0.as_str()).collect();
+        let (gives, reads): (Vec<_>, _) =
+            operation.ports.iter().partition(|p| p.role == Role::Gives);
+        for port in &reads {
+            port.row.names(&mut known);
+            port.rows.names(&mut known);
+        }
+        let mut used: Vec<&str> = vec![];
+        let mut unknown = None;
+        for (name, formula) in &operation.sizes {
+            formula.names(&mut used);
+            unknown = unknown.or(used.iter().find(|n| !known.contains(n)).copied());
+            known.push(name);
+        }
+        for port in &gives {
+            port.row.names(&mut used);
+            port.rows.names(&mut used);
+        }
+        if let Some(name) = unknown.or(used.iter().find(|n| !known.contains(n)).copied()) {
+            let place = lines(text, "operation", READ)?
+                .iter()
+                .find_map(|l| l.place_of(name));
+            return Err(Mistake::new(
+                text,
+                place.unwrap_or(start()),
+                UnknownName(name.to_string()),
+            ));
+        }
         Ok(operation)
     }
 

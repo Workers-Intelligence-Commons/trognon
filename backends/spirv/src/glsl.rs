@@ -1,10 +1,10 @@
 //! Turns a schedule into one shader in GLSL, and compiles it to SPIR-V.
 
-use std::{fmt::Write, io, process::Command, sync::OnceLock};
+use crate::known::{self, Known};
+use std::{fmt::Write, io, process::Command};
 use trognon_gen::{
     formula::{self, Formula, Function, Sign, Written},
     kernel::Kernel,
-    operation::{self, Operations},
     parts::{self, Part},
     program::Program,
     schedule::{self, Kind, Place, Schedule, Step, Value},
@@ -17,20 +17,10 @@ pub const THREADS: u32 = 64;
 /// A loop of at most this many rounds is written out, round by round.
 const WRITTEN_OUT: u32 = 16;
 
-/// A kernel copied more often than this keeps its long loops, which it marks with `$long`. Some
-/// drivers write them out by themselves, and with many copies they take minutes or never end.
+/// When a kernel is copied more often than this, the loops that it marks with `$long` are never
+/// written out. Some drivers write out long loops by themselves, and with many copies such a
+/// driver takes minutes or never ends.
 const FEW_COPIES: u32 = 4;
-
-/// The kernels of this backend. Each file says what its kernel does, then holds its code.
-const KERNELS: [&str; 7] = [
-    include_str!("../kernels/mix.kernel"),
-    include_str!("../kernels/rms_norm.kernel"),
-    include_str!("../kernels/rms_norm_groups.kernel"),
-    include_str!("../kernels/short_convolution.kernel"),
-    include_str!("../kernels/matrix_product.kernel"),
-    include_str!("../kernels/matrix_product_plain.kernel"),
-    include_str!("../kernels/linear_attention.kernel"),
-];
 
 /// What only some cards have, with what a kernel that uses it asks of the compiler.
 pub const FEATURES: [(&str, &str); 2] = [
@@ -48,28 +38,11 @@ pub const FEATURES: [(&str, &str); 2] = [
     ),
 ];
 
-/// The operations that programs can name.
-pub fn operations() -> &'static Operations {
-    static READ: OnceLock<Operations> = OnceLock::new();
-    READ.get_or_init(|| {
-        operation::read(&trognon_spec::OPERATIONS).unwrap_or_else(|m| panic!("an operation: {m:?}"))
-    })
-}
-
-pub fn kernels() -> &'static [Kernel] {
-    static READ: OnceLock<Vec<Kernel>> = OnceLock::new();
-    READ.get_or_init(|| {
-        let read = |text: &&str| Kernel::parse(text, operations());
-        let read = |text| read(text).unwrap_or_else(|m| panic!("{m:?} in the kernel\n{text}"));
-        KERNELS.iter().map(read).collect()
-    })
-}
-
 /// Everything that a card with these features can do in a program, by one kernel or by a few joined.
-pub fn parts(program: &Program, features: &[&str]) -> Vec<Part> {
+pub fn parts(known: &Known, program: &Program, features: &[&str]) -> Vec<Part> {
     let able = |k: &&Kernel| k.uses.iter().all(|f| features.contains(&f.as_str()));
     let works = |o| {
-        let able = kernels().iter().filter(able);
+        let able = known.kernels.iter().filter(able);
         let written = able.flat_map(|k| k.works(program, o));
         written.chain(formula::work(program, o)).collect()
     };
@@ -81,8 +54,8 @@ pub fn parts(program: &Program, features: &[&str]) -> Vec<Part> {
 pub enum Refusal {
     /// No kernel has this source.
     UnknownSource(String),
-    /// The compiler refused the kernel, for the reasons it gives.
-    Compiler(String),
+    /// The compiler refused this shader, for the reasons it gives.
+    Compiler { source: String, said: String },
     /// The compiler `glslang` could not be run.
     NoCompiler(io::Error),
 }
@@ -318,7 +291,7 @@ fn first_of_four(value: &Value, port: &str) -> String {
     }
 }
 
-pub fn write(schedule: &Schedule) -> Result<String, Refusal> {
+pub fn write(known: &Known, schedule: &Schedule) -> Result<String, Refusal> {
     let schedule = &schedule.alone();
     let mut code = String::from(
         "#version 450
@@ -330,8 +303,11 @@ pub fn write(schedule: &Schedule) -> Result<String, Refusal> {
     );
     let uses = |feature: &str| {
         let mut sources = schedule.kernels.iter().map(|k| &k.source);
-        let kernel = |s: &String| kernels().iter().find(|k| k.name == *s);
-        sources.any(|s| kernel(s).is_some_and(|k| k.uses.iter().any(|u| u == feature)))
+        sources.any(|s| {
+            known
+                .kernel(s)
+                .is_some_and(|k| k.uses.iter().any(|u| u == feature))
+        })
     };
     let used = FEATURES.iter().filter(|f| uses(f.0));
     code.extend(used.map(|f| f.1));
@@ -422,11 +398,11 @@ pub fn write(schedule: &Schedule) -> Result<String, Refusal> {
     if schedule.kernels.iter().any(|k| k.formula.is_some()) {
         code.push_str(TANH);
     }
-    for kernel in &schedule.kernels {
-        let known = kernels().iter().find(|k| k.name == kernel.source);
+    for (number, kernel) in schedule.kernels.iter().enumerate() {
+        let source = known.kernel(&kernel.source);
         let code_of_kernel = match &kernel.formula {
             Some((ports, formula)) => code_of(schedule, kernel, ports, formula),
-            None => known
+            None => source
                 .ok_or_else(|| Refusal::UnknownSource(kernel.source.clone()))?
                 .code
                 .clone(),
@@ -439,7 +415,16 @@ pub fn write(schedule: &Schedule) -> Result<String, Refusal> {
             _ => "[[dont_unroll]]",
         };
         writeln!(code, "#define {}_long {long}", kernel.name).unwrap();
-        code.push_str(&code_of_kernel.replace('$', &format!("{}_", kernel.name)));
+        let text = code_of_kernel.replace('$', &format!("{}_", kernel.name));
+        match source.filter(|k| known::outside(&k.name).is_some()) {
+            // The compiler then says which kernel is wrong, by its number, and the line that
+            // whoever wrote it sees.
+            Some(source) => {
+                let line = source.code_line;
+                writeln!(code, "#line {line} {}\n{text}\n#line 1 0", number + 1).unwrap();
+            }
+            None => code.push_str(&text),
+        }
     }
     code.push_str("void main() {\n");
     for ((name, _), axis) in schedule.groups.iter().zip(["x", "y", "z"]) {
@@ -492,11 +477,28 @@ pub fn compile(glsl: &str) -> Result<Vec<u8>, Refusal> {
     let _ = std::fs::remove_file(&target);
     let run = run.map_err(Refusal::NoCompiler)?;
     if !run.status.success() {
-        return Err(Refusal::Compiler(
-            String::from_utf8_lossy(&run.stdout).into_owned(),
-        ));
+        // The reasons come on one or the other.
+        let said = [&run.stdout[..], &run.stderr[..]].concat();
+        return Err(Refusal::Compiler {
+            source: glsl.to_string(),
+            said: String::from_utf8_lossy(&said).into_owned(),
+        });
     }
     code.map_err(Refusal::NoCompiler)
+}
+
+/// What the compiler says of the kernels from outside: which one of the schedule, and the line of
+/// its text with the reason.
+pub fn reasons(said: &str) -> Vec<(usize, String)> {
+    let reason = |line: &str| {
+        let (file, reason) = line.strip_prefix("ERROR: ")?.split_once(':')?;
+        let kernel = file.parse::<usize>().ok()?.checked_sub(1)?;
+        Some((kernel, format!("line {}", reason.trim_end())))
+    };
+    let all = said.lines().filter_map(reason);
+    // Only says that the compiler stops there.
+    all.filter(|r| !r.1.ends_with("compilation terminated"))
+        .collect()
 }
 
 pub fn words(spirv: &[u8]) -> Vec<u32> {

@@ -9,10 +9,12 @@ use std::{
     path::PathBuf,
     ptr::null,
     rc::Rc,
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 use trognon_gen::mistake::{Mistake, MistakeKind, Place};
 use trognon_vulkan::{
     Device, Failure, glsl,
+    known::Known,
     runner::{Refusal, Runner},
     workshop::{Trouble, Workshop},
 };
@@ -69,9 +71,16 @@ fn code(kind: &MistakeKind) -> i32 {
         OtherBeside { .. } => 116,
         OtherPlace { .. } => 117,
         TooDeep => 118,
+        NoPrefix(_) => 119,
         NeverGiven(_) => 201,
-        // These are never in a program.
-        UnknownKernel(_) | UnknownName(_) | EndlessEach | LooseEnd | NoGroups | NoOperation => 402,
+        UnknownKernel(_)
+        | UnknownName(_)
+        | UnknownFeature { .. }
+        | EndlessEach
+        | LooseEnd
+        | NoGroups
+        | NoCode(_)
+        | NoOperation => 120,
     }
 }
 
@@ -92,6 +101,13 @@ impl From<Trouble> for Said {
                 303,
                 format!(
                     "no kernel that this machine can run does `{operation}` on values of this size"
+                ),
+            ),
+            Trouble::OutsideKernels { names, said } => Said::new(
+                120,
+                format!(
+                    "the compiler refuses the added kernel `{}`, which is now removed:\n{said}",
+                    names.join("`, or `")
                 ),
             ),
             Trouble::Store(error) => Said::new(
@@ -211,16 +227,47 @@ pub unsafe extern "C" fn trognon_prepare(
         // A byte that is no character becomes one that means nothing, and is told as such.
         let text = &unsafe { CStr::from_ptr(text) }.to_string_lossy();
         let beside = unsafe { beside.as_ref() };
+        let known = known().clone();
         let workshop = match beside {
-            Some(beside) => beside.workshop().clone(),
+            Some(beside) => beside.workshop().knowing(known),
             None => {
                 // A wrong text is told even where no card can run it.
-                Workshop::read(text).map_err(Said::from)?;
+                known.read(text).map_err(Said::from)?;
                 let device = Device::open().map_err(Trouble::from)?;
-                Rc::new(Workshop::open(device, &folder()?)?)
+                Workshop::open(device, &folder()?)?.knowing(known)
             }
         };
-        *program = Box::into_raw(Box::new(Runner::new(workshop, text, beside)?));
+        let runner = Runner::new(Rc::new(workshop), text, beside);
+        // The next programs do without it, and the software can add it again once corrected.
+        if let Err(Refusal::Trouble(Trouble::OutsideKernels { names, .. })) = &runner {
+            let mut known = self::known();
+            *known = Arc::new(known.without(names));
+        }
+        *program = Box::into_raw(Box::new(runner?));
+        Ok(())
+    })
+}
+
+/// What the programs prepared from now on can use, in the whole process. A program that is
+/// already prepared keeps what it was made with.
+fn known() -> MutexGuard<'static, Arc<Known>> {
+    static KNOWN: OnceLock<Mutex<Arc<Known>>> = OnceLock::new();
+    let known = KNOWN.get_or_init(|| Mutex::new(Known::own()));
+    // It is replaced in one step, so a panic elsewhere cannot leave it half done.
+    known.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+/// # Safety
+/// `text` ends with a zero.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trognon_add(text: *const c_char) -> *const Error {
+    answer(|| {
+        if text.is_null() {
+            return Err(missing("text"));
+        }
+        let text = unsafe { CStr::from_ptr(text) }.to_string_lossy();
+        let mut known = known();
+        *known = Arc::new(known.with(&text)?);
         Ok(())
     })
 }

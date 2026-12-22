@@ -4,12 +4,14 @@
 use crate::{
     Buffer, Device, Failure, Launch, Pipeline, Plan,
     glsl::{self, Refusal},
+    known::{self, Known},
 };
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     io,
     path::Path,
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 use trognon_gen::{
@@ -24,7 +26,8 @@ use trognon_registry::{
 };
 
 pub struct Workshop {
-    pub device: Device,
+    pub device: Rc<Device>,
+    known: Arc<Known>,
     kernels: Store,
     times: Store,
     /// The compiler, when this machine has one.
@@ -62,6 +65,11 @@ pub enum Trouble {
     Store(io::Error),
     /// No kernel that this card can run does this operation on values of this size.
     NothingRuns(String),
+    /// The compiler refused one of these kernels from outside, for the reasons it gives.
+    OutsideKernels {
+        names: Vec<String>,
+        said: String,
+    },
 }
 
 impl From<Refusal> for Trouble {
@@ -150,11 +158,23 @@ impl Workshop {
     /// Keeps what it makes in `folder`.
     pub fn open(device: Device, folder: &Path) -> Result<Workshop, Trouble> {
         Ok(Workshop {
-            device,
+            device: Rc::new(device),
+            known: Known::own(),
             kernels: Store::open(&folder.join("kernels"))?,
             times: Store::open(&folder.join("times"))?,
             compiler: glsl::compiler(),
         })
+    }
+
+    /// The same workshop, which knows other operations and kernels.
+    pub fn knowing(&self, known: Arc<Known>) -> Workshop {
+        Workshop {
+            device: self.device.clone(),
+            known,
+            kernels: self.kernels.clone(),
+            times: self.times.clone(),
+            compiler: self.compiler.clone(),
+        }
     }
 
     /// What was made with another compiler is made again, unless this machine has none.
@@ -198,7 +218,7 @@ impl Workshop {
 
     /// Loads one schedule, ready to be launched with its values in memory in order.
     pub fn pipeline(&self, schedule: &Schedule) -> Result<Pipeline, Trouble> {
-        let source = glsl::write(schedule)?;
+        let source = glsl::write(&self.known, schedule)?;
         let code = self.compiled(&[&source])?;
         self.load(schedule, &code[0])
     }
@@ -211,14 +231,14 @@ impl Workshop {
     }
 
     /// Reads what someone wants calculated.
-    pub fn read(text: &str) -> Result<Program, Mistake> {
-        Program::parse(text, glsl::operations())
+    pub fn read(&self, text: &str) -> Result<Program, Mistake> {
+        self.known.read(text)
     }
 
     /// Finds the fastest way to calculate a program on this card. Each part is compiled and
     /// measured the first time only, whichever program it comes from.
     pub fn prepare(&self, program: &Program) -> Result<Prepared, Trouble> {
-        let parts = glsl::parts(program, self.device.features());
+        let parts = glsl::parts(&self.known, program, self.device.features());
         let limit = self.device.group_memory();
         let mut found: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
         let mut unique: Vec<Same> = vec![];
@@ -350,7 +370,7 @@ impl Workshop {
         let warm_at: Vec<usize> = (0..names.len())
             .filter(|n| warm.contains(names[*n].as_str()))
             .collect();
-        let source = glsl::write(&plain)?;
+        let source = glsl::write(&self.known, &plain)?;
         let mut question = self.device.identity().to_vec();
         let groups = glsl::groups(&plain);
         question.extend(
@@ -374,7 +394,31 @@ impl Workshop {
         witness: &mut Witness,
     ) -> Result<Vec<Duration>, Trouble> {
         let sources: Vec<&str> = some.iter().map(|s| s.source.as_str()).collect();
-        let codes = self.compiled(&sources)?;
+        let codes = self.compiled(&sources).map_err(|trouble| {
+            let Trouble::Refused(Refusal::Compiler { source, said }) = trouble else {
+                return trouble;
+            };
+            let part = some.iter().find(|s| s.source == source);
+            let kernels = part.map_or(&[][..], |s| &parts[s.part].schedule.kernels);
+            let mut reasons = glsl::reasons(&said);
+            let guilty = reasons.first().map(|r| r.0);
+            reasons.retain(|r| Some(r.0) == guilty);
+            // Without a line, any of those from outside can be the wrong one.
+            let suspects = kernels.iter().enumerate();
+            let suspects = suspects.filter(|(i, _)| guilty.is_none_or(|g| g == *i));
+            let names = suspects.filter_map(|(_, k)| known::outside(&k.source));
+            let names: Vec<_> = names.map(str::to_string).collect();
+            if names.is_empty() {
+                return Trouble::Refused(Refusal::Compiler { source, said });
+            }
+            let reasons: Vec<_> = reasons.into_iter().map(|r| r.1).collect();
+            let said = if reasons.is_empty() {
+                said
+            } else {
+                reasons.join("\n")
+            };
+            Trouble::OutsideKernels { names, said }
+        })?;
         let around = self.surroundings()?;
         // The witness has to know its time on a card that is awake.
         let awake = self.plan(&around, &[], &[], 1)?;

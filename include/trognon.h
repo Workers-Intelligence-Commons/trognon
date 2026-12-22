@@ -1,4 +1,4 @@
-/* The interface of Trognon. It has three functions, and it stays binary compatible.
+/* The interface of Trognon. It has four functions, and it stays binary compatible.
  *
  * A program is a text that says which values it gives, which operations it applies and which
  * results it wants. For example:
@@ -78,6 +78,18 @@ const trognon_error *trognon_run(trognon_program *program, const void *const *gi
 /* Frees a program. NULL is accepted. */
 void trognon_free(trognon_program *program);
 
+/* Adds an operation or a kernel written outside Trognon. Its text says which one it is on its
+ * first line, and has the same form as those of Trognon. The name of an operation needs a prefix
+ * and a dot, for example `lab.reverse`. An operation has to be added before its kernels.
+ *
+ * Every program that the process prepares afterwards can use it. A kernel is measured and joined
+ * to others like those of Trognon. Trognon does not check what it does, so whoever writes it
+ * answers for it. A wrong kernel can give wrong results, write in the memory of other programs
+ * that share the card with it, or never end.
+ *
+ * Gives NULL when all went well. Otherwise nothing is added. */
+const trognon_error *trognon_add(const char *text);
+
 /* The text is wrong. */
 enum {
     TROGNON_NOT_UNDERSTOOD = 101,
@@ -107,6 +119,14 @@ enum {
     TROGNON_OTHER_PLACE = 117,
     /* Too many operations or signs depend on one another on one line. */
     TROGNON_TOO_DEEP = 118,
+    /* The name of an operation from outside has no prefix. */
+    TROGNON_NEEDS_PREFIX = 119,
+    /* The text of an added operation or kernel uses something that does not exist, lacks
+     * something or has a loop that never ends. Or the compiler refuses the code of a kernel. The
+     * compiler runs only when a program is prepared. The error then has no line, and the message
+     * gives the name of the kernel and the lines of its text. This kernel is removed, so the
+     * next programs do without it, and it can be added again once corrected. */
+    TROGNON_WRONG_ADDITION = 120,
 
     /* A value is left out, and it never received any numbers. */
     TROGNON_NEVER_GIVEN = 201,

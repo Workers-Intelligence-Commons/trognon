@@ -189,9 +189,89 @@ static void mistakes_are_told(void) {
     CHECK(error && error->code == TROGNON_TOO_LARGE && error->line == 2);
 }
 
-int main(void) {
+/* Reads a file whole. */
+static void load(const char *folder, const char *name, char text[4096]) {
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s", folder, name);
+    FILE *file = fopen(path, "rb");
+    CHECK(file);
+    text[fread(text, 1, 4095, file)] = 0;
+    fclose(file);
+}
+
+/* Someone brings an operation that Trognon does not have, and the kernel that does it. */
+static void a_kernel_from_outside_works_like_the_others(const char *folder) {
+    static char operation[4096], kernel[4096], wrong[4096];
+    load(folder, "reverse.operation", operation);
+    load(folder, "reverse.kernel", kernel);
+    trognon_program *program, *before;
+    static const char text[] = "trognon program 1\n"
+                               "give a half 512 x 2\n"
+                               "want b = lab.reverse(a * 2) + 1\n";
+    fine(trognon_prepare(MIX, NULL, &before));
+
+    const trognon_error *error = trognon_prepare(text, NULL, &program);
+    CHECK(error && error->code == TROGNON_UNKNOWN_OPERATION && error->line == 3);
+    error = trognon_add(kernel);
+    CHECK(error && error->code == TROGNON_UNKNOWN_OPERATION && error->line == 6);
+    strcpy(wrong, operation);
+    memcpy(strstr(wrong, "lab.reverse"), "reverse    ", 11);
+    error = trognon_add(wrong);
+    CHECK(error && error->code == TROGNON_NEEDS_PREFIX);
+    CHECK(error->line == 3 && error->column == 11 && error->length == 7);
+    CHECK(trognon_add(NULL)->code == TROGNON_NULL_POINTER);
+    CHECK(trognon_add(MIX)->code == TROGNON_NOT_UNDERSTOOD);
+
+    error = trognon_add("trognon kernel 1\nkernel none\ndoes mix\ngroups all 1\n");
+    CHECK(error && error->code == TROGNON_WRONG_ADDITION && error->line == 2);
+
+    fine(trognon_add(operation));
+    CHECK(trognon_add(operation)->code == TROGNON_NAME_TAKEN);
+    error = trognon_prepare(text, NULL, &program);
+    CHECK(error && error->code == TROGNON_NO_KERNEL);
+    fine(trognon_add(kernel));
+    CHECK(trognon_add(kernel)->code == TROGNON_NAME_TAKEN);
+
+    /* A program beside one that was prepared before also finds the kernel. */
+    fine(trognon_prepare(text, before, &program));
+    trognon_free(before);
+    static uint16_t a[2][512], b[2][512];
+    a[0][0] = ONE;
+    a[1][300] = HALF;
+    const void *given[] = {a};
+    void *wanted[] = {b};
+    fine(trognon_run(program, given, wanted));
+    for (int i = 0; i < 512; i++) {
+        CHECK(b[0][i] == (i == 511 ? THREE : ONE));
+        CHECK(b[1][i] == (i == 511 - 300 ? TWO : ONE));
+    }
+    trognon_free(program);
+
+    /* A kernel that does not compile is told with the line of its own text. */
+    strcpy(wrong, kernel);
+    memcpy(strstr(wrong, "numbers.wzyx"), "nombres.wzyx", 12);
+    memcpy(strstr(wrong, "kernel mix"), "kernel bad", 10);
+    for (char *port = wrong; (port = strstr(port, "mix.")); port++) memcpy(port, "bad", 3);
+    fine(trognon_add(wrong));
+    error = trognon_prepare(text, NULL, &program);
+    CHECK(error && error->code == TROGNON_WRONG_ADDITION && !program);
+    const char *lines = strstr(error->message, "line 24: 'nombres'");
+    if (!lines) fprintf(stderr, "%s\n", error->message);
+    CHECK(lines && strstr(error->message, "`bad`") && !strstr(error->message, "`mix`"));
+    /* It is out of the way, so the program can do without it, and it can come back corrected. */
+    fine(trognon_prepare(text, NULL, &program));
+    trognon_free(program);
+    memcpy(strstr(wrong, "nombres.wzyx"), "numbers.wzyx", 12);
+    fine(trognon_add(wrong));
+    fine(trognon_prepare(text, NULL, &program));
+    trognon_free(program);
+}
+
+int main(int count, char **arguments) {
+    CHECK(count == 2);
     results_are_right();
     a_value_can_come_back_in_its_place();
     mistakes_are_told();
+    a_kernel_from_outside_works_like_the_others(arguments[1]);
     return 0;
 }

@@ -42,7 +42,7 @@ Before writing a kernel, check that neither a formula ([ADR 0040](docs/adr/0040-
 
 Then write the kernel and declare its pieces, so that Trognon can join it to others. A false declaration can give wrong results without any warning.
 
-Add the kernel to the list of its backend, for example `KERNELS` in `backends/spirv/src/glsl.rs`. A test refuses an operation or a kernel whose file is missing from its list.
+Add the kernel to the list of its backend, for example `KERNELS` in `backends/spirv/src/known.rs`. A test refuses an operation or a kernel whose file is missing from its list.
 
 Compare the kernel with the reference on the hardware it is written for. Include very large, very small and negative numbers.
 

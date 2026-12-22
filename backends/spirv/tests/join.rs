@@ -8,7 +8,7 @@ use trognon_gen::{
     program::Program,
     schedule::{Schedule, Step},
 };
-use trognon_vulkan::glsl;
+use trognon_vulkan::{glsl, known::Known};
 
 /// A program on these values, each of 4 rows of 512 numbers.
 fn rows(given: &[&str], lines: &str) -> Program {
@@ -181,13 +181,13 @@ fn every_operation_and_kernel_in_the_folders_is_known() {
         assert!(trognon_spec::OPERATIONS.contains(&&text[..]), "{text}");
     }
     let kernels = texts("kernels");
-    assert_eq!(kernels.len(), glsl::kernels().len());
+    assert_eq!(kernels.len(), Known::own().kernels.len());
     for text in kernels {
-        let kernel = Kernel::parse(&text, glsl::operations()).unwrap();
+        let kernel = Kernel::parse(&text, &Known::own().operations).unwrap();
         // A kernel that uses an unknown feature would never run.
         let feature = |u: &String| glsl::FEATURES.iter().any(|f| f.0 == u);
         assert!(kernel.uses.iter().all(feature), "{text}");
         let known = |k: &Kernel| format!("{k:?}") == format!("{kernel:?}");
-        assert!(glsl::kernels().iter().any(known), "{text}");
+        assert!(Known::own().kernels.iter().any(known), "{text}");
     }
 }

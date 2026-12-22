@@ -9,6 +9,7 @@ use std::{
 /// A folder with two others inside. `artifacts` holds each thing under its own
 /// hash. `made` says, under the hash of what a thing was made from, which
 /// artifact it gave and with which tool.
+#[derive(Clone)]
 pub struct Store {
     folder: PathBuf,
 }

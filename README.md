@@ -26,7 +26,7 @@ The generator writes the parts that a program can be made of, each one a kernel 
 
 ## Using it from C
 
-The interface has three functions, described in [include/trognon.h](include/trognon.h). In this example, `text` holds the program above, while `given` and `wanted` hold a pointer to the numbers of each value, in the order of the text:
+The interface has four functions, described in [include/trognon.h](include/trognon.h). In this example, `text` holds the program above, while `given` and `wanted` hold a pointer to the numbers of each value, in the order of the text:
 
 ```c
 trognon_program *program;
@@ -48,7 +48,9 @@ line 5, column 28: no value is named `stream`. Did you mean `streams`?
                              ^^^^^^
 ```
 
-`cargo build --release` makes the library in `target/release`. To run a program, it needs a graphics card that Vulkan can use, with matrix instructions, and the program `glslang`.
+`cargo build --release` makes the library in `target/release`. To prepare and run a program, the library needs the compiler `glslang` and a graphics card that Vulkan can use, whose threads can work in teams of 64.
+
+The fourth function, `trognon_add`, adds an operation or a kernel written outside Trognon. The folder [runtime/tests](runtime/tests) holds an example of each, `reverse.operation` and `reverse.kernel`.
 
 ## Folders
 
@@ -70,7 +72,7 @@ scripts/verify   # the proofs
 cargo test       # the tests
 ```
 
-The tests of the kernels and of the C interface need the same card and the same program as the library. The test of the C interface also needs a C compiler named `cc`.
+The tests of the kernels and of the C interface need the same compiler and the same kind of card as the library, and this card must also have matrix instructions. The test of the C interface also needs a C compiler named `cc`.
 
 ## License
 

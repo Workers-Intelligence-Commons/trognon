@@ -15,6 +15,12 @@
 //! Then comes a schedule that runs the kernel alone, where names of sizes can stand for
 //! numbers. After a line with the word `code`, the rest of the file is the kernel itself.
 //!
+//! The code of several kernels can stand in the same shader, so every name that the code gives to
+//! something outside a function starts with `$`, which becomes a prefix of its own. For a port
+//! `left`, `$left_at(row, term)` is where a number is in `$left_array`, and `$left_after(row, term,
+//! packs)` is four numbers further, `packs` times. `$long` stands before a loop with many rounds,
+//! which a driver could otherwise write out for ever.
+//!
 //! The kernel does not suit an operation when a size does not come out whole.
 
 use crate::{
@@ -32,6 +38,8 @@ const READ: &[u32] = &[1];
 pub struct Kernel {
     pub name: String,
     pub code: String,
+    /// The line of the file where the code starts.
+    pub code_line: usize,
     pub uses: Vec<String>,
     operation: Arc<Operation>,
     tries: Vec<(String, Vec<u32>)>,
@@ -111,7 +119,15 @@ impl Head {
 
 impl Kernel {
     pub fn parse(text: &str, operations: &Operations) -> Result<Kernel, Mistake> {
-        let (head, code) = text.split_once("\ncode\n").unwrap_or((text, ""));
+        let mut read = 0;
+        let mut lines_with_ends = text.split_inclusive('\n').enumerate();
+        let split = lines_with_ends.find_map(|(i, line)| {
+            let head = read;
+            read += line.len();
+            (line.trim() == "code").then_some((i, head, read))
+        });
+        let (line, end, from) = split.unwrap_or((0, text.len(), text.len()));
+        let (head, code, code_line) = (&text[..end], &text[from..], line + 2);
         let (mut top, mut rest) = (Head::default(), vec![]);
         let all = lines(head, "kernel", READ)?;
         for mut line in all.iter().cloned() {
@@ -185,6 +201,7 @@ impl Kernel {
         Ok(Kernel {
             name: kernel.name,
             code: code.to_string(),
+            code_line,
             uses,
             operation,
             tries,
@@ -192,6 +209,15 @@ impl Kernel {
             only,
             alone,
         })
+    }
+
+    /// The same kernel, which schedules name otherwise.
+    pub fn renamed(mut self, name: String) -> Kernel {
+        for kernel in &mut self.alone.kernels {
+            kernel.source.clone_from(&name);
+        }
+        self.name = name;
+        self
     }
 
     /// The schedule for these sizes. Nothing when one of them has no number.

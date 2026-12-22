@@ -62,7 +62,7 @@ impl Runner {
         text: &str,
         beside: Option<&Runner>,
     ) -> Result<Runner, Refusal> {
-        let program = Workshop::read(text)?;
+        let program = workshop.read(text)?;
         let mistake = |id: Id, kind: fn(String) -> MistakeKind| {
             let name = program.values[id].name.clone();
             Mistake::new(text, program.places[id], kind(name))
