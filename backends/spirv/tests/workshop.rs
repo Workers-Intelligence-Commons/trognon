@@ -1,9 +1,13 @@
 //! What the workshop chooses, and what it remembers. These tests need a graphics card.
 
 mod common;
-use common::{Layer, Streams, ways};
+use common::{Layer, Streams, program};
 use std::{fs, path::PathBuf};
-use trognon_vulkan::{Device, glsl, workshop::Workshop};
+use trognon_gen::parts::Part;
+use trognon_vulkan::{
+    Device, glsl,
+    workshop::{Prepared, Workshop},
+};
 
 struct Folder(PathBuf);
 
@@ -32,56 +36,77 @@ const STREAMS: Streams = Streams {
 };
 
 #[test]
-fn more_of_the_same_work_is_never_chosen() {
-    let folder = Folder::new("work");
-    let once = ways(&STREAMS.both()).remove(0);
-    let thrice = [once.clone(), once.clone(), once.clone()].concat();
-    let choice = folder.workshop().choose(&[thrice, once]).unwrap();
-    assert_eq!(choice.best, 1, "{choice:?}");
-}
-
-#[test]
-fn a_choice_is_remembered_for_its_size_only_and_nothing_is_compiled_twice() {
+fn a_part_is_measured_once_wherever_it_comes_from() {
     let folder = Folder::new("memory");
-    let first = folder.workshop().choose(&ways(&STREAMS.both())).unwrap();
-    assert!(!first.remembered);
+    let first = folder.workshop().prepare(&STREAMS.both()).unwrap();
+    assert_eq!((first.parts.len(), first.measured), (3, 3));
     let compiled = folder.compiled();
-    assert_eq!(compiled, 3);
     // As another program would, later.
-    let again = folder.workshop().choose(&ways(&STREAMS.both())).unwrap();
-    assert!(again.remembered);
-    assert_eq!((again.best, again.times), (first.best, first.times));
-    // The kernels are the same for another number of rows, but their speed is not.
+    let again = folder.workshop().prepare(&STREAMS.both()).unwrap();
+    assert_eq!(again.measured, 0);
+    assert_eq!(
+        again,
+        Prepared {
+            measured: 0,
+            ..first
+        }
+    );
+
+    // Two layers that do the same with other names, and nothing new.
+    let twice = program(
+        "give a half 3072 x 192\ngive b half 3072 x 192\ngive weights single 3 x 64\ngive scale half 3072 x 1\nwant c = rms_norm(mix(a, weights), scale, floor = 0.000001)\nwant d = rms_norm(mix(b, weights), scale, floor = 0.000001)",
+    );
+    let twice = folder.workshop().prepare(&twice).unwrap();
+    assert_eq!((twice.parts.len(), twice.measured), (6, 0));
+
+    // The shaders are the same for another number of rows, but their speed is not.
     let other = Streams { rows: 1, ..STREAMS };
-    assert!(
-        !folder
-            .workshop()
-            .choose(&ways(&other.both()))
-            .unwrap()
-            .remembered
+    assert_eq!(
+        folder.workshop().prepare(&other.both()).unwrap().measured,
+        3
     );
     assert_eq!(folder.compiled(), compiled);
 }
 
 #[test]
-fn a_variant_too_large_for_a_group_is_left_out() {
+fn a_part_too_large_for_a_group_is_left_out() {
     let folder = Folder::new("large");
     let layer = Layer {
         tokens: 128,
         terms: 16,
         heads: 1,
         key: 128,
-        corrections: 3,
+        corrections: 1,
     };
     let workshop = folder.workshop();
     let limit = workshop.device.group_memory();
-    let fits = |v: &Vec<_>| v.iter().all(|c| glsl::group_memory(c) <= limit);
-    let (small, large): (Vec<_>, Vec<_>) = ways(&layer.both()).into_iter().partition(fits);
-    // One that fits is enough, and each one more takes time to compile.
-    let variants = [small[..1].to_vec(), large].concat();
-    let choice = workshop.choose(&variants).unwrap();
-    assert!(variants.len() > 1);
-    assert_eq!(choice.best, 0);
-    assert!(choice.times[0].is_some());
-    assert!(choice.times[1..].iter().all(Option::is_none));
+    let ready = workshop.prepare(&layer.both()).unwrap();
+    let fits = |p: &Part| glsl::group_memory(&p.schedule) <= limit;
+    assert!(ready.parts.iter().any(|p| !fits(p)));
+    for (part, time) in ready.parts.iter().zip(&ready.times) {
+        assert_eq!(fits(part), time.is_some());
+    }
+}
+
+/// The clock of the card has given the time of a kernel to the short one before it, and linear
+/// attention then seemed fifteen times faster after a matrix product than alone.
+#[test]
+fn a_part_takes_about_the_same_time_alone_and_in_a_program() {
+    let folder = Folder::new("alone");
+    let layer = Layer {
+        tokens: 16,
+        terms: 16,
+        heads: 24,
+        key: 128,
+        corrections: 3,
+    };
+    let workshop = folder.workshop();
+    let alone = workshop.prepare(&layer.attention()).unwrap().expected;
+    let both = workshop.prepare(&layer.both()).unwrap();
+    let times = both.parts.iter().zip(&both.times);
+    let after = times
+        .filter(|(p, _)| p.operations == [1])
+        .find_map(|t| *t.1);
+    let share = after.unwrap().as_secs_f64() / alone.as_secs_f64();
+    assert!((0.5..2.0).contains(&share), "{share}");
 }

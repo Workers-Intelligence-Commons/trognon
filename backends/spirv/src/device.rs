@@ -233,6 +233,12 @@ impl Device {
 
     /// Prepares launches that run one after the other, each seeing what the ones before wrote.
     pub fn plan(&self, launches: &[Launch]) -> Result<Plan> {
+        self.plan_stretches(&[launches])
+    }
+
+    /// The same, with a time for each stretch of launches.
+    pub fn plan_stretches(&self, stretches: &[&[Launch]]) -> Result<Plan> {
+        let launches: Vec<Launch> = stretches.concat();
         let device = self.raw.device;
         let mut plan = Plan {
             raw: self.raw.clone(),
@@ -240,6 +246,7 @@ impl Device {
             command_pool: 0,
             descriptor_pool: 0,
             queries: 0,
+            stretches: stretches.len(),
             fence: 0,
             _kept: launches
                 .iter()
@@ -259,7 +266,7 @@ impl Device {
         command_pool.family = self.raw.family;
         let mut queries = vk::QueryPoolCreateInfo::new();
         queries.kind = vk::QUERY_TIMESTAMP;
-        queries.count = 2;
+        queries.count = stretches.len() as u32 + 1;
         unsafe {
             check(vk::create_descriptor_pool(
                 device,
@@ -293,10 +300,20 @@ impl Device {
             // A first stamp at the end of the pipeline, like the second, comes late when
             // the card was idle, and short plans then seem to take no time.
             vk::timestamp(plan.commands, vk::PIPELINE_STAGE_TOP, plan.queries, 0);
-            for launch in launches {
-                plan.record(launch)?;
+            for (at, stretch) in stretches.iter().enumerate() {
+                for launch in *stretch {
+                    plan.record(launch)?;
+                }
+                // The barrier after each launch holds the entry of the pipeline until its end.
+                // A stamp at the end of the pipeline can wait for the next stretch as well.
+                let last = at + 1 == stretches.len();
+                let stage = if last {
+                    vk::PIPELINE_STAGE_BOTTOM
+                } else {
+                    vk::PIPELINE_STAGE_TOP
+                };
+                vk::timestamp(plan.commands, stage, plan.queries, at as u32 + 1);
             }
-            vk::timestamp(plan.commands, vk::PIPELINE_STAGE_BOTTOM, plan.queries, 1);
             check(vk::end(plan.commands))?;
         }
         Ok(plan)
@@ -392,6 +409,10 @@ impl Plain for u32 {}
 impl Plain for f32 {}
 
 impl Buffer {
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
     /// Copies numbers to the start of the buffer.
     pub fn write<T: Plain>(&self, numbers: &[T]) {
         assert!(
@@ -457,6 +478,7 @@ pub struct Plan {
     command_pool: Handle,
     descriptor_pool: Handle,
     queries: Handle,
+    stretches: usize,
     fence: Handle,
     _kept: Vec<(Rc<Pipeline>, Vec<Rc<Buffer>>)>,
 }
@@ -534,13 +556,19 @@ impl Plan {
 
     /// Runs every launch, waits for the end, and gives the time the graphics card took.
     pub fn run(&self) -> Result<Duration> {
+        Ok(self.run_stretches()?.iter().sum())
+    }
+
+    /// The same, with the time of each stretch.
+    pub fn run_stretches(&self) -> Result<Vec<Duration>> {
         let device = self.raw.device;
         let mut submit = vk::SubmitInfo::new();
         submit.commandCount = 1;
         submit.commands = &self.commands;
-        let mut times = [0u64; 2];
+        let mut times = vec![0u64; self.stretches + 1];
+        let count = times.len() as u32;
         unsafe {
-            vk::reset_queries(device, self.queries, 0, 2);
+            vk::reset_queries(device, self.queries, 0, count);
             check(vk::reset_fences(device, 1, &self.fence))?;
             check(vk::submit(self.raw.queue, 1, &submit, self.fence))?;
             check(vk::wait_fences(device, 1, &self.fence, 1, 5_000_000_000))?;
@@ -549,15 +577,18 @@ impl Plan {
                 device,
                 self.queries,
                 0,
-                2,
-                16,
+                count,
+                times.len() * 8,
                 start,
                 8,
                 vk::QUERY_64_WAIT,
             ))?;
         }
-        let nanoseconds = (times[1] - times[0]) as f64 * self.raw.clock_step as f64;
-        Ok(Duration::from_nanos(nanoseconds as u64))
+        let time = |ends: &[u64]| {
+            let nanoseconds = (ends[1] - ends[0]) as f64 * self.raw.clock_step as f64;
+            Duration::from_nanos(nanoseconds as u64)
+        };
+        Ok(times.windows(2).map(time).collect())
     }
 }
 

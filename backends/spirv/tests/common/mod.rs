@@ -3,10 +3,14 @@
 //! kernels on the graphics card.
 #![allow(dead_code)]
 
-use std::rc::Rc;
-use trognon_gen::{program::Program, schedule::Kind};
+use std::{rc::Rc, time::Duration};
+use trognon_gen::{
+    parts::fastest,
+    program::Program,
+    schedule::{Kind, Schedule},
+};
 use trognon_spec::tolerance::{F16, stored};
-use trognon_vulkan::{Buffer, Device, Launch, Pipeline, Plan, glsl, half, workshop::Variant};
+use trognon_vulkan::{Buffer, Device, Launch, Pipeline, Plan, glsl, half};
 
 pub struct Random(pub u64);
 
@@ -228,9 +232,31 @@ impl Layer {
     }
 }
 
-/// Every way this backend has to calculate a program.
-pub fn ways(program: &Program) -> Vec<Variant> {
-    let found = glsl::variants(program);
+/// Every way this backend has to calculate a program: parts that hold each operation once.
+pub fn ways(program: &Program) -> Vec<Vec<Schedule>> {
+    let parts = glsl::parts(program);
+    let mut found = vec![];
+    let mut open: Vec<Vec<usize>> = vec![vec![]];
+    while let Some(chosen) = open.pop() {
+        let done = |o: &usize| chosen.iter().any(|p| parts[*p].operations.contains(o));
+        let Some(next) = (0..program.operations.len()).find(|o| !done(o)) else {
+            // Nothing when two of them need each other.
+            let time = |p| chosen.contains(&p).then_some(Duration::from_micros(1));
+            let times: Vec<_> = (0..parts.len()).map(time).collect();
+            if let Some((order, _)) = fastest(program, &parts, &times) {
+                found.push(order.iter().map(|p| parts[*p].schedule.clone()).collect());
+            }
+            continue;
+        };
+        let fits = |p: &usize| {
+            let operations = &parts[*p].operations;
+            operations.contains(&next) && !operations.iter().any(done)
+        };
+        let wider = (0..parts.len())
+            .filter(fits)
+            .map(|p| [&chosen[..], &[p]].concat());
+        open.extend(wider);
+    }
     assert!(!found.is_empty(), "no way to calculate {program:?}");
     found
 }
@@ -241,7 +267,7 @@ pub struct Ready {
     kernels: Vec<(Rc<Pipeline>, Vec<String>, [u32; 3])>,
 }
 
-pub fn ready(device: &Device, program: &Program, variant: &Variant) -> Ready {
+pub fn ready(device: &Device, program: &Program, variant: &[Schedule]) -> Ready {
     let kernels = variant.iter().map(|schedule| {
         let glsl = glsl::write(schedule).unwrap();
         let code = glsl::words(&glsl::compile(&glsl).unwrap_or_else(|r| panic!("{r:?}\n{glsl}")));

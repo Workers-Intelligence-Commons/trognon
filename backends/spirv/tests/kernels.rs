@@ -368,7 +368,10 @@ fn joining_a_product_to_attention_changes_no_bit() {
     .concat();
     let program = layer.both();
     let (mut joined, mut apart) = (0, vec![]);
-    for way in ways(&program) {
+    // Those apart first, since the others are compared with them.
+    let mut ways = ways(&program);
+    ways.sort_by_key(|way| std::cmp::Reverse(way.len()));
+    for way in ways {
         if way
             .iter()
             .any(|c| glsl::group_memory(c) > device.group_memory())

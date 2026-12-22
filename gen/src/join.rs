@@ -1,15 +1,15 @@
-//! Writes the schedules of a program by itself: each operation apart, and joined
-//! wherever the pieces that the kernels declare match (ADR 0031, ADR 0036).
+//! Joins the schedules of several operations into one, wherever the pieces that the kernels declare match (ADR 0031, ADR 0036).
 //!
 //! A kernel that can give any piece of its result on demand is placed right before the one
 //! that reads it, or right after the one that writes what it needs. The value between them
 //! never goes to memory. The proofs in `rewrites::pieces` say why this keeps the result.
 
 use crate::{
-    program::{Applied, Id, Passage, Program},
+    program::{Passage, Program},
     schedule::{Change, Kept, Piece, Place, Schedule, Spread, Step},
     text::{Expression, Sign},
 };
+use std::collections::BTreeMap;
 
 /// Puts expressions in place of indexes, wherever they appear.
 fn by_name<'a>(
@@ -306,25 +306,28 @@ fn cut(
     Some(start)
 }
 
-/// Joins the operations linked by these passages, or gives nothing when their pieces do not match.
-fn kernels(program: &Program, works: &[&Schedule], joined: &[Passage]) -> Option<Vec<Draft>> {
-    let mut kernels: Vec<Option<Draft>> = works
-        .iter()
-        .enumerate()
-        .map(|(o, w)| {
-            Some(Draft {
-                work: (*w).clone(),
-                operations: vec![o],
-            })
+/// One schedule for these operations, each done by the schedule beside it, where all these
+/// passages are joined. Nothing when their pieces do not match.
+pub fn join(
+    program: &Program,
+    works: &[(usize, &Schedule)],
+    joined: &[Passage],
+) -> Option<Schedule> {
+    let alone = |(o, work): &(usize, &Schedule)| {
+        Some(Draft {
+            work: (*work).clone(),
+            operations: vec![*o],
         })
-        .collect();
-    let mut home: Vec<usize> = (0..works.len()).collect();
+    };
+    let mut drafts: Vec<Option<Draft>> = works.iter().map(alone).collect();
+    let mut home: BTreeMap<usize, usize> =
+        works.iter().enumerate().map(|(i, w)| (w.0, i)).collect();
     let mut left = joined.to_vec();
     while !left.is_empty() {
         // Only a kernel that works on demand can move to another, so grow from one that does
         // not, or that already holds others. Without any, the last operation is as good.
         let single = |o: usize| {
-            let kernel = kernels[home[o]].as_ref().unwrap();
+            let kernel = drafts[home[&o]].as_ref().unwrap();
             kernel.operations.len() == 1 && !kernel.work.asks.is_empty()
         };
         let at = left
@@ -337,9 +340,9 @@ fn kernels(program: &Program, works: &[&Schedule], joined: &[Passage]) -> Option
         } else {
             (to, from, false)
         };
-        let (guest, host) = (home[guest], home[host]);
-        let moving = kernels[guest].take()?;
-        let kernel = kernels[host].as_mut()?;
+        let (guest, host) = (home[&guest], home[&host]);
+        let moving = drafts[guest].take()?;
+        let kernel = drafts[host].as_mut()?;
         // Inside a kernel, groups run in any order. Only the value that passes may be written
         // by one operation and used by the other.
         let apart = |a: &usize, b: &usize| {
@@ -362,58 +365,12 @@ fn kernels(program: &Program, works: &[&Schedule], joined: &[Passage]) -> Option
         } else {
             kernel.push(&moving, value)?
         }
-        home.iter_mut()
+        home.values_mut()
             .filter(|h| **h == guest)
             .for_each(|h| *h = host);
     }
-    in_order(program, kernels.into_iter().flatten().collect())
-}
-
-/// Each kernel after those it needs. Nothing when two need each other.
-fn in_order(program: &Program, mut waiting: Vec<Draft>) -> Option<Vec<Draft>> {
-    let mut done: Vec<Draft> = vec![];
-    // Two operations that touch the same value, one of them changing it, keep their order.
-    let before = |a: usize, b: usize| {
-        let (first, second) = (&program.operations[a], &program.operations[b]);
-        let touches = |o: &Applied, v: &Id| o.reads().contains(v) || o.writes().contains(v);
-        a < b
-            && (first.writes().iter().any(|v| touches(second, v))
-                || second.writes().iter().any(|v| touches(first, v)))
-    };
-    while !waiting.is_empty() {
-        let ready = (0..waiting.len()).find(|k| {
-            (0..waiting.len()).filter(|other| other != k).all(|other| {
-                let (first, second) = (&waiting[other].operations, &waiting[*k].operations);
-                !first.iter().any(|a| second.iter().any(|b| before(*a, *b)))
-            })
-        })?;
-        done.push(waiting.remove(ready));
-    }
-    Some(done)
-}
-
-/// Every way to calculate the program: with each choice of works, and each choice of what is
-/// joined. `works` holds the ways to do each operation. Each result runs in order.
-pub fn variants(program: &Program, works: &[Vec<Schedule>]) -> Vec<Vec<Schedule>> {
-    let passages = program.passages();
-    let mut found = vec![];
-    let mut chosen: Vec<Vec<&Schedule>> = vec![vec![]];
-    for ways in works {
-        chosen = chosen
-            .iter()
-            .flat_map(|c| ways.iter().map(|w| [&c[..], &[w]].concat()))
-            .collect();
-    }
-    for works in &chosen {
-        for set in 0..1u32 << passages.len() {
-            let joined: Vec<_> = (0..passages.len())
-                .filter(|p| set >> p & 1 == 1)
-                .map(|p| passages[p])
-                .collect();
-            if let Some(kernels) = kernels(program, works, &joined) {
-                found.push(kernels.into_iter().map(|k| k.work.alone()).collect());
-            }
-        }
-    }
-    found
+    // Two operations can already be in the same schedule when their passage comes.
+    let mut done = drafts.into_iter().flatten();
+    let only = done.next()?;
+    done.next().is_none().then(|| only.work.alone())
 }

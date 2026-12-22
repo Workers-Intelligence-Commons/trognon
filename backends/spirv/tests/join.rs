@@ -4,9 +4,11 @@
 mod common;
 use common::{Layer, Streams, program, ways};
 use trognon_gen::{
+    kernel::Kernel,
     program::Program,
     schedule::{Schedule, Step},
 };
+use trognon_vulkan::glsl;
 
 /// A program on these values, each of 4 rows of 256 numbers.
 fn rows(given: &[&str], lines: &str) -> Program {
@@ -142,5 +144,26 @@ fn a_written_schedule_reads_back_the_same() {
             let text = schedule.to_string();
             assert_eq!(Schedule::parse(&text).as_ref(), Ok(schedule), "{text}");
         }
+    }
+}
+
+/// A new file that nobody added to the list would be ignored without a word.
+#[test]
+fn every_operation_and_kernel_in_the_folders_is_known() {
+    let texts = |folder: &str| -> Vec<String> {
+        let files = std::fs::read_dir(format!("{}/{folder}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        files
+            .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+            .collect()
+    };
+    for text in texts("../../spec/operations") {
+        assert!(trognon_spec::OPERATIONS.contains(&&text[..]), "{text}");
+    }
+    let kernels = texts("kernels");
+    assert_eq!(kernels.len(), glsl::kernels().len());
+    for text in kernels {
+        let kernel = Kernel::parse(&text, glsl::operations()).unwrap();
+        let known = |k: &Kernel| format!("{k:?}") == format!("{kernel:?}");
+        assert!(glsl::kernels().iter().any(known), "{text}");
     }
 }

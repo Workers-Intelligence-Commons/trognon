@@ -26,7 +26,7 @@ A schedule can also be written as a text, and `gen/src/schedule.rs` describes it
 
 Each kernel declares which piece of its inputs it needs and which piece of its result it gives. From these declarations, Trognon writes the schedules of a program by itself. Two kernels can join only when their pieces match, when one of them can work on any piece it is asked for, and when nothing else needs the value between them.
 
-Joining kernels is not always faster, for example when together they need more memory than a group of threads can keep. So Trognon measures both on the machine and keeps the faster.
+Joining kernels is not always faster, for example when together they need more memory than a group of threads can keep. So Trognon measures them on the machine, joined and apart, and calculates the fastest whole from these times ([ADR 0038](docs/adr/0038-parts-are-measured-and-the-best-whole-is-calculated.md)).
 
 Nobody should have to write a new kernel only to join two that exist. When a schedule is slower than the same calculation written by hand, look for the cause first in the kernels and in the code that writes and compiles schedules, because a correction there can serve other schedules too.
 
@@ -36,9 +36,13 @@ Start with the specification. Without a reference and an accepted error, nothing
 
 Test the accepted error itself. It has to accept a correct calculation that adds in another order, and refuse calculations with a deliberate mistake.
 
+A new operation also needs its text in `spec/operations` and a line in `OPERATIONS`, in `spec/src/lib.rs`.
+
 Before writing a kernel, check that a schedule of the existing ones cannot give the operation. Trognon keeps as few kernels as it can ([ADR 0030](docs/adr/0030-more-ceremony-is-accepted-for-fewer-kernels-and-more-speed.md)).
 
 Then write the kernel and declare its pieces, so that Trognon can join it to others. A false declaration can give wrong results without any warning.
+
+Add the kernel to the list of its backend, for example `KERNELS` in `backends/spirv/src/glsl.rs`. A test refuses an operation or a kernel whose file is missing from its list.
 
 Compare the kernel with the reference on the hardware it is written for. Include very large, very small and negative numbers.
 

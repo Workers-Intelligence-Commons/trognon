@@ -20,7 +20,7 @@ want result = rms_norm(mix(streams, weights), scale, floor = 0.000001)
 
 Here, `half` and `single` stand for numbers of 16 and 32 bits. A size such as `3072 x 768` gives how many numbers a row holds, then how many rows there are.
 
-The generator writes the ways to calculate a program, with the kernels joined or apart. Before the program first runs, Trognon compiles these ways, measures them on the machine and keeps the fastest.
+The generator writes the parts that a program can be made of, each one a kernel alone or several kernels joined. Before the program first runs, Trognon compiles the parts that the machine can run and measures them there. It remembers their times, so that the same part is not measured again. Then it chooses the parts that calculate the whole program with the smallest sum of times.
 
 ## Folders
 

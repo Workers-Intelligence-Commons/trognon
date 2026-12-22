@@ -1,5 +1,9 @@
 use std::{fs, path::PathBuf, time::Duration};
-use trognon_registry::{hash::sha256, race::race, store::Store};
+use trognon_registry::{
+    hash::sha256,
+    race::{Witness, race},
+    store::Store,
+};
 
 /// The examples published with the standard, FIPS 180-4, and a longer one.
 #[test]
@@ -33,22 +37,54 @@ fn the_race_finds_the_fastest_and_leaves_the_slow_ones_early() {
     let speeds = [900.0, 130.0, 100.0, 5000.0, 160.0];
     let mut seed = 1u64;
     for _ in 0..200 {
-        let mut runs = [0; 5];
-        let times = race(5, |v| {
-            runs[v] += 1;
-            seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            let jump = (seed >> 40) as f64 / (1u64 << 24) as f64;
-            Ok::<_, ()>(Duration::from_nanos(
-                (speeds[v] * (1.0 + jump * jump / 3.0) * 1e3) as u64,
-            ))
-        })
-        .unwrap();
-        let best = (0..5).min_by_key(|v| times[*v]).unwrap();
-        assert_eq!(best, 2, "{times:?}");
-        assert_eq!((runs[0], runs[3]), (1, 1));
+        // The slowest has no rival in the second group, so it is measured to the end.
+        for (groups, slowest) in [
+            (vec![vec![0, 1, 2, 3, 4]], 1),
+            (vec![vec![0, 1, 2, 4], vec![3]], 15),
+        ] {
+            let mut runs = [0; 5];
+            let times = race(5, &groups, |v| {
+                runs[v] += 1;
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let jump = (seed >> 40) as f64 / (1u64 << 24) as f64;
+                Ok::<_, ()>(Duration::from_nanos(
+                    (speeds[v] * (1.0 + jump * jump / 3.0) * 1e3) as u64,
+                ))
+            })
+            .unwrap();
+            let best = (0..5).min_by_key(|v| times[*v]).unwrap();
+            assert_eq!(best, 2, "{times:?}");
+            assert_eq!((runs[0], runs[3]), (1, slowest));
+        }
     }
+}
+
+/// While something else uses the machine, the witness and the work both take longer.
+#[test]
+fn a_disturbed_measurement_is_made_again() {
+    let micros = Duration::from_micros;
+    let mut witness = Witness::default();
+    let mut watch = |runs: &[(u64, u64)]| {
+        let mut runs = runs.iter();
+        let time = witness.watch(|| {
+            let (witness, time) = runs.next().unwrap();
+            Ok::<_, ()>((micros(*witness), micros(*time)))
+        });
+        (time.unwrap(), runs.len())
+    };
+    // Calm at once, so the second is never run.
+    assert_eq!(watch(&[(100, 50), (100, 1)]), (micros(50), 1));
+    assert_eq!(
+        watch(&[(150, 75), (180, 90), (105, 52), (100, 1)]),
+        (micros(52), 1)
+    );
+    // Never calm: it gives up, and keeps the calmest.
+    assert_eq!(
+        watch(&[(150, 75), (140, 70), (160, 80), (150, 75), (150, 75)]),
+        (micros(70), 0)
+    );
 }
 
 struct Folder(PathBuf);

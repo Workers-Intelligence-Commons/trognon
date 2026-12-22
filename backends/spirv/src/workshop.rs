@@ -1,36 +1,58 @@
-//! Makes the kernels of a calculation, measures the variants on this card, and
-//! remembers both (ADR 0010, ADR 0027).
+//! Prepares a program for this card: compiles its parts, measures them, calculates the fastest
+//! whole, and remembers what it learned (ADR 0027, ADR 0038).
 
 use crate::{
     Buffer, Device, Failure, Launch, Pipeline, Plan,
     glsl::{self, Refusal},
 };
-use std::{collections::BTreeMap, io, path::Path, rc::Rc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    io,
+    path::Path,
+    rc::Rc,
+    time::Duration,
+};
 use trognon_gen::{
+    parts::{self, Part},
     program::Program,
-    schedule::{Kind, Place, Schedule, Value},
+    schedule::{Kind, Place, Schedule},
     text::Mistake,
 };
-use trognon_registry::{race::race, store::Store};
-
-/// Schedules that run in order. Two values in memory with the same name are the same.
-pub type Variant = Vec<Schedule>;
+use trognon_registry::{
+    race::{Witness, middle, race},
+    store::Store,
+};
 
 pub struct Workshop {
     pub device: Device,
     kernels: Store,
-    choices: Store,
+    times: Store,
     /// The compiler, when this machine has one.
     compiler: Option<String>,
 }
 
+/// How to calculate a program on this card.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Choice {
-    pub best: usize,
-    /// The time of each variant, or nothing for one that this card cannot run.
+pub struct Prepared {
+    pub parts: Vec<Part>,
+    /// The time of each part, or nothing for one that this card cannot run.
     pub times: Vec<Option<Duration>>,
-    /// Whether it comes from an earlier measurement.
-    pub remembered: bool,
+    /// The parts to run, in their order. Two values in memory with the same name are the same.
+    pub chosen: Vec<usize>,
+    /// The sum of the times of the parts to run.
+    pub expected: Duration,
+    /// What they took once run one after the other.
+    pub whole: Duration,
+    /// Parts measured for this program. The others were known already.
+    pub measured: usize,
+}
+
+impl Prepared {
+    /// Whether the whole takes a time far from the sum of its parts. The choice can then be wrong.
+    pub fn is_surprising(&self) -> bool {
+        let (whole, expected) = (self.whole.as_secs_f64(), self.expected.as_secs_f64());
+        (whole - expected).abs() > expected / 4.0
+    }
 }
 
 #[derive(Debug)]
@@ -38,9 +60,7 @@ pub enum Trouble {
     Refused(Refusal),
     Card(Failure),
     Store(io::Error),
-    /// Two schedules give different sizes to the value of this name.
-    SizesDiffer(String),
-    /// This card can run none of the variants.
+    /// No kernel that this card can run does one of the operations.
     NothingRuns,
 }
 
@@ -60,9 +80,30 @@ impl From<io::Error> for Trouble {
     }
 }
 
-/// A measurement lasts at least this long, by launching short variants again and again.
+/// A measurement lasts at least this long, by launching short parts again and again.
 const LONG_ENOUGH: Duration = Duration::from_micros(200);
-const MOST_REPEATS: u32 = 64;
+const MOST_REPEATS: u32 = 8;
+/// Changes when parts are measured in another way, so that no time from before is used.
+const METHOD: &str = "measured 1";
+/// Bytes read before each measurement, so that the caches hold nothing of the earlier ones.
+const FORGET: usize = 32 << 20;
+/// Bytes that one group reads.
+const TOUCHED: usize = 1 << 16;
+/// Reads a whole value, and does nothing with it.
+const TOUCH: &str = "#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0) readonly buffer Value { uvec4 value[]; };
+layout(binding = 1) buffer Sum { uint kept; };
+void main() {
+    uvec4 sum = uvec4(0);
+    for (uint i = 0; i < 64; i++) {
+        uint at = gl_WorkGroupID.x * 4096 + i * 64 + gl_LocalInvocationID.x;
+        if (at < value.length()) sum ^= value[at];
+    }
+    // Never true for the numbers used here, but the compiler cannot know it.
+    if (sum == uvec4(1, 2, 3, 4)) kept = sum.x;
+}
+";
 /// Compilers at work at the same time, so that the machine stays usable.
 const COMPILERS: usize = 4;
 
@@ -72,13 +113,44 @@ struct Ready {
     groups: [u32; 3],
 }
 
+impl Ready {
+    fn launch(&self) -> Launch<'_> {
+        Launch {
+            pipeline: &self.pipeline,
+            buffers: &self.buffers,
+            constants: &[],
+            groups: self.groups,
+        }
+    }
+}
+
+/// What a part needs to be measured. Two layers of a model give the same.
+struct Same {
+    /// All that its time depends on.
+    question: Vec<u8>,
+    source: String,
+    /// The first part of the program like this one.
+    part: usize,
+    /// The values that an operation before it has just written.
+    warm: Vec<String>,
+}
+
+type Memory = BTreeMap<String, Rc<Buffer>>;
+
+/// What runs around each measurement.
+struct Surroundings {
+    touch: Rc<Pipeline>,
+    sum: Rc<Buffer>,
+    forget: Ready,
+}
+
 impl Workshop {
     /// Keeps what it makes in `folder`.
     pub fn open(device: Device, folder: &Path) -> Result<Workshop, Trouble> {
         Ok(Workshop {
             device,
             kernels: Store::open(&folder.join("kernels"))?,
-            choices: Store::open(&folder.join("choices"))?,
+            times: Store::open(&folder.join("times"))?,
             compiler: glsl::compiler(),
         })
     }
@@ -141,174 +213,295 @@ impl Workshop {
         Program::parse(text, glsl::operations())
     }
 
-    /// Every way this backend knows to calculate a program.
-    pub fn variants(&self, program: &Program) -> Vec<Variant> {
-        glsl::variants(program)
-    }
-
-    /// Finds the fastest variant on this card, by measuring them the first time only.
-    pub fn choose(&self, variants: &[Variant]) -> Result<Choice, Trouble> {
-        let sources: Vec<Vec<String>> = variants
-            .iter()
-            .map(|v| v.iter().map(glsl::write).collect())
-            .collect::<Result<_, _>>()?;
-        let question = self.question(variants, &sources);
-        if let Some(kept) = self.choices.find(&question)
-            && self.is_current(&kept.tool)
-            && let Some(times) = read_times(&kept.bytes, variants.len())
-        {
-            return choice(times, true);
-        }
-
+    /// Finds the fastest way to calculate a program on this card. Each part is compiled and
+    /// measured the first time only, whichever program it comes from.
+    pub fn prepare(&self, program: &Program) -> Result<Prepared, Trouble> {
+        let parts = glsl::parts(program);
         let limit = self.device.group_memory();
-        let able: Vec<usize> = (0..variants.len())
-            .filter(|v| variants[*v].iter().all(|c| glsl::group_memory(c) <= limit))
-            .collect();
-        let needed: Vec<&str> = able
-            .iter()
-            .flat_map(|v| &sources[*v])
-            .map(String::as_str)
-            .collect();
-        let mut codes = self.compiled(&needed)?.into_iter();
-        let memory = self.memory(able.iter().flat_map(|v| &variants[*v]))?;
-        let mut plans = vec![];
-        for v in &able {
-            let mut chain = vec![];
-            for schedule in &variants[*v] {
-                let pipeline = Rc::new(self.load(schedule, &codes.next().unwrap())?);
-                let names = glsl::buffers(schedule);
-                let buffers = names.iter().map(|n| memory[*n].clone()).collect();
-                chain.push(Ready {
-                    pipeline,
-                    buffers,
-                    groups: glsl::groups(schedule),
+        let mut found: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+        let mut unique: Vec<Same> = vec![];
+        // For each part, what it is measured as.
+        let mut same = vec![None; parts.len()];
+        for (p, part) in parts.iter().enumerate() {
+            if glsl::group_memory(&part.schedule) <= limit {
+                let new = self.same(program, p, part)?;
+                same[p] = Some(match found.entry(new.question.clone()) {
+                    Entry::Occupied(known) => *known.get(),
+                    Entry::Vacant(place) => {
+                        unique.push(new);
+                        *place.insert(unique.len() - 1)
+                    }
                 });
             }
-            // The first run also wakes the card up, so it only says how often to repeat.
-            let once = self.plan(&chain, 1)?;
-            let time = once.run()?.min(once.run()?).max(Duration::from_nanos(1));
-            let repeats = LONG_ENOUGH
-                .div_duration_f64(time)
-                .ceil()
-                .min(MOST_REPEATS as f64) as u32;
-            plans.push((
-                if repeats > 1 {
-                    self.plan(&chain, repeats)?
-                } else {
-                    once
-                },
-                repeats,
-            ));
         }
-        let measured = race(plans.len(), |v| {
-            plans[v].0.run().map(|time| time / plans[v].1)
-        })?;
-        let mut times = vec![None; variants.len()];
-        for (v, time) in able.iter().zip(measured) {
-            times[*v] = Some(time);
+
+        let known = |s: &Same| self.known(&s.question);
+        let mut known: Vec<Option<Duration>> = unique.iter().map(known).collect();
+        let missing: Vec<usize> = (0..unique.len()).filter(|s| known[*s].is_none()).collect();
+        let mut memory = Memory::new();
+        let mut witness = Witness::default();
+        if !missing.is_empty() {
+            // Parts that do the same operations are rivals.
+            let mut rivals: BTreeMap<&[usize], BTreeSet<usize>> = BTreeMap::new();
+            for (part, same) in parts.iter().zip(&same) {
+                if let Some(at) = same.and_then(|s| missing.iter().position(|m| *m == s)) {
+                    rivals.entry(&part.operations).or_default().insert(at);
+                }
+            }
+            let rivals: Vec<Vec<usize>> = rivals.into_values().map(Vec::from_iter).collect();
+            let missing_parts: Vec<&Same> = missing.iter().map(|s| &unique[*s]).collect();
+            let measured =
+                self.measure(&parts, &missing_parts, &rivals, &mut memory, &mut witness)?;
+            for (s, time) in missing.iter().zip(measured) {
+                self.keep(&unique[*s].question, time)?;
+                known[*s] = Some(time);
+            }
         }
+
+        let times: Vec<_> = same.iter().map(|s| s.and_then(|s| known[s])).collect();
+        let (chosen, expected) =
+            parts::fastest(program, &parts, &times).ok_or(Trouble::NothingRuns)?;
+        let mut question = b"whole".to_vec();
+        for p in &chosen {
+            question.extend(&unique[same[*p].unwrap()].question);
+        }
+        let whole = match self.known(&question) {
+            Some(time) => time,
+            None => {
+                let schedules: Vec<&Schedule> =
+                    chosen.iter().map(|p| &parts[*p].schedule).collect();
+                let time = self.run_whole(&schedules, &mut memory, &mut witness)?;
+                self.keep(&question, time)?;
+                time
+            }
+        };
+        Ok(Prepared {
+            measured: missing.len(),
+            parts,
+            times,
+            chosen,
+            expected,
+            whole,
+        })
+    }
+
+    fn known(&self, question: &[u8]) -> Option<Duration> {
+        let kept = self
+            .times
+            .find(question)
+            .filter(|k| self.is_current(&k.tool))?;
+        let nanoseconds = std::str::from_utf8(&kept.bytes).ok()?.parse().ok()?;
+        Some(Duration::from_nanos(nanoseconds))
+    }
+
+    fn keep(&self, question: &[u8], time: Duration) -> Result<(), Trouble> {
         let tool = self.compiler.as_deref().unwrap_or("");
-        self.choices
-            .keep(&question, write_times(&times).as_bytes(), tool)?;
-        choice(times, false)
+        self.times
+            .keep(question, time.as_nanos().to_string().as_bytes(), tool)?;
+        Ok(())
     }
 
-    /// Everything the times depend on. The source of a kernel does not hold the size of its
-    /// values nor how many groups run, so the same kernel can be fast for one size only.
-    fn question(&self, variants: &[Variant], sources: &[Vec<String>]) -> Vec<u8> {
-        let mut question = self.device.identity().to_vec();
-        for (variant, sources) in variants.iter().zip(sources) {
-            question.extend(b"\nvariant");
-            for (schedule, source) in variant.iter().zip(sources) {
-                question.extend(format!("\ngroups {:?}", glsl::groups(schedule)).bytes());
-                for Value {
-                    name, place, row, ..
-                } in &schedule.values
-                {
-                    if let Place::Memory { rows } = place {
-                        question.extend(format!("\n{name} {row} x {rows}").bytes());
-                    }
-                }
-                question.push(b'\n');
-                question.extend(source.bytes());
-            }
-        }
-        question
-    }
-
-    fn plan(&self, chain: &[Ready], repeats: u32) -> Result<Plan, Failure> {
-        let launches: Vec<Launch> = (0..repeats)
-            .flat_map(|_| chain)
-            .map(|r| Launch {
-                pipeline: &r.pipeline,
-                buffers: &r.buffers,
-                constants: &[],
-                groups: r.groups,
-            })
+    /// The source of a shader does not hold the size of its values nor how many groups run, so
+    /// the same shader can be fast for one size only.
+    fn same(&self, program: &Program, number: usize, part: &Part) -> Result<Same, Trouble> {
+        let (plain, names) = part.schedule.plain();
+        let first = part.operations[0];
+        let outside = (0..first).filter(|o| !part.operations.contains(o));
+        let written: BTreeSet<usize> = outside
+            .flat_map(|o| program.operations[o].writes())
             .collect();
-        self.device.plan(&launches)
+        let read = part
+            .operations
+            .iter()
+            .flat_map(|o| program.operations[*o].reads());
+        let warm: BTreeSet<&str> = read
+            .filter(|v| written.contains(v))
+            .map(|v| program.values[v].name.as_str())
+            .collect();
+        let warm_at: Vec<usize> = (0..names.len())
+            .filter(|n| warm.contains(names[*n].as_str()))
+            .collect();
+        let source = glsl::write(&plain)?;
+        let mut question = self.device.identity().to_vec();
+        let groups = glsl::groups(&plain);
+        question.extend(
+            format!("\n{METHOD}\nwarm {warm_at:?}\ngroups {groups:?}\n{plain}\n{source}").bytes(),
+        );
+        Ok(Same {
+            question,
+            source,
+            part: number,
+            warm: warm_at.into_iter().map(|n| names[n].clone()).collect(),
+        })
     }
 
-    /// One place for each name, filled with small ordinary numbers to calculate with.
-    fn memory<'a>(
+    /// The time of each of these parts, in the conditions that they meet inside a model.
+    fn measure(
         &self,
-        schedules: impl Iterator<Item = &'a Schedule>,
-    ) -> Result<BTreeMap<&'a str, Rc<Buffer>>, Trouble> {
-        let mut found: BTreeMap<&str, (u32, Kind)> = BTreeMap::new();
-        for Value {
-            name,
-            place,
-            kind,
-            row,
-        } in schedules.flat_map(|c| &c.values)
-        {
-            if let Place::Memory { rows } = place {
-                let size = (row * rows, *kind);
-                if *found.entry(name).or_insert(size) != size {
-                    return Err(Trouble::SizesDiffer(name.clone()));
-                }
-            }
+        parts: &[Part],
+        some: &[&Same],
+        rivals: &[Vec<usize>],
+        memory: &mut Memory,
+        witness: &mut Witness,
+    ) -> Result<Vec<Duration>, Trouble> {
+        let sources: Vec<&str> = some.iter().map(|s| s.source.as_str()).collect();
+        let codes = self.compiled(&sources)?;
+        let around = self.surroundings()?;
+        let mut plans = vec![];
+        for (same, code) in some.iter().zip(&codes) {
+            let schedule = &parts[same.part].schedule;
+            let (plain, _) = schedule.plain();
+            let pipeline = Rc::new(self.load(&plain, code)?);
+            let part = self.ready(schedule, pipeline, memory)?;
+            let warm: Vec<Ready> = same.warm.iter().map(|n| around.touch(&memory[n])).collect();
+            plans.push(self.long_enough(&around, &warm, &[&part])?);
         }
-        let mut memory = BTreeMap::new();
-        for (name, (numbers, kind)) in found {
-            let buffer = self
-                .device
-                .buffer(numbers as usize * kind.bytes() as usize)?;
-            match kind {
-                Kind::Single => buffer.write(&vec![0.01f32; numbers as usize]),
-                _ => buffer.write(&vec![crate::half::from(0.01); numbers as usize]),
-            }
-            memory.insert(name, Rc::new(buffer));
+        Ok(race(plans.len(), rivals, |p| {
+            witness.watch(|| run(&plans[p]))
+        })?)
+    }
+
+    fn run_whole(
+        &self,
+        schedules: &[&Schedule],
+        memory: &mut Memory,
+        witness: &mut Witness,
+    ) -> Result<Duration, Trouble> {
+        let around = self.surroundings()?;
+        let mut chain = vec![];
+        for schedule in schedules {
+            // The plain form is the one already compiled.
+            let pipeline = Rc::new(self.pipeline(&schedule.plain().0)?);
+            chain.push(self.ready(schedule, pipeline, memory)?);
         }
-        Ok(memory)
+        let chain: Vec<&Ready> = chain.iter().collect();
+        let plan = self.long_enough(&around, &[], &chain)?;
+        Ok(witness.watch(|| run(&plan))?)
+    }
+
+    fn surroundings(&self) -> Result<Surroundings, Trouble> {
+        let code = self.compiled(&[TOUCH])?;
+        let touch = Rc::new(
+            self.device
+                .pipeline(&glsl::words(&code[0]), 2, 0, glsl::THREADS)?,
+        );
+        let sum = Rc::new(self.device.buffer(4)?);
+        let large = Rc::new(self.device.buffer(FORGET)?);
+        large.write(&vec![0u32; FORGET / 4]);
+        let forget = Ready {
+            pipeline: touch.clone(),
+            buffers: vec![large, sum.clone()],
+            groups: [(FORGET / TOUCHED) as u32, 1, 1],
+        };
+        Ok(Surroundings { touch, sum, forget })
+    }
+
+    /// The schedule with the memory of its values, which is made when it is not there yet.
+    fn ready(
+        &self,
+        schedule: &Schedule,
+        pipeline: Rc<Pipeline>,
+        memory: &mut Memory,
+    ) -> Result<Ready, Trouble> {
+        let mut buffers = vec![];
+        for value in &schedule.values {
+            let Place::Memory { rows } = value.place else {
+                continue;
+            };
+            if !memory.contains_key(&value.name) {
+                let buffer = self.random(value.row as usize * rows as usize, value.kind)?;
+                memory.insert(value.name.clone(), Rc::new(buffer));
+            }
+            buffers.push(memory[&value.name].clone());
+        }
+        Ok(Ready {
+            pipeline,
+            buffers,
+            groups: glsl::groups(schedule),
+        })
+    }
+
+    /// Numbers between -1 and 1 drawn at random, always the same ones so that two measurements
+    /// can be compared.
+    fn random(&self, count: usize, kind: Kind) -> Result<Buffer, Trouble> {
+        let buffer = self.device.buffer(count * kind.bytes() as usize)?;
+        let count = count * kind.bytes() as usize / if kind == Kind::Single { 4 } else { 2 };
+        let mut seed = 1u64;
+        let mut draw = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+        };
+        match kind {
+            Kind::Single => buffer.write(&(0..count).map(|_| draw()).collect::<Vec<f32>>()),
+            _ => buffer.write(
+                &(0..count)
+                    .map(|_| crate::half::from(draw()))
+                    .collect::<Vec<u16>>(),
+            ),
+        }
+        Ok(buffer)
+    }
+
+    /// Repeats short work, so that it can be measured well.
+    fn long_enough(
+        &self,
+        around: &Surroundings,
+        warm: &[Ready],
+        work: &[&Ready],
+    ) -> Result<Plan, Failure> {
+        let once = self.plan(around, warm, work, 1)?;
+        // The first run also wakes the card up, so it only says how often to repeat.
+        let time = run(&once)?
+            .1
+            .min(run(&once)?.1)
+            .max(Duration::from_nanos(1));
+        let repeats = LONG_ENOUGH.div_duration_f64(time).ceil();
+        match repeats.min(MOST_REPEATS as f64) as u32 {
+            0 | 1 => Ok(once),
+            repeats => self.plan(around, warm, work, repeats),
+        }
+    }
+
+    /// Repeats three stretches: fill the caches with something else, read the values that would
+    /// have just been written, then do the work.
+    fn plan(
+        &self,
+        around: &Surroundings,
+        warm: &[Ready],
+        work: &[&Ready],
+        repeats: u32,
+    ) -> Result<Plan, Failure> {
+        let forget = [around.forget.launch()];
+        let warm: Vec<Launch> = warm.iter().map(Ready::launch).collect();
+        let work: Vec<Launch> = work.iter().map(|r| r.launch()).collect();
+        let round: [&[Launch]; 3] = [&forget, &warm, &work];
+        let mut stretches = round.repeat(repeats as usize);
+        // The last stamp of a plan comes late, so nothing that is measured ends on it.
+        stretches.push(&[]);
+        self.device.plan_stretches(&stretches)
     }
 }
 
-fn choice(times: Vec<Option<Duration>>, remembered: bool) -> Result<Choice, Trouble> {
-    let ran = (0..times.len()).filter(|v| times[*v].is_some());
-    let best = ran.min_by_key(|v| times[*v]).ok_or(Trouble::NothingRuns)?;
-    Ok(Choice {
-        best,
-        times,
-        remembered,
-    })
+impl Surroundings {
+    fn touch(&self, buffer: &Rc<Buffer>) -> Ready {
+        Ready {
+            pipeline: self.touch.clone(),
+            buffers: vec![buffer.clone(), self.sum.clone()],
+            groups: [buffer.bytes().div_ceil(TOUCHED) as u32, 1, 1],
+        }
+    }
 }
 
-/// One line for each variant: its time in nanoseconds, or a dash.
-fn write_times(times: &[Option<Duration>]) -> String {
-    let line = |time: &Option<Duration>| time.map_or("-".to_string(), |t| t.as_nanos().to_string());
-    times.iter().map(line).collect::<Vec<_>>().join("\n")
-}
-
-fn read_times(bytes: &[u8], variants: usize) -> Option<Vec<Option<Duration>>> {
-    let read = |line: &str| match line {
-        "-" => Some(None),
-        _ => line.parse().ok().map(|t| Some(Duration::from_nanos(t))),
+/// The time to fill the caches, which is the same work each time, then the time of the work.
+fn run(plan: &Plan) -> Result<(Duration, Duration), Failure> {
+    let times = plan.run_stretches()?;
+    let (rounds, _) = times.as_chunks::<3>();
+    let of = |stretch: usize| {
+        let mut times: Vec<Duration> = rounds.iter().map(|r| r[stretch]).collect();
+        times.sort();
+        middle(&times)
     };
-    let times: Vec<_> = std::str::from_utf8(bytes)
-        .ok()?
-        .lines()
-        .map(read)
-        .collect::<Option<_>>()?;
-    (times.len() == variants).then_some(times)
+    Ok((of(0), of(2)))
 }

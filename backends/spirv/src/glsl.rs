@@ -2,9 +2,9 @@
 
 use std::{fmt::Write, io, process::Command, sync::OnceLock};
 use trognon_gen::{
-    join,
     kernel::Kernel,
     operation::{self, Operations},
+    parts::{self, Part},
     program::Program,
     schedule::{Kind, Place, Schedule, Step, Value},
     text::Expression,
@@ -42,11 +42,11 @@ pub fn kernels() -> &'static [Kernel] {
     })
 }
 
-/// Every way this backend has to calculate a program: each one is schedules that run in order.
-pub fn variants(program: &Program) -> Vec<Vec<Schedule>> {
+/// Everything this backend can do in a program, by one kernel or by a few joined.
+pub fn parts(program: &Program) -> Vec<Part> {
     let works = |o| kernels().iter().flat_map(|k| k.works(program, o)).collect();
     let works: Vec<_> = (0..program.operations.len()).map(works).collect();
-    join::variants(program, &works)
+    parts::parts(program, &works)
 }
 
 #[derive(Debug)]
@@ -127,7 +127,7 @@ fn body(steps: &[Step], code: &mut String) {
     }
 }
 
-/// The values in memory, in the order of the buffers the kernel takes.
+/// The values in memory, in the order of the buffers the shader takes.
 pub fn buffers(schedule: &Schedule) -> Vec<&str> {
     let memory = schedule
         .values

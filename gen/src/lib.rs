@@ -7,6 +7,7 @@
 pub mod join;
 pub mod kernel;
 pub mod operation;
+pub mod parts;
 pub mod program;
 pub mod rewrites;
 pub mod schedule;
