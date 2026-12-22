@@ -17,10 +17,11 @@
 //! The kernel does not suit an operation when a size does not come out whole.
 
 use crate::{
-    operation::{Operation, Operations},
+    mistake::{Mistake, MistakeKind::*, close},
+    operation::{Operation, Operations, start},
     program::Program,
     schedule::{self, Change, Kind, Place, Schedule, Value},
-    text::{Expression, Line, Mistake, MistakeKind, MistakeKind::*, Sizes, lines},
+    text::{Expression, Line, Sizes, Wrong, lines},
 };
 use std::sync::Arc;
 
@@ -51,7 +52,7 @@ struct Head {
 
 impl Head {
     /// Whether the line belongs here. A schedule uses none of these words first.
-    fn line(&mut self, line: &mut Line, operations: &Operations) -> Result<bool, MistakeKind> {
+    fn line(&mut self, line: &mut Line, operations: &Operations) -> Result<bool, Wrong> {
         if line.then(".") {
             return Ok(false);
         }
@@ -64,11 +65,16 @@ impl Head {
                 settings,
             });
         } else if line.is("does") {
+            let from = line.at();
             let name = line.operation()?;
-            self.operation = Some(operations.get(&name).ok_or(UnknownOperation(name))?.clone());
+            let Some(operation) = operations.get(&name) else {
+                let close = close(&name, operations.keys().map(String::as_str));
+                return Err(line.wrong(from..line.at(), UnknownOperation { name, close }));
+            };
+            self.operation = Some(operation.clone());
         } else if line.is("by") {
             if line.whole()? != 4 {
-                return Err(NotUnderstood);
+                return Err(Expected("`4`".to_string()).into());
             }
             while !line.is_done() {
                 self.by_four.push(line.name()?);
@@ -98,10 +104,11 @@ impl Kernel {
     pub fn parse(text: &str, operations: &Operations) -> Result<Kernel, Mistake> {
         let (head, code) = text.split_once("\ncode\n").unwrap_or((text, ""));
         let (mut top, mut rest) = (Head::default(), vec![]);
-        for mut line in lines(head, "kernel", READ)? {
+        let all = lines(head, "kernel", READ)?;
+        for mut line in all.iter().cloned() {
             if !top
                 .line(&mut line, operations)
-                .map_err(|kind| line.mistake(kind))?
+                .map_err(|wrong| line.mistake(wrong))?
             {
                 rest.push(line);
             }
@@ -115,23 +122,16 @@ impl Kernel {
             only,
         } = top;
         let (Some(kernel), Some(operation)) = (kernel, operation) else {
-            return Err(Mistake {
-                line: 1,
-                kind: NoOperation,
-            });
+            return Err(Mistake::new(head, start(), NoOperation));
         };
-        let place = |name: &str| {
-            head.lines()
-                .position(|l| l.split_whitespace().any(|w| w == name))
-                .map_or(1, |i| i + 1)
+        let mistake = |name: &str, kind| {
+            let place = all.iter().find_map(|l| l.place_of(name));
+            Mistake::new(head, place.unwrap_or(start()), kind)
         };
         let mut known = operation.size_names();
         for name in tries.iter().map(|t| &t.0).chain(sizes.iter().map(|s| &s.0)) {
             if known.contains(&name.as_str()) {
-                return Err(Mistake {
-                    line: place(name),
-                    kind: NameTaken,
-                });
+                return Err(mistake(name, NameTaken(name.clone())));
             }
             known.push(name);
         }
@@ -140,10 +140,7 @@ impl Kernel {
         only.iter()
             .for_each(|(a, b)| [a, b].iter().for_each(|e| e.names(&mut used)));
         if let Some(name) = used.iter().find(|n| !known.contains(n)) {
-            return Err(Mistake {
-                line: place(name),
-                kind: UnknownName(name.to_string()),
-            });
+            return Err(mistake(name, UnknownName(name.to_string())));
         }
         for name in &by_four {
             if !operation
@@ -151,10 +148,10 @@ impl Kernel {
                 .iter()
                 .any(|p| p.name == *name && p.kind == Kind::Half)
             {
-                return Err(Mistake {
-                    line: place(name),
-                    kind: UnknownValue,
-                });
+                let half = operation.ports.iter().filter(|p| p.kind == Kind::Half);
+                let close = close(name, half.map(|p| p.name.as_str()));
+                let name = name.clone();
+                return Err(mistake(&name.clone(), UnknownValue { name, close }));
             }
         }
         let values = operation.ports.iter().map(|port| Value {
@@ -174,7 +171,7 @@ impl Kernel {
             kernels: vec![kernel.clone()],
             ..Schedule::default()
         };
-        let alone = start.read(rest, &known)?;
+        let alone = start.read(head, rest, &known)?;
         Ok(Kernel {
             name: kernel.name,
             code: code.to_string(),

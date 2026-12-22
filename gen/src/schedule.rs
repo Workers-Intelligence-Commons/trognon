@@ -30,7 +30,11 @@
 //!
 //! `in turn` means that each thread in turn has four numbers side by side.
 
-use crate::text::{Expression, Line, Mistake, MistakeKind, MistakeKind::*, lines};
+use crate::{
+    mistake::{Mistake, MistakeKind, MistakeKind::*, Place as Where, close},
+    operation::start,
+    text::{Expression, Line, Wrong, lines},
+};
 use std::{collections::BTreeMap, fmt};
 
 const READ: &[u32] = &[1];
@@ -171,15 +175,20 @@ pub enum Step<N = u32> {
     Gives(Piece<N>),
 }
 
+/// The words that start a line, besides the names of kernels.
+const WORDS: [&str; 11] = [
+    "kernel", "memory", "here", "own", "groups", "ask", "each", "end", "wait", "needs", "gives",
+];
+
 /// What can be written where a size is expected.
 pub trait Size: Clone {
-    fn read(line: &mut Line) -> Result<Self, MistakeKind>;
+    fn read(line: &mut Line) -> Result<Self, Wrong>;
     fn is_zero(&self) -> bool;
     fn names<'a>(&'a self, found: &mut Vec<&'a str>);
 }
 
 impl Size for u32 {
-    fn read(line: &mut Line) -> Result<u32, MistakeKind> {
+    fn read(line: &mut Line) -> Result<u32, Wrong> {
         line.whole()
     }
     fn is_zero(&self) -> bool {
@@ -189,7 +198,7 @@ impl Size for u32 {
 }
 
 impl Size for Expression {
-    fn read(line: &mut Line) -> Result<Expression, MistakeKind> {
+    fn read(line: &mut Line) -> Result<Expression, Wrong> {
         line.expression()
     }
     fn is_zero(&self) -> bool {
@@ -323,29 +332,16 @@ impl<N, M> Change<'_, N, M> {
     }
 }
 
-/// `value[row, column]`
-fn corner(line: &mut Line) -> Result<(String, Expression, Expression), MistakeKind> {
-    let value = line.name()?;
-    line.expect("[")?;
-    let row = line.expression()?;
-    line.expect(",")?;
-    let column = line.expression()?;
-    line.expect("]")?;
-    Ok((value, row, column))
-}
-
 /// Settings up to the end of the line.
-pub fn settings(line: &mut Line) -> Result<BTreeMap<String, String>, MistakeKind> {
+pub fn settings(line: &mut Line) -> Result<BTreeMap<String, String>, Wrong> {
     let mut read = BTreeMap::new();
     while !line.is_done() {
         let key = line.name()?;
         line.expect("=")?;
-        if read
-            .insert(key, line.number().or_else(|_| line.name())?)
-            .is_some()
-        {
-            return Err(NameTaken);
+        if read.contains_key(&key) {
+            return Err(NameTaken(key).into());
         }
+        read.insert(key, line.number().or_else(|_| line.name())?);
     }
     Ok(read)
 }
@@ -364,25 +360,36 @@ impl<N> Default for Schedule<N> {
 }
 
 impl<N: Size> Schedule<N> {
-    fn value(&self, name: &str) -> Result<(), MistakeKind> {
-        self.values
-            .iter()
-            .any(|v| v.name == name)
-            .then_some(())
-            .ok_or(UnknownValue)
+    fn value(&self, name: &str) -> Result<(), Wrong> {
+        if self.values.iter().any(|v| v.name == name) {
+            return Ok(());
+        }
+        let close = close(name, self.values.iter().map(|v| v.name.as_str()));
+        let name = name.to_string();
+        Err(UnknownValue { name, close }.into())
     }
 
-    fn known(&self, kernel: &str) -> Result<(), MistakeKind> {
-        self.kernels
-            .iter()
-            .any(|k| k.name == kernel)
-            .then_some(())
-            .ok_or(UnknownKernel)
+    fn known(&self, kernel: &str) -> Result<(), Wrong> {
+        if self.kernels.iter().any(|k| k.name == kernel) {
+            return Ok(());
+        }
+        Err(UnknownKernel(kernel.to_string()).into())
     }
 
-    fn piece(&self, line: &mut Line) -> Result<Piece<N>, MistakeKind> {
-        let (value, row, column) = corner(line)?;
+    /// `value[row, column]`
+    fn corner(&self, line: &mut Line) -> Result<(String, Expression, Expression), Wrong> {
+        let value = line.name()?;
         self.value(&value)?;
+        line.expect("[")?;
+        let row = line.expression()?;
+        line.expect(",")?;
+        let column = line.expression()?;
+        line.expect("]")?;
+        Ok((value, row, column))
+    }
+
+    fn piece(&self, line: &mut Line) -> Result<Piece<N>, Wrong> {
+        let (value, row, column) = self.corner(line)?;
         let rows = N::read(line)?;
         line.expect("x")?;
         let columns = N::read(line)?;
@@ -401,7 +408,7 @@ impl<N: Size> Schedule<N> {
     }
 
     /// Where a kernel finds a value, or the run of one of its parts.
-    fn kernel(&mut self, line: &mut Line) -> Result<Option<Step<N>>, MistakeKind> {
+    fn kernel(&mut self, line: &mut Line) -> Result<Option<Step<N>>, Wrong> {
         let kernel = line.name()?;
         self.known(&kernel)?;
         line.expect(".")?;
@@ -423,14 +430,13 @@ impl<N: Size> Schedule<N> {
         let indexes = line.list(Line::name)?;
         line.expect(")")?;
         line.expect(if changes { "->" } else { "=" })?;
-        let (value, at_row, at_column) = corner(line)?;
-        self.value(&value)?;
+        let (value, at_row, at_column) = self.corner(line)?;
         if self
             .links
             .iter()
             .any(|l| l.kernel == kernel && l.port == part)
         {
-            return Err(NameTaken);
+            return Err(NameTaken(format!("{kernel}.{part}")).into());
         }
         self.links.push(Link {
             kernel,
@@ -445,7 +451,7 @@ impl<N: Size> Schedule<N> {
     }
 
     /// Reads one line. Gives the step it holds, if any.
-    fn line(&mut self, line: &mut Line) -> Result<Option<Step<N>>, MistakeKind> {
+    fn line(&mut self, line: &mut Line) -> Result<Option<Step<N>>, Wrong> {
         // A kernel can have the name of a word.
         if line.then(".") {
             return self.kernel(line);
@@ -473,7 +479,7 @@ impl<N: Size> Schedule<N> {
             let (index, from, to, by) =
                 (line.name()?, N::read(line)?, N::read(line)?, N::read(line)?);
             if by.is_zero() {
-                return Err(EndlessEach);
+                return Err(EndlessEach.into());
             }
             return Ok(Some(Step::Each {
                 index,
@@ -485,51 +491,58 @@ impl<N: Size> Schedule<N> {
         }
         if line.is("ask") {
             let asked = line.name()?;
+            if self.asks.len() == 2 {
+                return Err(Expected("only a row and a column".to_string()).into());
+            }
             line.expect("=")?;
             self.asks.push((asked, line.expression()?));
-            return if self.asks.len() > 2 {
-                Err(NotUnderstood)
-            } else {
-                Ok(None)
-            };
+            return Ok(None);
         }
         if line.is("groups") {
             if !self.groups.is_empty() {
-                return Err(NotUnderstood);
+                return Err(NameTaken("groups".to_string()).into());
             }
-            while !line.is_done() {
+            self.groups.push((line.name()?, N::read(line)?));
+            while !line.is_done() && self.groups.len() < 3 {
                 self.groups.push((line.name()?, N::read(line)?));
             }
-            return if (1..=3).contains(&self.groups.len()) {
-                Ok(None)
-            } else {
-                Err(NotUnderstood)
-            };
+            return Ok(None);
         }
         if line.is("kernel") {
             let name = line.name()?;
+            if self.known(&name).is_ok() {
+                return Err(NameTaken(name).into());
+            }
             line.expect("from")?;
             let kernel = Kernel {
                 name,
                 source: line.name()?,
                 settings: settings(line)?,
             };
-            if self.known(&kernel.name).is_ok() {
-                return Err(NameTaken);
-            }
             self.kernels.push(kernel);
             return Ok(None);
         }
         let (own, here) = (line.is("own"), line.is("here"));
-        if !own && !here {
-            line.expect("memory")?;
+        if !own && !here && !line.is("memory") {
+            let word = line.name()?;
+            let close = close(&word, WORDS.into_iter());
+            let expected = "a word that starts a line, or a kernel and `.`,";
+            let kind = UnknownWord {
+                word,
+                expected,
+                close,
+            };
+            return Err(kind.into());
         }
         let name = line.name()?;
+        if self.value(&name).is_ok() {
+            return Err(NameTaken(name).into());
+        }
         let kinds = [Kind::Single, Kind::Half, Kind::Half4];
         let kind = kinds
             .into_iter()
             .find(|k| line.is(k.name()))
-            .ok_or(NotUnderstood)?;
+            .ok_or_else(|| line.expected("`single`, `half` or `half4`"))?;
         let row = N::read(line)?;
         let place = if own {
             Place::Own
@@ -542,9 +555,6 @@ impl<N: Size> Schedule<N> {
                 Place::Memory { rows }
             }
         };
-        if self.value(&name).is_ok() {
-            return Err(NameTaken);
-        }
         self.values.push(Value {
             name,
             place,
@@ -556,17 +566,22 @@ impl<N: Size> Schedule<N> {
 
     /// Reads the lines of a schedule after what it already holds. `sizes` are the names that
     /// stand for a number.
-    pub(crate) fn read(mut self, all: Vec<Line>, sizes: &[&str]) -> Result<Schedule<N>, Mistake> {
+    pub(crate) fn read(
+        mut self,
+        text: &str,
+        all: Vec<Line>,
+        sizes: &[&str],
+    ) -> Result<Schedule<N>, Mistake> {
         // The steps being read, the innermost last, with the line of their `each`.
-        let mut open: Vec<(usize, Step<N>)> = vec![];
-        let last = all.last().map_or(1, |l| l.number);
+        let mut open: Vec<(Where, Step<N>)> = vec![];
+        let last = all.last().map_or(start(), Line::whole_line);
         for mut line in all.iter().cloned() {
             let read = if !line.then(".") && line.is("end") {
-                open.pop().map(|each| Some(each.1)).ok_or(LooseEnd)
+                open.pop().map(|each| Some(each.1)).ok_or(LooseEnd.into())
             } else {
                 match self.line(&mut line) {
                     Ok(Some(each @ Step::Each { .. })) => {
-                        open.push((line.number, each));
+                        open.push((line.whole_line(), each));
                         Ok(None)
                     }
                     other => other,
@@ -574,35 +589,27 @@ impl<N: Size> Schedule<N> {
             };
             let step = read
                 .and_then(|step| line.end().map(|_| step))
-                .map_err(|kind| line.mistake(kind))?;
+                .map_err(|wrong| line.mistake(wrong))?;
             match (step, open.last_mut()) {
                 (Some(step), Some((_, Step::Each { steps, .. }))) => steps.push(step),
                 (Some(step), _) => self.steps.push(step),
                 (None, _) => {}
             }
         }
-        if let Some((line, _)) = open.pop() {
-            return Err(Mistake {
-                line,
-                kind: EndlessEach,
-            });
+        if let Some((place, _)) = open.pop() {
+            return Err(Mistake::new(text, place, EndlessEach));
         }
         // A piece has a row and a column.
         if self.asks.len() == 1 {
-            return Err(Mistake {
-                line: last,
-                kind: NotUnderstood,
-            });
+            let kind = Expected("a second `ask`, for the column,".to_string());
+            return Err(Mistake::new(text, last, kind));
         }
         if self.groups.is_empty() {
-            return Err(Mistake {
-                line: last,
-                kind: NoGroups,
-            });
+            return Err(Mistake::new(text, last, NoGroups));
         }
         if let Some((name, kind)) = self.wrong_name(sizes) {
-            let line = all.iter().find(|l| l.has(&name)).map_or(last, |l| l.number);
-            return Err(Mistake { line, kind });
+            let place = all.iter().find_map(|l| l.place_of(&name));
+            return Err(Mistake::new(text, place.unwrap_or(last), kind));
         }
         Ok(self)
     }
@@ -639,7 +646,7 @@ impl<N: Size> Schedule<N> {
             );
         }
         if let Some(both) = indexes.iter().find(|i| sizes.contains(i)) {
-            return Some((both.to_string(), NameTaken));
+            return Some((both.to_string(), NameTaken(both.to_string())));
         }
         let unknown = numbers.iter().find(|n| !sizes.contains(n));
         let unknown = unknown.or_else(|| {
@@ -690,7 +697,7 @@ fn names<'a, N: Size>(
 
 impl Schedule {
     pub fn parse(text: &str) -> Result<Schedule, Mistake> {
-        Schedule::default().read(lines(text, "schedule", READ)?, &[])
+        Schedule::default().read(text, lines(text, "schedule", READ)?, &[])
     }
 }
 

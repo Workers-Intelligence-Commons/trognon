@@ -1,0 +1,15 @@
+[package]
+name = "trognon"
+description = "The C interface of Trognon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+trognon-gen = { path = "../gen" }
+trognon-vulkan = { path = "../backends/spirv" }

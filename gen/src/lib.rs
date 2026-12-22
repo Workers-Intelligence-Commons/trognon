@@ -6,6 +6,7 @@
 
 pub mod join;
 pub mod kernel;
+pub mod mistake;
 pub mod operation;
 pub mod parts;
 pub mod program;

@@ -1,0 +1,133 @@
+/* The interface of Trognon. It has three functions, and it stays binary compatible.
+ *
+ * A program is a text that says which values it gives, which operations it applies and which
+ * results it wants. For example:
+ *
+ *     trognon program 1
+ *     give streams half 512 x 4
+ *     give weights single 2 x 2
+ *     want mixed = mix(streams, weights)
+ *
+ * `half` numbers have 16 bits and `single` numbers 32, in the format of IEEE 754 and in the
+ * byte order of the machine. A value of `512 x 4` holds 4 rows of 512 numbers, one row after
+ * the other, with nothing between them.
+ */
+#ifndef TROGNON_H
+#define TROGNON_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* A program ready to run. Two threads must never use the same one at the same time. */
+typedef struct trognon_program trognon_program;
+
+/* Why a call failed. Trognon keeps it until the same thread makes another call or ends, so
+ * there is nothing to free. New fields can only be added at the end. */
+typedef struct trognon_error {
+    /* One of the codes below. Their meaning never changes. */
+    int32_t code;
+    /* The line of the text that the error is about, from 1. Zero when it is about none. */
+    int32_t line;
+    /* Where the place starts on this line, in characters, from 1. Zero without a line. */
+    int32_t column;
+    /* How many characters the place holds. Zero when something is missing there, and without
+     * a line. */
+    int32_t length;
+    /* What is wrong, for a person. When there is a line, the message shows it with the place
+     * underlined. Its words can change in any version. */
+    const char *message;
+} trognon_error;
+
+/* Reads a program, chooses how to calculate it from measurements made on this machine, and
+ * reserves its memory. What was never measured here is measured first, which can take seconds.
+ * Trognon keeps what it learns in the folder that the variable TROGNON_CACHE of the environment
+ * names, or else in the cache folder of the user.
+ *
+ * `beside` is a program already prepared, or NULL. The values that both give or want under
+ * the same name then share the same memory. Programs prepared beside one another can be freed
+ * in any order, but two threads must never use them at the same time.
+ *
+ * Gives NULL and sets `*program` when all went well. Otherwise `*program` is NULL. */
+const trognon_error *trognon_prepare(const char *text, const trognon_program *beside,
+                                     trognon_program **program);
+
+/* Runs a program and waits for its results.
+ *
+ * `given` has one pointer for each `give`, in the order of the text. NULL in place of a
+ * pointer keeps the numbers that the value already has.
+ *
+ * `wanted` has one pointer for each result, in the order in which they become results in the
+ * text. A value that an operation changes is a result too, even on a line without `want`. NULL
+ * in place of a pointer means that this result is not copied.
+ *
+ * NULL in place of a whole list is the same as NULL for each of its values.
+ *
+ * Trognon does not keep the pointers. Gives NULL when all went well. */
+const trognon_error *trognon_run(trognon_program *program, const void *const *given,
+                                 void *const *wanted);
+
+/* Frees a program. NULL is accepted. */
+void trognon_free(trognon_program *program);
+
+/* The text is wrong. */
+enum {
+    TROGNON_NOT_UNDERSTOOD = 101,
+    TROGNON_NO_VERSION = 102,
+    TROGNON_UNKNOWN_VERSION = 103,
+    /* The same name, or the same number of an operation, comes twice. */
+    TROGNON_NAME_TAKEN = 104,
+    TROGNON_UNKNOWN_VALUE = 105,
+    TROGNON_UNKNOWN_OPERATION = 106,
+    /* The operation takes other values, or takes twice a value that it changes. */
+    TROGNON_WRONG_VALUES = 107,
+    /* A number of the operation is missing, or it has none of this name. */
+    TROGNON_WRONG_NUMBERS = 108,
+    /* The operation gives other results, or one of them needs another name. */
+    TROGNON_WRONG_RESULTS = 109,
+    TROGNON_WRONG_TYPE = 110,
+    TROGNON_WRONG_SIZE = 111,
+    /* A result took the place of this value on a line before. */
+    TROGNON_REPLACED = 112,
+    /* A result takes the place of a value that its own operation reads. */
+    TROGNON_OVERWRITTEN = 113,
+    TROGNON_NOTHING_WANTED = 114,
+    TROGNON_TOO_LARGE = 115,
+    /* The program beside has another type or size for this name. */
+    TROGNON_DIFFERENT_BESIDE = 116,
+    /* A result takes the place of a value of another type or size. */
+    TROGNON_OTHER_PLACE = 117,
+    /* Too many operations stand inside one another. */
+    TROGNON_TOO_DEEP = 118,
+
+    /* A value is left out, and it never received any numbers. */
+    TROGNON_NEVER_GIVEN = 201,
+
+    /* The machine cannot do it. */
+    TROGNON_NO_DEVICE = 301,
+    TROGNON_NO_MEMORY = 302,
+    /* No kernel that this machine can run does the operation on these sizes. */
+    TROGNON_NO_KERNEL = 303,
+    TROGNON_NO_COMPILER = 304,
+    /* The device or its driver failed. When this happens in a run, a given value that is also
+     * one of its results has to be given again. */
+    TROGNON_DEVICE_FAILED = 305,
+    /* The folder where Trognon keeps what it learned cannot be used. */
+    TROGNON_NO_FOLDER = 306,
+    /* The device is lost. Every program that uses it has to be freed, then prepared again
+     * without one of them beside it. */
+    TROGNON_DEVICE_LOST = 307,
+
+    /* A pointer that cannot be NULL is NULL. */
+    TROGNON_NULL_POINTER = 401,
+    /* A fault of Trognon itself. */
+    TROGNON_FAULT = 402
+};
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -58,6 +58,7 @@ A new record starts from [template.md](template.md).
 | [0036](0036-a-program-says-what-it-wants-and-a-schedule-says-how.md) | A program says what it wants and a schedule says how |
 | [0037](0037-every-text-carries-the-version-of-its-language.md) | Every text carries the version of its language |
 | [0038](0038-parts-are-measured-and-the-best-whole-is-calculated.md) | Parts are measured and the best whole is calculated |
+| [0039](0039-the-interface-prepares-runs-and-frees-a-program.md) | The interface prepares, runs and frees a program |
 
 ## Open questions
 

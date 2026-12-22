@@ -1,53 +1,22 @@
 //! What every language of Trognon shares: a text is read line by line, and what follows `#`
 //! is a comment. The first line names the language and its version (ADR 0037).
 
-use std::{collections::BTreeMap, fmt};
+use crate::mistake::{Mistake, MistakeKind, MistakeKind::*, Place};
+use std::{collections::BTreeMap, fmt, ops::Range};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Mistake {
-    pub line: usize,
+/// A mistake whose place is known as words of the line that is being read. Without words, it
+/// is on the last one that was read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wrong {
     pub kind: MistakeKind,
+    words: Option<Range<usize>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MistakeKind {
-    /// The line is not one of the forms of the language.
-    NotUnderstood,
-    /// The first line does not say `trognon`, this language and a version.
-    NoVersion,
-    /// This library does not read this version, only those.
-    UnknownVersion { found: u32, read: &'static [u32] },
-    /// The same name stands for two things.
-    NameTaken,
-    /// The line uses a kernel that no line before it introduces.
-    UnknownKernel,
-    /// The line uses a value that no line before it introduces.
-    UnknownValue,
-    /// The line uses a size or an index that nothing introduces.
-    UnknownName(String),
-    /// No operation has this name.
-    UnknownOperation(String),
-    /// The operation takes, or gives, other values or numbers than these.
-    WrongValues,
-    /// The sizes or the types of the values do not suit the operation.
-    SizesDoNotFit,
-    /// The line uses a value after a result took its place.
-    Replaced,
-    /// The result takes the place of a value that the same operation reads.
-    Overwritten,
-    /// The program wants no result.
-    NothingWanted,
-    /// The steps of an `each` that never ends, or that never advances.
-    EndlessEach,
-    /// An `end` without its `each`.
-    LooseEnd,
-    /// Nothing says how many groups run.
-    NoGroups,
-    /// Nothing says which operation the kernel does, or what the operation is.
-    NoOperation,
+impl From<MistakeKind> for Wrong {
+    fn from(kind: MistakeKind) -> Wrong {
+        Wrong { kind, words: None }
+    }
 }
-
-use MistakeKind::*;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Token<'a> {
@@ -60,18 +29,25 @@ enum Token<'a> {
 #[derive(Debug, Clone)]
 pub struct Line<'a> {
     pub number: usize,
-    tokens: Vec<Token<'a>>,
+    text: &'a str,
+    /// Each word or sign, and the bytes where it is.
+    tokens: Vec<(Token<'a>, Range<usize>)>,
+    /// The bytes of the first character that no language uses. Nothing after it is read.
+    broken: Option<Range<usize>>,
     at: usize,
 }
 
-fn tokens<'a>(mut text: &'a str) -> Option<Vec<Token<'a>>> {
+/// The words and signs of a line, up to the first character that no language uses.
+fn tokens<'a>(line: &'a str) -> (Vec<(Token<'a>, Range<usize>)>, Option<Range<usize>>) {
     let mut found = vec![];
     let length =
         |text: &str, inside: &dyn Fn(char) -> bool| text.find(|c| !inside(c)).unwrap_or(text.len());
+    let mut at = 0;
     loop {
-        text = text.trim_start();
+        at += line[at..].len() - line[at..].trim_start().len();
+        let text = &line[at..];
         let Some(first) = text.chars().next() else {
-            return Some(found);
+            return (found, None);
         };
         let (size, token): (usize, fn(&'a str) -> Token<'a>) = match first {
             'a'..='z' => (
@@ -91,10 +67,19 @@ fn tokens<'a>(mut text: &'a str) -> Option<Vec<Token<'a>>> {
             '+' | '-' | '*' | '/' | '%' | '(' | ')' | '[' | ']' | ',' | '.' | '=' => {
                 (1, Token::Sign)
             }
-            _ => return None,
+            _ => return (found, Some(at..at + first.len_utf8())),
         };
-        found.push(token(&text[..size]));
-        text = &text[size..];
+        found.push((token(&text[..size]), at..at + size));
+        at += size;
+    }
+}
+
+/// Where these bytes of a line are, in characters.
+fn place(line: usize, text: &str, bytes: Range<usize>) -> Place {
+    Place {
+        line,
+        column: text[..bytes.start].chars().count() + 1,
+        length: text[bytes].chars().count(),
     }
 }
 
@@ -106,57 +91,129 @@ pub fn lines<'a>(
 ) -> Result<Vec<Line<'a>>, Mistake> {
     let mut lines = vec![];
     for (i, line) in text.lines().enumerate() {
-        let tokens = tokens(line.split('#').next().unwrap()).ok_or(Mistake {
-            line: i + 1,
-            kind: NotUnderstood,
-        })?;
-        if !tokens.is_empty() {
+        let (tokens, broken) = tokens(line.split('#').next().unwrap());
+        if !tokens.is_empty() || broken.is_some() {
             lines.push(Line {
                 number: i + 1,
+                text: line,
                 tokens,
+                broken,
                 at: 0,
             });
         }
     }
-    let line = lines.first().map_or(1, |l| l.number);
-    let mistake = |kind| Mistake { line, kind };
+    let none = || NoVersion {
+        language: language.to_string(),
+    };
     let mut lines = lines.into_iter();
-    let mut first = lines.next().ok_or(mistake(NoVersion))?;
-    if !(first.is("trognon") && first.is(language)) {
-        return Err(mistake(NoVersion));
+    let start = Place {
+        line: 1,
+        column: 1,
+        length: 0,
+    };
+    let mut first = lines.next().ok_or(Mistake::new(text, start, none()))?;
+    let whole = first.whole_line();
+    if first.broken.is_some() {
+        let end = first.tokens.len();
+        return Err(first.mistake(first.wrong(end..end + 1, none())));
     }
-    let found = first
-        .whole()
-        .and_then(|v| first.end().map(|_| v))
-        .map_err(|_| mistake(NoVersion))?;
+    let found = (first.is("trognon") && first.is(language))
+        .then(|| first.whole().ok().filter(|_| first.is_done()))
+        .flatten()
+        .ok_or(Mistake::new(text, whole, none()))?;
     if !read.contains(&found) {
-        return Err(mistake(UnknownVersion { found, read }));
+        return Err(first.mistake(UnknownVersion { found, read }));
     }
     Ok(lines.collect())
 }
 
 impl<'a> Line<'a> {
-    pub fn mistake(&self, kind: MistakeKind) -> Mistake {
-        Mistake {
-            line: self.number,
-            kind,
+    pub fn mistake(&self, wrong: impl Into<Wrong>) -> Mistake {
+        let wrong = wrong.into();
+        let last = self.at.saturating_sub(1);
+        let words = wrong.words.unwrap_or(last..last + 1);
+        // Past the last word, the first mistake is the character that stopped the reading.
+        if let Some(bytes) = self
+            .broken
+            .clone()
+            .filter(|_| words.start >= self.tokens.len())
+        {
+            let character = self.text[bytes.clone()].chars().next().unwrap();
+            let place = place(self.number, self.text, bytes);
+            return Mistake::on(self.text, place, UnknownCharacter(character));
         }
+        Mistake::on(self.text, self.place(words), wrong.kind)
+    }
+
+    /// Where these words are. After the last one, there is only the end of the line.
+    pub fn place(&self, words: Range<usize>) -> Place {
+        let end = self.tokens.last().map_or(0, |t| t.1.end);
+        let bytes = match self.tokens.get(words.clone()) {
+            Some([first, .., last]) => first.1.start..last.1.end,
+            Some([one]) => one.1.clone(),
+            _ => end..end,
+        };
+        let mut place = place(self.number, self.text, bytes);
+        // One space after what is there.
+        place.column += (place.length == 0) as usize;
+        place
+    }
+
+    pub fn whole_line(&self) -> Place {
+        self.place(0..self.tokens.len())
+    }
+
+    /// Where this name first is.
+    pub fn place_of(&self, name: &str) -> Option<Place> {
+        let at = self.tokens.iter().position(|t| t.0 == Token::Name(name))?;
+        Some(self.place(at..at + 1))
+    }
+
+    /// How many words are read.
+    pub fn at(&self) -> usize {
+        self.at
+    }
+
+    /// The same words as they are written.
+    pub fn words(&self, words: Range<usize>) -> &'a str {
+        match &self.tokens[words] {
+            [] => "",
+            some => &self.text[some[0].1.start..some[some.len() - 1].1.end],
+        }
+    }
+
+    /// A mistake on these words.
+    pub fn wrong(&self, words: Range<usize>, kind: MistakeKind) -> Wrong {
+        Wrong {
+            kind,
+            words: Some(words),
+        }
+    }
+
+    /// Something else has to come next.
+    pub fn expected(&self, what: &str) -> Wrong {
+        self.wrong(self.at..self.at + 1, Expected(what.to_string()))
     }
 
     /// Whether this word or sign is somewhere on the line.
     pub fn has(&self, word: &str) -> bool {
         self.tokens
             .iter()
-            .any(|t| matches!(t, Token::Name(s) | Token::Sign(s) if *s == word))
+            .any(|t| matches!(t.0, Token::Name(s) | Token::Sign(s) if s == word))
     }
 
     fn sees(&self, after: usize, word: &str) -> bool {
-        matches!(self.tokens.get(self.at + after), Some(Token::Name(s) | Token::Sign(s)) if *s == word)
+        matches!(self.tokens.get(self.at + after), Some((Token::Name(s) | Token::Sign(s), _)) if *s == word)
     }
 
     /// Whether what follows the next word is this one.
     pub fn then(&self, word: &str) -> bool {
         self.sees(1, word)
+    }
+
+    /// Whether a sign comes next.
+    pub fn then_sign(&self) -> bool {
+        matches!(self.tokens.get(self.at), Some((Token::Sign(_), _)))
     }
 
     pub fn is_done(&self) -> bool {
@@ -170,28 +227,39 @@ impl<'a> Line<'a> {
         found
     }
 
-    pub fn expect(&mut self, word: &str) -> Result<(), MistakeKind> {
-        self.is(word).then_some(()).ok_or(NotUnderstood)
+    pub fn expect(&mut self, word: &str) -> Result<(), Wrong> {
+        if self.is(word) {
+            Ok(())
+        } else {
+            Err(self.expected(&format!("`{word}`")))
+        }
     }
 
-    pub fn end(&self) -> Result<(), MistakeKind> {
-        self.is_done().then_some(()).ok_or(NotUnderstood)
+    pub fn end(&self) -> Result<(), Wrong> {
+        if self.is_done() && self.broken.is_none() {
+            Ok(())
+        } else {
+            Err(self.expected("the end of the line"))
+        }
     }
 
     /// The language that a card compiles keeps names with two `_` in a row for itself, and
     /// Trognon adds an ending to the names it is given.
-    pub fn name(&mut self) -> Result<String, MistakeKind> {
+    pub fn name(&mut self) -> Result<String, Wrong> {
         match self.tokens.get(self.at) {
-            Some(Token::Name(name)) if !name.contains("__") && !name.ends_with('_') => {
+            Some((Token::Name(name), _)) => {
                 self.at += 1;
+                if name.contains("__") || name.ends_with('_') {
+                    return Err(BadName(name.to_string()).into());
+                }
                 Ok(name.to_string())
             }
-            _ => Err(NotUnderstood),
+            _ => Err(self.expected("a name")),
         }
     }
 
     /// The name of an operation. One defined outside Trognon has a prefix and a dot.
-    pub fn operation(&mut self) -> Result<String, MistakeKind> {
+    pub fn operation(&mut self) -> Result<String, Wrong> {
         let name = self.name()?;
         Ok(if self.is(".") {
             format!("{name}.{}", self.name()?)
@@ -201,25 +269,32 @@ impl<'a> Line<'a> {
     }
 
     /// A whole or decimal number, as it is written.
-    pub fn number(&mut self) -> Result<String, MistakeKind> {
+    pub fn number(&mut self) -> Result<String, Wrong> {
         match self.tokens.get(self.at) {
-            Some(Token::Number(number)) => {
+            Some((Token::Number(number), _)) => {
                 self.at += 1;
                 Ok(number.to_string())
             }
-            _ => Err(NotUnderstood),
+            _ => Err(self.expected("a number")),
         }
     }
 
-    pub fn whole(&mut self) -> Result<u32, MistakeKind> {
-        self.number()?.parse().map_err(|_| NotUnderstood)
+    pub fn whole(&mut self) -> Result<u32, Wrong> {
+        let number = self.number()?;
+        number.parse().map_err(|_| {
+            if number.contains('.') {
+                Expected("a whole number".to_string()).into()
+            } else {
+                TooLarge(number).into()
+            }
+        })
     }
 
     /// Reads one thing, then the others that follow a comma.
     pub fn list<T>(
         &mut self,
-        read: impl Fn(&mut Self) -> Result<T, MistakeKind>,
-    ) -> Result<Vec<T>, MistakeKind> {
+        read: impl Fn(&mut Self) -> Result<T, Wrong>,
+    ) -> Result<Vec<T>, Wrong> {
         let mut found = vec![read(self)?];
         while self.is(",") {
             found.push(read(self)?);
@@ -227,7 +302,7 @@ impl<'a> Line<'a> {
         Ok(found)
     }
 
-    pub fn expression(&mut self) -> Result<Expression, MistakeKind> {
+    pub fn expression(&mut self) -> Result<Expression, Wrong> {
         self.pairs(&[("+", Sign::Plus), ("-", Sign::Minus)], |line| {
             line.pairs(
                 &[("*", Sign::Times), ("/", Sign::Over), ("%", Sign::Rest)],
@@ -236,9 +311,11 @@ impl<'a> Line<'a> {
                         let inside = line.expression()?;
                         return line.expect(")").map(|_| inside);
                     }
-                    line.whole()
-                        .map(Expression::Number)
-                        .or_else(|_| line.name().map(Expression::Name))
+                    match line.tokens.get(line.at) {
+                        Some((Token::Name(_), _)) => line.name().map(Expression::Name),
+                        Some((Token::Number(_), _)) => line.whole().map(Expression::Number),
+                        _ => Err(line.expected("a number or a name")),
+                    }
                 },
             )
         })
@@ -247,8 +324,8 @@ impl<'a> Line<'a> {
     fn pairs(
         &mut self,
         signs: &[(&str, Sign)],
-        single: impl Fn(&mut Self) -> Result<Expression, MistakeKind>,
-    ) -> Result<Expression, MistakeKind> {
+        single: impl Fn(&mut Self) -> Result<Expression, Wrong>,
+    ) -> Result<Expression, Wrong> {
         let mut left = single(self)?;
         while let Some((_, sign)) = signs.iter().find(|s| self.is(s.0)) {
             left = Expression::pair(left, *sign, single(self)?);

@@ -3,6 +3,7 @@
 mod device;
 pub mod glsl;
 pub mod half;
+pub mod runner;
 mod vk;
 pub mod workshop;
 

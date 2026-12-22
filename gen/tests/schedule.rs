@@ -2,7 +2,7 @@
 
 use trognon_gen::{
     schedule::{Kind, Place, Schedule, Step},
-    text::{Expression, MistakeKind::*},
+    text::Expression,
 };
 
 const GOOD: &str = "trognon schedule 1
@@ -49,42 +49,94 @@ fn a_schedule_is_read_whole() {
 
 #[test]
 fn each_mistake_is_named_at_its_line() {
-    for (from, to, line, kind) in [
-        ("trognon schedule 1", "", 2, NoVersion),
-        ("schedule 1", "program 1", 1, NoVersion),
+    for (from, to, line, words, message) in [
         (
             "schedule 1",
-            "schedule 7",
+            "program 1",
             1,
-            UnknownVersion {
-                found: 7,
-                read: &[1],
-            },
+            "trognon program 1",
+            "the first line has to be",
         ),
-        ("terms=64", "terms=many", 2, UnknownName("many".to_string())),
-        ("terms=64", "terms=1.", 2, NotUnderstood),
-        ("here mixed", "here input", 4, NameTaken),
-        ("= input[r, c]", "= output[r, c]", 5, UnknownValue),
-        ("product.left", "prodct.left", 5, UnknownKernel),
-        ("[r, c]", "[r, c; discard]", 5, NotUnderstood),
+        ("schedule 1", "schedule 7", 1, "7", "this is version 7"),
+        (
+            "terms=64",
+            "terms=many",
+            2,
+            "many",
+            "nothing says what `many` is",
+        ),
+        ("terms=64", "terms=1.", 2, ".", "a name is expected"),
+        (
+            "here mixed",
+            "here input",
+            4,
+            "input",
+            "`input` already stands",
+        ),
+        (
+            "here mixed",
+            "her mixed",
+            4,
+            "her",
+            "not `her`. Did you mean `here`?",
+        ),
+        (
+            "= input[r, c]",
+            "= inptu[r, c]",
+            5,
+            "inptu",
+            "no value is named `inptu`. Did you mean `input`?",
+        ),
+        (
+            "product.left",
+            "prodct.left",
+            5,
+            "prodct",
+            "no line before introduces a kernel named `prodct`",
+        ),
+        (
+            "[r, c]",
+            "[r, c; discard]",
+            5,
+            ";",
+            "`;` means nothing here",
+        ),
         (
             "[r, c]",
             "[r, column]",
             5,
-            UnknownName("column".to_string()),
+            "column",
+            "nothing says what `column` is",
         ),
-        ("groups head 24", "", 12, NoGroups),
-        ("0 256 16", "0 256 0", 8, EndlessEach),
-        ("\nend", "", 8, EndlessEach),
-        ("    wait", "end", 11, LooseEnd),
-        ("product.tile", "other.tile", 9, UnknownKernel),
+        (
+            "groups head 24",
+            "",
+            12,
+            "product.done",
+            "no line says how many groups run",
+        ),
+        ("0 256 16", "0 256 0", 8, "0", "this `each` never ends"),
+        (
+            "\nend",
+            "",
+            8,
+            "each first 0 256 16",
+            "this `each` never ends",
+        ),
+        ("    wait", "end", 11, "", "this `end` closes nothing"),
+        (
+            "product.tile",
+            "other.tile",
+            9,
+            "other",
+            "no line before introduces a kernel",
+        ),
     ] {
         let mistake = Schedule::parse(&GOOD.replacen(from, to, 1)).unwrap_err();
-        assert_eq!(
-            (mistake.line, mistake.kind),
-            (line, kind),
-            "{from:?} -> {to:?}"
-        );
+        let said = mistake.to_string();
+        assert_eq!(mistake.place.line, line, "{said}");
+        assert!(mistake.words() == words || words.is_empty(), "{said}");
+        assert!(said.contains(message), "{said}");
     }
 }
 

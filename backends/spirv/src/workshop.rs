@@ -13,10 +13,10 @@ use std::{
     time::Duration,
 };
 use trognon_gen::{
+    mistake::Mistake,
     parts::{self, Part},
     program::Program,
     schedule::{Kind, Place, Schedule},
-    text::Mistake,
 };
 use trognon_registry::{
     race::{Witness, middle, race},
@@ -60,8 +60,8 @@ pub enum Trouble {
     Refused(Refusal),
     Card(Failure),
     Store(io::Error),
-    /// No kernel that this card can run does one of the operations.
-    NothingRuns,
+    /// No kernel that this card can run does this operation on values of this size.
+    NothingRuns(String),
 }
 
 impl From<Refusal> for Trouble {
@@ -209,7 +209,7 @@ impl Workshop {
     }
 
     /// Reads what someone wants calculated.
-    pub fn program(&self, text: &str) -> Result<Program, Mistake> {
+    pub fn read(text: &str) -> Result<Program, Mistake> {
         Program::parse(text, glsl::operations())
     }
 
@@ -259,8 +259,15 @@ impl Workshop {
         }
 
         let times: Vec<_> = same.iter().map(|s| s.and_then(|s| known[s])).collect();
-        let (chosen, expected) =
-            parts::fastest(program, &parts, &times).ok_or(Trouble::NothingRuns)?;
+        let (chosen, expected) = parts::fastest(program, &parts, &times).ok_or_else(|| {
+            let done = |o: &usize| {
+                let mut able = parts.iter().zip(&times).filter(|p| p.1.is_some());
+                able.any(|p| p.0.operations == [*o])
+            };
+            let missing = (0..program.operations.len()).find(|o| !done(o));
+            let name = missing.map(|o| program.operations[o].operation.name.clone());
+            Trouble::NothingRuns(name.unwrap_or_default())
+        })?;
         let mut question = b"whole".to_vec();
         for p in &chosen {
             question.extend(&unique[same[*p].unwrap()].question);

@@ -5,7 +5,6 @@ use trognon_gen::{
     operation::{self, Operations},
     program::Program,
     schedule::{Kind, Place, Schedule},
-    text::MistakeKind::*,
 };
 
 /// The size `count` has the name of a port and of a setting, which keep theirs.
@@ -78,46 +77,78 @@ fn an_operation_that_does_not_suit_gets_nothing() {
 
 #[test]
 fn a_mistake_is_named_at_its_line() {
-    for (from, to, line, kind) in [
-        (
-            "kernel 1",
-            "kernel 3",
-            1,
-            UnknownVersion {
-                found: 3,
-                read: &[1],
-            },
-        ),
+    for (from, to, line, words, message) in [
+        ("kernel 1", "kernel 3", 1, "3", "this is version 3"),
         (
             "does mix",
-            "does blend",
+            "does mxi",
             3,
-            UnknownOperation("blend".to_string()),
+            "mxi",
+            "no operation is named `mxi`. Did you mean `mix`?",
         ),
-        ("does mix", "", 1, NoOperation),
-        ("by 4 streams", "by 4 weights", 4, UnknownValue),
-        ("try tile 1 2", "try tile", 5, NotUnderstood),
-        ("size parts", "size width", 4, NameTaken),
+        ("does mix", "", 1, "", "no line names the operation"),
+        // Its numbers have 32 bits, so nothing reads them four at a time.
+        (
+            "by 4 streams",
+            "by 4 weights",
+            4,
+            "weights",
+            "no value is named `weights`",
+        ),
+        (
+            "try tile 1 2",
+            "try tile",
+            5,
+            "",
+            "a number is expected here",
+        ),
+        (
+            "size parts",
+            "size width",
+            6,
+            "width",
+            "`width` already stands",
+        ),
         (
             "size parts = width",
             "size parts = depth",
             6,
-            UnknownName("depth".to_string()),
+            "depth",
+            "nothing says what `depth` is",
         ),
-        ("groups row", "groups width", 10, NameTaken),
+        (
+            "groups row",
+            "groups width",
+            10,
+            "width",
+            "`width` already stands",
+        ),
         (
             "part * 128",
             "past * 128",
             12,
-            UnknownName("past".to_string()),
+            "past",
+            "nothing says what `past` is",
         ),
-        ("any.piece", "other.piece", 13, UnknownKernel),
-        ("gives result", "gives results", 14, UnknownValue),
+        (
+            "any.piece",
+            "other.piece",
+            13,
+            "other",
+            "no line before introduces a kernel",
+        ),
+        (
+            "gives result",
+            "gives results",
+            14,
+            "results",
+            "Did you mean `result`?",
+        ),
     ] {
         let mistake = Kernel::parse(&KERNEL.replacen(from, to, 1), &operations()).unwrap_err();
-        if kind != NameTaken {
-            assert_eq!(mistake.line, line, "{to}");
-        }
-        assert_eq!(mistake.kind, kind, "{to}");
+        let said = mistake.to_string();
+        assert_eq!(mistake.place.line, line, "{said}");
+        assert_eq!(mistake.words(), words, "{said}");
+        assert!(said.contains(message), "{said}");
     }
 }

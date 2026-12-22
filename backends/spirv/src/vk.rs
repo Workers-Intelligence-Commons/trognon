@@ -10,7 +10,6 @@ pub type Next = *const c_void;
 
 pub const SUCCESS: i32 = 0;
 pub const INCOMPLETE: i32 = 5;
-pub const TIMEOUT: i32 = 2;
 pub const DEVICE_LOST: i32 = -4;
 pub const API_1_3: u32 = (1 << 22) | (3 << 12);
 pub const WHOLE_SIZE: u64 = u64::MAX;

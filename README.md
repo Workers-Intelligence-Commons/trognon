@@ -2,7 +2,7 @@
 
 Trognon is the compute library of [Workers' Intelligence Commons](https://workers-intelligence-commons.org). It holds the kernels, the functions a graphics card or a processor runs to do the calculations of an AI model. It is made to run them as fast as the hardware allows, on every kind of machine, without depending on anyone else's kernels or kernel compiler.
 
-Trognon cannot run a model yet. It holds the first specifications, a generator for small programs and the first kernels for graphics cards, and nothing offers them through the C interface. Its design is a set of decision records, listed in [docs/adr](docs/adr/README.md) with the questions that are still open.
+Trognon cannot run a model yet. It holds the first specifications, a generator for small programs, the first kernels for graphics cards and the C interface. Its design is a set of decision records, listed in [docs/adr](docs/adr/README.md) with the questions that are still open.
 
 ## How it works
 
@@ -22,13 +22,39 @@ Here, `half` and `single` stand for numbers of 16 and 32 bits. A size such as `3
 
 The generator writes the parts that a program can be made of, each one a kernel alone or several kernels joined. Before the program first runs, Trognon compiles the parts that the machine can run and measures them there. It remembers their times, so that the same part is not measured again. Then it chooses the parts that calculate the whole program with the smallest sum of times.
 
+## Using it from C
+
+The interface has three functions, described in [include/trognon.h](include/trognon.h). In this example, `text` holds the program above, while `given` and `wanted` hold a pointer to the numbers of each value, in the order of the text:
+
+```c
+trognon_program *program;
+const trognon_error *error = trognon_prepare(text, NULL, &program);
+if (!error) {
+    const void *given[] = {streams, weights, scale};
+    void *wanted[] = {result};
+    error = trognon_run(program, given, wanted);
+}
+if (error) puts(error->message);
+trognon_free(program);
+```
+
+When the text holds a mistake, the message shows its place. For example, this is the message when the last line says `stream` instead of `streams`:
+
+```
+line 5, column 28: no value is named `stream`. Did you mean `streams`?
+  want result = rms_norm(mix(stream, weights), scale, floor = 0.000001)
+                             ^^^^^^
+```
+
+`cargo build --release` makes the library in `target/release`. To run a program, it needs a graphics card that Vulkan can use, with matrix instructions, and the program `glslang`.
+
 ## Folders
 
 - `spec`: what each operation takes, gives and computes, with its proofs and the error accepted.
 - `gen`: the generator, which reads programs and writes the ways to calculate them, and the rewrites it may apply with their proofs.
 - `backends`: the kernels written by hand, for each kind of hardware, with their tests and measurements.
 - `registry`: how the fastest variant is found, and what a machine remembers, which is its measurements and its compiled kernels.
-- `runtime`: the code behind the C interface, which loads the backends.
+- `runtime`: the code behind the C interface.
 - `include`: the public C interface.
 - `tests`: the tests that concern several backends, none yet.
 - `bench`: the measurements that concern several backends, none yet.
@@ -42,7 +68,7 @@ scripts/verify   # the proofs
 cargo test       # the tests
 ```
 
-The tests of the kernels need a graphics card that Vulkan can use, with matrix instructions, and the program `glslang`.
+The tests of the kernels and of the C interface need the same card and the same program as the library. The test of the C interface also needs a C compiler named `cc`.
 
 ## License
 

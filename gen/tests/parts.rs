@@ -27,11 +27,14 @@ fn cut(lines: &str) -> (Program, Vec<Part>) {
 
 /// `layers` times a mix then a norm, each one on what the one before gives.
 fn layers(layers: usize) -> (Program, Vec<Part>) {
+    let mut text = String::new();
     let mut value = "x".to_string();
-    for _ in 0..layers {
-        value = format!("rms_norm(mix({value}, w), s, floor = 0.1)");
+    for layer in 1..=layers {
+        let want = if layer == layers { "want " } else { "" };
+        text += &format!("{want}y_{layer} = rms_norm(mix({value}, w), s, floor = 0.1)\n");
+        value = format!("y_{layer}");
     }
-    cut(&format!("want y = {value}"))
+    cut(&text)
 }
 
 /// The least time among all the ways to hold each operation once, found by trying them all.

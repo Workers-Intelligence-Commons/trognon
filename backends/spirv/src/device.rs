@@ -14,8 +14,6 @@ pub enum Failure {
     NoMemory,
     /// The driver refused a kernel.
     RefusedKernel,
-    /// The calculation did not end in time. What it was writing is unknown.
-    TooLong,
     /// The driver gave up on the card, and nothing on this device can be used any more.
     DeviceLost,
     /// The driver failed for another reason, with this code of Vulkan.
@@ -27,7 +25,6 @@ type Result<T> = std::result::Result<T, Failure>;
 fn check(code: i32) -> Result<()> {
     match code {
         vk::SUCCESS => Ok(()),
-        vk::TIMEOUT => Err(Failure::TooLong),
         vk::DEVICE_LOST => Err(Failure::DeviceLost),
         code => Err(Failure::Driver(code)),
     }
@@ -404,9 +401,43 @@ pub struct Buffer {
 
 /// A number whose bits a kernel can read, and for which any bits are a value.
 pub trait Plain: Copy {}
+impl Plain for u8 {}
 impl Plain for u16 {}
 impl Plain for u32 {}
 impl Plain for f32 {}
+
+/// The memory of a card is often not in the caches of the processor, which then reads it a few
+/// bytes at a time. This instruction reads 16 of them, and keeps the 64 around for the next.
+///
+/// # Safety
+/// Both places hold this many bytes, and `from` is a multiple of 16.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.1")]
+unsafe fn stream(from: *const u8, to: *mut u8, bytes: usize) {
+    use std::arch::x86_64::{_mm_mfence, _mm_storeu_si128, _mm_stream_load_si128};
+    unsafe {
+        // What the card wrote before has to be seen.
+        _mm_mfence();
+        for at in (0..bytes).step_by(16) {
+            _mm_storeu_si128(
+                to.add(at).cast(),
+                _mm_stream_load_si128(from.add(at).cast()),
+            );
+        }
+    }
+}
+
+/// # Safety
+/// Both places hold this many bytes.
+unsafe fn copy_from_card(from: *const u8, to: *mut u8, bytes: usize) {
+    let mut done = 0;
+    #[cfg(target_arch = "x86_64")]
+    if from.cast::<u128>().is_aligned() && is_x86_feature_detected!("sse4.1") {
+        done = bytes / 16 * 16;
+        unsafe { stream(from, to, done) }
+    }
+    unsafe { std::ptr::copy_nonoverlapping(from.add(done), to.add(done), bytes - done) }
+}
 
 impl Buffer {
     pub fn bytes(&self) -> usize {
@@ -425,11 +456,19 @@ impl Buffer {
         }
     }
 
+    /// Copies numbers from the start of the buffer.
+    pub fn read_into<T: Plain>(&self, numbers: &mut [T]) {
+        let bytes = size_of_val(numbers);
+        assert!(bytes <= self.bytes, "the buffer is too small");
+        unsafe { copy_from_card(self.start.cast(), numbers.as_mut_ptr().cast(), bytes) }
+    }
+
     pub fn read<T: Plain>(&self) -> Vec<T> {
         let count = self.bytes / size_of::<T>();
-        let mut numbers = Vec::with_capacity(count);
+        let mut numbers: Vec<T> = Vec::with_capacity(count);
         unsafe {
-            std::ptr::copy_nonoverlapping(self.start.cast(), numbers.as_mut_ptr(), count);
+            let bytes = count * size_of::<T>();
+            copy_from_card(self.start.cast(), numbers.as_mut_ptr().cast(), bytes);
             numbers.set_len(count);
         }
         numbers
@@ -571,7 +610,9 @@ impl Plan {
             vk::reset_queries(device, self.queries, 0, count);
             check(vk::reset_fences(device, 1, &self.fence))?;
             check(vk::submit(self.raw.queue, 1, &submit, self.fence))?;
-            check(vk::wait_fences(device, 1, &self.fence, 1, 5_000_000_000))?;
+            // Without a limit, because the card would go on writing after it. When a calculation
+            // never ends, the driver stops it and the device is lost.
+            check(vk::wait_fences(device, 1, &self.fence, 1, u64::MAX))?;
             let start = times.as_mut_ptr().cast();
             check(vk::query_results(
                 device,
@@ -596,7 +637,7 @@ impl Drop for Plan {
     fn drop(&mut self) {
         let device = self.raw.device;
         unsafe {
-            // A run that took too long may still be using all of this.
+            // A run that failed may still be using all of this.
             vk::device_wait_idle(device);
             vk::destroy_fence(device, self.fence, null());
             vk::destroy_query_pool(device, self.queries, null());

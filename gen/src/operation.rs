@@ -14,8 +14,9 @@
 //! `size corrections = strengths / heads` is a size calculated from others.
 
 use crate::{
+    mistake::{Misfit, Mistake, MistakeKind::*, Place, Side},
     schedule::Kind,
-    text::{Expression, Line, Mistake, MistakeKind, MistakeKind::*, Sizes, lines},
+    text::{Expression, Line, Sizes, Wrong, lines},
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -56,11 +57,29 @@ pub fn read(texts: &[&str]) -> Result<Operations, Mistake> {
 }
 
 /// The two types of numbers. How many a kernel reads at once is its own business.
-pub fn kind(line: &mut Line) -> Result<Kind, MistakeKind> {
+pub fn kind(line: &mut Line) -> Result<Kind, Wrong> {
     if line.is("half") {
         return Ok(Kind::Half);
     }
-    line.expect("single").map(|_| Kind::Single)
+    if line.is("single") {
+        return Ok(Kind::Single);
+    }
+    Err(line.expected("`half` or `single`"))
+}
+
+/// Where a mistake is when something is missing from the whole text.
+pub fn start() -> Place {
+    Place {
+        line: 1,
+        column: 1,
+        length: 0,
+    }
+}
+
+/// Why values do not suit an operation. The ports are numbered among those it reads.
+pub enum Unfit {
+    Type { port: usize },
+    Size { port: usize, size: Misfit },
 }
 
 impl Operation {
@@ -75,18 +94,15 @@ impl Operation {
             operation
                 .line(&mut line)
                 .and_then(|_| line.end())
-                .map_err(|kind| line.mistake(kind))?;
+                .map_err(|wrong| line.mistake(wrong))?;
         }
         if operation.name.is_empty() {
-            return Err(Mistake {
-                line: 1,
-                kind: NoOperation,
-            });
+            return Err(Mistake::new(text, start(), NoOperation));
         }
         Ok(operation)
     }
 
-    fn line(&mut self, line: &mut Line) -> Result<(), MistakeKind> {
+    fn line(&mut self, line: &mut Line) -> Result<(), Wrong> {
         let role = if line.is("operation") {
             self.name = line.operation()?;
             return Ok(());
@@ -109,7 +125,7 @@ impl Operation {
         let (name, kind, row) = (line.name()?, kind(line)?, line.expression()?);
         line.expect("x")?;
         if self.ports.iter().any(|p| p.name == name) {
-            return Err(NameTaken);
+            return Err(NameTaken(name).into());
         }
         self.ports.push(Port {
             name,
@@ -139,27 +155,77 @@ impl Operation {
         found
     }
 
-    /// The sizes for these values, which are those it reads: type, numbers in a row, rows.
-    /// Nothing when they do not suit the operation.
-    pub fn fit(&self, given: &[(&Port, (Kind, u32, u32))]) -> Option<Sizes> {
-        let mut sizes = Sizes::new();
-        for (port, (_, row, rows)) in given {
-            for (size, number) in [(&port.row, row), (&port.rows, rows)] {
+    /// The sizes for these values, which are those it reads: name, type, numbers in a row, rows.
+    pub fn fit(&self, given: &[(&Port, (&str, Kind, u32, u32))]) -> Result<Sizes, Unfit> {
+        // Each size with the port that says it first.
+        let mut said: BTreeMap<&str, (usize, Side, u32)> = BTreeMap::new();
+        for (i, (port, (_, kind, row, rows))) in given.iter().enumerate() {
+            if port.kind != *kind {
+                return Err(Unfit::Type { port: i });
+            }
+            for (size, side, number) in
+                [(&port.row, Side::Row, row), (&port.rows, Side::Rows, rows)]
+            {
                 if let Expression::Name(name) = size
                     && !self.sizes.iter().any(|s| s.0 == *name)
                 {
-                    sizes.insert(name.clone(), number.to_string());
+                    said.entry(name).or_insert((i, side, *number));
+                }
+            }
+        }
+        // A formula where each calculated size gives way to its own formula.
+        let full = |formula: &Expression| {
+            let mut formula = formula.clone();
+            for (name, inside) in self.sizes.iter().rev() {
+                formula = formula.put(&|n| (n == name).then(|| inside.clone()));
+            }
+            formula
+        };
+        let known = said.iter().map(|(n, s)| (n.to_string(), s.2.to_string()));
+        let mut sizes: Sizes = known.collect();
+        let all = sizes.clone();
+        // The numbers behind a formula. The mistake is told where the values stop agreeing.
+        let explain = |formula: &Expression, value: &str, inside, side, found, mut last: usize| {
+            let mut names = vec![];
+            formula.names(&mut names);
+            let mut because = vec![];
+            for (port, side, number) in names.iter().filter_map(|n| said.get(n)) {
+                let reason = (given[*port].1.0.to_string(), *side, *number);
+                last = last.max(*port);
+                if !because.contains(&reason) {
+                    because.push(reason);
+                }
+            }
+            let numbers = formula.put(&|n| Some(Expression::Number(all.get(n)?.parse().ok()?)));
+            let alone = matches!(numbers, Expression::Number(_));
+            let size = Misfit {
+                value: value.to_string(),
+                inside,
+                side,
+                found,
+                needed: formula.size(&all),
+                formula: (!alone).then(|| numbers.to_string().replace('*', "x")),
+                because,
+            };
+            Unfit::Size { port: last, size }
+        };
+        for (i, (port, (value, _, row, rows))) in given.iter().enumerate() {
+            for (formula, side, found) in [
+                (&port.row, Side::Row, *row),
+                (&port.rows, Side::Rows, *rows),
+            ] {
+                let formula = full(formula);
+                if formula.size(&all) != Some(found) {
+                    return Err(explain(&formula, value, false, side, found, i));
                 }
             }
         }
         for (name, formula) in &self.sizes {
-            sizes.insert(name.clone(), formula.size(&sizes)?.to_string());
+            let number = formula
+                .size(&sizes)
+                .ok_or_else(|| explain(&full(formula), name, true, Side::Rows, 0, 0))?;
+            sizes.insert(name.clone(), number.to_string());
         }
-        let fits = |(port, (kind, row, rows)): &(&Port, (Kind, u32, u32))| {
-            port.kind == *kind
-                && port.row.size(&sizes) == Some(*row)
-                && port.rows.size(&sizes) == Some(*rows)
-        };
-        given.iter().all(fits).then_some(sizes)
+        Ok(sizes)
     }
 }
