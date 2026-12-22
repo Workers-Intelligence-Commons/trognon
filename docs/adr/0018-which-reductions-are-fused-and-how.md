@@ -8,4 +8,4 @@ Trognon fuses operations on each element by itself ([ADR 0009](0009-fusion-is-au
 
 ## Consequences
 
-Until this is answered, a reduction is never absorbed into another kernel. It can still be a core, and the operations on each element that follow it join its kernel.
+Until this is answered, Trognon never fuses a reduction into another kernel by itself. It can still be a core, and the operations on each element that follow it join its kernel under the rule of [ADR 0009](0009-fusion-is-automatic.md).

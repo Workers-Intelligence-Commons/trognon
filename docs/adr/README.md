@@ -39,6 +39,8 @@ A new record starts from [template.md](template.md).
 | [0012](0012-every-variant-is-tested-against-the-reference.md) | Every variant is tested against the reference, with a tolerance that follows the size of the calculation |
 | [0013](0013-a-deterministic-mode-makes-a-calculation-checkable.md) | A deterministic mode makes a calculation checkable |
 | [0014](0014-every-artifact-given-out-is-signed.md) | Every artifact given out is signed |
+| [0019](0019-every-artifact-is-named-by-its-hash.md) | Every artifact is named by its hash |
+| [0020](0020-anyone-can-rebuild-an-artifact.md) | Anyone can rebuild an artifact and get the same one |
 
 ## Open questions
 
@@ -48,3 +50,4 @@ A new record starts from [template.md](template.md).
 | [0016](0016-what-can-a-prologue-or-an-epilogue-hold.md) | What can a prologue or an epilogue hold? |
 | [0017](0017-which-backend-comes-first.md) | Which backend comes first? |
 | [0018](0018-which-reductions-are-fused-and-how.md) | Which reductions are fused automatically, and how? |
+| [0021](0021-who-holds-the-signing-keys.md) | Who holds the signing keys, and how? |

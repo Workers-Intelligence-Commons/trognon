@@ -10,11 +10,13 @@ No single way of programming hardware is both everywhere and the fastest. Vulkan
 
 A machine without a graphics card is useful too. With enough memory, it can store the state of conversations or run a small model whole.
 
+A path is a way to run kernels on one or several kinds of hardware. The part of Trognon that serves a path is a backend ([ADR 0011](0011-a-stable-c-interface-hides-every-backend.md)).
+
 ## Decision
 
 ### Every machine can run every operation
 
-A path is a way to run kernels on a kind of hardware, and the part of Trognon that serves it is a backend ([ADR 0011](0011-a-stable-c-interface-hides-every-backend.md)). A portable path covers the graphics cards of all vendors, and a path for the processor covers the machines that have none. An operation is part of Trognon only once it runs on both.
+A portable path covers the graphics cards of all vendors, and a path for the processor covers the machines that have none. An operation is part of Trognon only once it runs on both.
 
 ### A vendor's hardware also gets its own fast path
 

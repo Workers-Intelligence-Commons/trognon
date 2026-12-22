@@ -16,4 +16,4 @@ This is a rule about publishing. Checking the signature before loading an artifa
 
 A program that receives an artifact can check that it comes from the project, whoever passed it on.
 
-Someone has to hold the signing keys, and no artifact can be published without them.
+No artifact can be published without the signing keys. Who holds them is still open ([ADR 0021](0021-who-holds-the-signing-keys.md)).

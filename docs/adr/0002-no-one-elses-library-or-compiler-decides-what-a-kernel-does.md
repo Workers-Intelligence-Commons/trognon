@@ -14,9 +14,9 @@ How close to the hardware anyone can write depends on the vendor. NVIDIA lets ot
 
 ## Decision
 
-Everything above the lowest level that a vendor lets others write belongs to Trognon. No library of kernels and no kernel compiler written by someone else decides what a kernel does, how it shares its work or how it reads memory. This includes the mathematical functions a kernel calls, such as the exponential.
+Everything above the lowest level that a vendor lets others write belongs to Trognon. No library of kernels and no kernel compiler written by someone else decides what a kernel does, how it shares its work or how it reads memory. The mathematical functions a kernel calls, such as the exponential, belong to Trognon too.
 
-A general compiler can translate the kernels, because it is a tool of the build. The tool to use is the one that gives the fastest result.
+A general compiler can still translate the kernels, because it is a tool of the build. The tool to use is the one that gives the fastest result.
 
 ## Consequences
 
