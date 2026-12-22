@@ -1,0 +1,50 @@
+# Decision records
+
+Each record in this folder holds one decision about Trognon, or one question that still waits for a decision.
+
+A decision changes through a new record that replaces the old one. The old record stays, and only its status changes, to name the record that replaces it. An open question is answered the same way, by a new record that holds the decision.
+
+## The status of a record
+
+The status line holds one of these values:
+
+- **Open**: the record asks a question, and nothing is decided yet.
+- **Answered**: a later record decides the question, and the status names it.
+- **Not yet followed**: the decision is taken, but the code does not follow it yet.
+- **Followed**: the code does what the decision says.
+- **Enforced**: a check fails when the code stops following the decision. The status says in words what the check holds.
+- **Superseded**: a later record replaces the decision, and the status names it. When only a part is replaced, the status keeps its value and names that part with the record that replaces it.
+
+## What a record says
+
+A record says what must be true and why, and leaves the means to whoever writes the code. Its Context holds the facts the decision rests on. Its Decision names no file, tool, version or vendor, unless the name is the decision itself. Write a rule so that someone can tell when the code breaks it. Where the code applies a rule, it cites the record's number, so searching for `ADR NNNN` finds it.
+
+A new record starts from [template.md](template.md).
+
+## Decisions
+
+| Record | Decision |
+| --- | --- |
+| [0001](0001-the-library-is-named-trognon.md) | The library is named Trognon |
+| [0002](0002-no-one-elses-library-or-compiler-decides-what-a-kernel-does.md) | No one else's library or kernel compiler decides what a kernel does |
+| [0003](0003-trognon-runs-on-every-machine.md) | Trognon runs on every machine |
+| [0004](0004-the-fastest-correct-kernel-wins.md) | The fastest correct kernel wins, however it is written |
+| [0005](0005-every-operation-has-a-specification-and-a-reference.md) | Every operation has a specification on the real numbers and a reference that runs |
+| [0006](0006-the-generator-applies-only-proved-rewrites.md) | The generator applies only proved rewrites |
+| [0007](0007-a-few-primitives-express-every-architecture.md) | A few primitives express every model architecture |
+| [0008](0008-people-write-cores-and-the-generator-writes-the-mixes.md) | People write the cores, and the generator writes the mixes around them |
+| [0009](0009-fusion-is-automatic.md) | Trognon fuses operations by itself |
+| [0010](0010-each-machine-measures-and-keeps-the-fastest-variant.md) | Each machine measures the variants it can run and keeps the fastest |
+| [0011](0011-a-stable-c-interface-hides-every-backend.md) | A stable C interface hides every backend |
+| [0012](0012-every-variant-is-tested-against-the-reference.md) | Every variant is tested against the reference, with a tolerance that follows the size of the calculation |
+| [0013](0013-a-deterministic-mode-makes-a-calculation-checkable.md) | A deterministic mode makes a calculation checkable |
+| [0014](0014-every-artifact-given-out-is-signed.md) | Every artifact given out is signed |
+
+## Open questions
+
+| Record | Question |
+| --- | --- |
+| [0015](0015-which-language-is-the-generator-written-in.md) | Which language is the generator written in? |
+| [0016](0016-what-can-a-prologue-or-an-epilogue-hold.md) | What can a prologue or an epilogue hold? |
+| [0017](0017-which-backend-comes-first.md) | Which backend comes first? |
+| [0018](0018-which-reductions-are-fused-and-how.md) | Which reductions are fused automatically, and how? |
