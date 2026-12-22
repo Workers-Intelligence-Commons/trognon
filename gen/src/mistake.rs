@@ -1,6 +1,6 @@
 //! What is wrong with a text, told so that whoever wrote it can correct it (ADR 0039).
 
-use crate::schedule::Kind;
+use crate::{operation::Shape, schedule::Kind};
 use std::fmt;
 
 /// Words of a text. Lines and columns count from 1, and columns count characters.
@@ -54,11 +54,12 @@ impl Mistake {
     }
 }
 
-/// The rows of a value, or the numbers in each of them.
+/// The rows of a value, the numbers in each of them, or what its whole numbers are below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Row,
     Rows,
+    Below,
 }
 
 /// Why a value does not have the size that an operation needs.
@@ -161,27 +162,31 @@ pub enum MistakeKind {
         operation: String,
         size: Misfit,
     },
-    /// The result takes the place of a value of another type or size: type, row, rows.
+    /// The result takes the place of a value of another type or size.
     OtherPlace {
         name: String,
-        found: (Kind, u32, u32),
-        needed: (Kind, u32, u32),
+        found: Shape,
+        needed: Shape,
     },
     /// A formula takes values of different sizes: name, numbers in a row, rows.
     Uneven {
         first: (String, u32, u32),
         other: (String, u32, u32),
     },
+    /// A result without any number.
+    Empty(String),
+    /// A formula calculates with whole numbers, which only say places.
+    WholeNumbers(String),
     /// A part that is empty, or that goes past the end of a row.
     WrongPart {
         name: String,
         row: u32,
     },
-    /// The program beside gives another type or size to the same name: type, row, rows.
+    /// The program beside gives another type or size to the same name.
     OtherBeside {
         name: String,
-        beside: (Kind, u32, u32),
-        here: (Kind, u32, u32),
+        beside: Shape,
+        here: Shape,
     },
     /// The value takes more memory than a card can give to one value.
     TooMuchMemory(String),
@@ -264,6 +269,7 @@ fn measure(number: u32, side: Side) -> String {
     match side {
         Side::Rows => count(number as usize, "row"),
         Side::Row => format!("{} in a row", count(number as usize, "number")),
+        Side::Below => format!("numbers below {number}"),
     }
 }
 
@@ -305,7 +311,10 @@ impl Misfit {
                 if !formula.is_empty() {
                     write!(f, " ({formula})")?;
                 }
-                write!(f, ", but it has {}", self.found)
+                match side {
+                    Side::Below => write!(f, ", but its numbers are below {}", self.found),
+                    _ => write!(f, ", but it has {}", self.found),
+                }
             }
             None => {
                 write!(
@@ -319,7 +328,10 @@ impl Misfit {
 
 impl fmt::Display for MistakeKind {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let size = |(kind, row, rows): &(Kind, u32, u32)| format!("{} {row} x {rows}", kind.name());
+        let size = |(kind, row, rows, below): &Shape| {
+            let below = below.map_or(String::new(), |b| format!(" below {b}"));
+            format!("{} {row} x {rows}{below}", kind.name())
+        };
         match self {
             Expected(what) => write!(f, "{what} is expected here"),
             UnknownCharacter('\u{fffd}') => write!(f, "this is not a character in UTF-8"),
@@ -481,6 +493,11 @@ impl fmt::Display for MistakeKind {
                 f,
                 "`{}` is {} x {} and `{}` is {} x {}. The values of a formula need the same size, or 1 in its place",
                 other.0, other.1, other.2, first.0, first.1, first.2
+            ),
+            Empty(name) => write!(f, "`{name}` would hold no number at all"),
+            WholeNumbers(name) => write!(
+                f,
+                "`{name}` holds whole numbers, which can only say what to read in another value, for example in `x[{name}]`"
             ),
             WrongPart { name, row } => write!(
                 f,

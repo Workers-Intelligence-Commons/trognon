@@ -17,6 +17,10 @@
  * largest value, or part of a value, that it reads. It holds `half` numbers, or `single` numbers
  * when `single( )` stands around the whole formula. A division by zero, the logarithm of a
  * number that is not above zero and the root of a negative number can give anything.
+ *
+ * `whole` numbers say places in other values, counted from 0. They have 32 bits, without a sign.
+ * `give chosen whole 10 x 4 below 512` promises that they are all below 512. Trognon does not
+ * check it, and a number that is not below the limit can make a kernel read outside a value.
  */
 #ifndef TROGNON_H
 #define TROGNON_H

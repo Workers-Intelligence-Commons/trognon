@@ -1,0 +1,56 @@
+trognon kernel 1
+# The places of the `count` largest numbers of a row, from the largest. Between two equal numbers,
+# the first place comes first.
+#
+# `take` is called for each piece of 256 numbers of the row, which the threads keep, then `find`
+# once. `find` goes through the whole row for each place that it gives, so this kernel suits a
+# small `count`. `room` refuses the rows of 4100 numbers or more, which are too long to keep.
+
+kernel choose width=width count=count
+does choose
+size room = 4100 - width
+
+choose.input(row, column) = input[row, column]
+choose.places(row, column) -> places[row, column]
+
+groups row rows
+each column 0 width 256
+    needs input[row, column] 1 x 256 in turn keeps width from 0
+    choose.take row, column
+end
+choose.find row
+
+code
+uint $mine[4 * (($width + 255) / 256)];
+
+// Whole numbers in the same order as the numbers they stand for. An invalid number has one too, so
+// each round always finds a place.
+uint $order(float x) {
+    uint bits = floatBitsToUint(x);
+    if (bits == 0x80000000u) bits = 0;
+    return (bits >> 31) == 1 ? ~bits : bits | 0x80000000u;
+}
+
+void $take(uint row, uint column) {
+    [[unroll]] for (uint e = 0; e < 4; e++) {
+        if (column + 4 * gl_LocalInvocationIndex + e < $width)
+            $mine[column / 64 + e] = $order($input_array[$input_after(row, column, 4 * gl_LocalInvocationIndex) + e]);
+    }
+}
+
+void $find(uint row) {
+    uint last = 0, last_place = 0;
+    for (uint round = 0; round < $count; round++) {
+        uint best = 0, best_place = 0xffffffffu;
+        for (uint i = 0; i < 4 * (($width + 255) / 256); i++) {
+            uint place = i / 4 * 256 + 4 * gl_LocalInvocationIndex + i % 4;
+            if (place >= $width) continue;
+            uint x = $mine[i];
+            bool left = round == 0 || x < last || (x == last && place > last_place);
+            if (left && (best_place == 0xffffffffu || x > best)) { best = x; best_place = place; }
+        }
+        last = subgroupMax(best);
+        last_place = subgroupMin(best == last ? best_place : 0xffffffffu);
+        if (gl_LocalInvocationIndex == 0) $places_array[$places_at(row, round)] = last_place;
+    }
+}

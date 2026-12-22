@@ -1,0 +1,43 @@
+trognon kernel 1
+# result(row, column) = sum over `terms` of left(row, term) * right(matrix of the row, term, column)
+#
+# Nothing is shared between the rows of the result, so a matrix chosen for two rows is read twice.
+#
+# One `tile` gives `width` numbers of one row. `sharing` threads that follow one another share the terms of a
+# column, as in matrix_product_plain.
+
+kernel chosen_product terms=terms sharing=sharing
+does chosen_product
+uses clusters
+by 4 left right result
+try width 16 32 64
+size sharing = 64 / width
+size tiles_across = columns / width
+size fours = terms / 4
+size blocks = terms * columns / 16
+
+chosen_product.left(row, term) = left[row / serving, term]
+chosen_product.chosen(row) = chosen[row / count, row % count]
+chosen_product.right(matrix, term, column) = right[matrix * blocks + column / 16 * terms + term, column % 16]
+chosen_product.result(row, column) -> result[row, column]
+
+groups across tiles_across down results
+ask r = down
+ask c = across * width
+chosen_product.tile r, c
+gives result[r, c] 1 x width
+
+code
+void $tile(uint row, uint column) {
+    uint matrix = $chosen_array[$chosen_at(row)];
+    uint mine = column + gl_LocalInvocationIndex / $sharing;
+    uint share = gl_LocalInvocationIndex % $sharing;
+    float sum = 0.0;
+    $long for (uint t = share; t < $terms / 4; t += $sharing) {
+        vec4 right;
+        [[unroll]] for (uint e = 0; e < 4; e++) right[e] = float($right_array[$right_at(matrix, 4 * t + e, mine)][mine % 4]);
+        sum += dot(vec4($left_array[$left_at(row, 4 * t)]), right);
+    }
+    if ($sharing > 1) sum = subgroupClusteredAdd(sum, $sharing);
+    if (share == 0) $result_array[$result_at(row, mine)][mine % 4] = float16_t(sum);
+}

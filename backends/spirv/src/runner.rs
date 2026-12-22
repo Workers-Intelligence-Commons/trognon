@@ -78,11 +78,10 @@ impl Runner {
             let shared = beside.and_then(|b| b.seen.values().find(|h| h.value.name == value.name));
             let Some(held) = shared else { continue };
             if held.value != *value {
-                let size = |v: &Value| (v.kind, v.row, v.rows);
                 let kind = MistakeKind::OtherBeside {
                     name: value.name.clone(),
-                    beside: size(&held.value),
-                    here: size(value),
+                    beside: held.value.shape(),
+                    here: value.shape(),
                 };
                 return Err(Mistake::new(text, program.places[*id], kind).into());
             }

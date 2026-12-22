@@ -123,7 +123,7 @@ fn each_mistake_says_where_it_is_and_what_is_wrong() {
             "hafl 512 x 12",
             2,
             "hafl",
-            "`half` or `single` is expected here",
+            "`half`, `single` or `whole` is expected here",
         ),
         (
             "half 512 x 12",
@@ -557,4 +557,100 @@ fn a_replaced_value_cannot_be_used_again() {
         (itself.place, itself.kind),
         (place, Overwritten("x".to_string()))
     );
+}
+
+const CHOICE: &str = "trognon program 1
+give notes single 512 x 4
+give x half 16 x 4
+give right half 16 x 8192
+chosen = choose(notes, count = 10)
+want y = chosen_product(x, right, chosen, columns = 16)
+want share = notes[chosen] / sum(notes[chosen])
+";
+
+#[test]
+fn a_choice_fixes_the_sizes_of_what_is_read() {
+    let program = read(CHOICE).unwrap();
+    let shape = |name: &str| program.values[program.named(name).unwrap()].shape();
+    assert_eq!(shape("chosen"), (Kind::Whole, 10, 4, Some(512)));
+    assert_eq!(shape("y"), (Kind::Half, 16, 40, None));
+    assert_eq!(shape("share"), (Kind::Half, 10, 4, None));
+}
+
+#[test]
+fn a_mistake_in_a_choice_says_what_is_wrong() {
+    for (from, to, line, words, message) in [
+        (
+            "count = 10",
+            "count = 0",
+            5,
+            "choose(notes, count = 0)",
+            "`places` would hold no number at all",
+        ),
+        (
+            "columns = 16",
+            "columns = 32",
+            6,
+            "chosen",
+            "`x` has 16 numbers in a row and `chosen` has numbers below 512, so `right` needs 16384 rows (32 / 16 x 16 x 512), but it has 8192",
+        ),
+        (
+            "count = 10",
+            "count = 513",
+            5,
+            "notes",
+            "`notes` has 512 numbers in a row, so `left`, a size of `choose`, would have to be 512 - 513, which is not a possible size",
+        ),
+        (
+            "want y = chosen_product(x, right, chosen, columns = 16)",
+            "want y = 2 * chosen",
+            6,
+            "chosen",
+            "`chosen` holds whole numbers, which can only say what to read in another value, for example in `x[chosen]`",
+        ),
+        (
+            "want y = chosen_product(x, right, chosen, columns = 16)",
+            "want y = 2 * x[chosen]",
+            6,
+            "chosen",
+            "`x` has 16 numbers in a row, so `chosen` needs numbers below 16, but its numbers are below 512",
+        ),
+        (
+            "want y = chosen_product(x, right, chosen, columns = 16)",
+            "want y = 2 * notes[x]",
+            6,
+            "x",
+            "`notes[x]` needs `x` to be `whole`, but it is `half`",
+        ),
+        (
+            "want y = chosen_product(x, right, chosen, columns = 16)",
+            "want y = chosen_product(x, right, x, columns = 16)",
+            6,
+            "x",
+            "`chosen_product` needs `x` to be `whole`, but it is `half`",
+        ),
+        (
+            "give x half 16 x 4",
+            "give x whole 16 x 4",
+            3,
+            "",
+            "`below` is expected here",
+        ),
+        (
+            "sum(notes[chosen])",
+            "sum(notes[chosen]",
+            7,
+            "",
+            "`)` is expected here",
+        ),
+    ] {
+        assert!(CHOICE.contains(from), "{from}");
+        let mistake = read(&CHOICE.replace(from, to)).unwrap_err();
+        let told = (
+            mistake.place.line,
+            mistake.words(),
+            mistake.kind.to_string(),
+        );
+        assert_eq!(told, (line, words.to_string(), message.to_string()));
+    }
 }

@@ -3,6 +3,7 @@
 
 use trognon_spec::{
     attention::attention_reference,
+    choice::{choice_reference, sum_reference},
     dot::dot_reference,
     formula::{Formula, Function, Sign, formula_reference},
     linear_attention::{Correction, Token, linear_attention_reference},
@@ -122,6 +123,36 @@ fn a_term_left_out_is_refused() {
             );
         }
     }
+}
+
+#[test]
+fn sum_accepts_the_right_calculation_and_refuses_a_term_left_out() {
+    let mut random = Random(6);
+    for n in SIZES {
+        let mut x = random.numbers(n, 1.0);
+        let skip = random.next() as usize % n;
+        x[skip] = 1.0;
+        let ones = vec![1.0; n];
+        let is_accepted = |skip| {
+            let tolerance = tolerance::sum_of(F32, &x, &vec![0.0; n]);
+            accepted(dot_f32(&x, &ones, skip), sum_reference(&x), tolerance)
+        };
+        assert!(is_accepted(None), "size {n}");
+        assert!(!is_accepted(Some(skip)), "size {n}");
+    }
+}
+
+/// Each case is known without the reference.
+#[test]
+fn the_largest_numbers_are_chosen_and_the_first_of_equal_ones() {
+    let chosen = |x: &[f64], count| {
+        let chosen = choice_reference(&x.to_vec(), count);
+        (0..x.len()).filter(|i| chosen[*i]).collect::<Vec<_>>()
+    };
+    assert_eq!(chosen(&[1.0, 5.0, -3.0, 4.0], 2), [1, 3]);
+    assert_eq!(chosen(&[2.0, 7.0, 2.0, 2.0, 9.0], 3), [0, 1, 4]);
+    assert_eq!(chosen(&[0.0, -0.0, 0.0], 1), [0]);
+    assert_eq!(chosen(&[1.0, 2.0], 2), [0, 1]);
 }
 
 #[test]

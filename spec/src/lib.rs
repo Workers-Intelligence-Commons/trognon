@@ -6,6 +6,7 @@
 //! completely different way, as long as its result is the one given here.
 
 pub mod attention;
+pub mod choice;
 pub mod dot;
 pub mod formula;
 pub mod linear_attention;
@@ -17,7 +18,9 @@ pub mod rms_norm;
 pub mod tolerance;
 
 /// What each operation takes and gives, in the language that `trognon-gen` reads.
-pub const OPERATIONS: [&str; 5] = [
+pub const OPERATIONS: [&str; 7] = [
+    include_str!("../operations/choose.operation"),
+    include_str!("../operations/chosen_product.operation"),
     include_str!("../operations/linear_attention.operation"),
     include_str!("../operations/matrix_product.operation"),
     include_str!("../operations/mix.operation"),

@@ -5,6 +5,7 @@ use std::{fmt::Write, io, process::Command};
 use trognon_gen::{
     formula::{self, Formula, Function, Sign, Written},
     kernel::Kernel,
+    operation::PLACE,
     parts::{self, Part},
     program::Program,
     schedule::{self, Kind, Place, Schedule, Step, Value},
@@ -70,6 +71,7 @@ fn expression(expression: &Expression) -> String {
 fn number_type(kind: Kind) -> &'static str {
     match kind {
         Kind::Single => "float",
+        Kind::Whole => "uint",
         Kind::Half => "float16_t",
         Kind::Half4 => "f16vec4",
     }
@@ -211,10 +213,12 @@ fn code_of(
     ports: &[String],
     formula: &Written,
 ) -> String {
-    let find = |port: &str| {
+    let link = |port: &str| {
         let mut links = schedule.links.iter();
-        let link = links.find(|l| l.kernel == kernel.name && l.port == port);
-        let link = link.expect("each value of a formula has its place");
+        links.find(|l| l.kernel == kernel.name && l.port == port)
+    };
+    let find = |port: &str| {
+        let link = link(port).expect("each value of a formula has its place");
         let value = schedule.values.iter().find(|v| v.name == link.value);
         // The same number of the row serves for all the threads.
         let one = match link.at_column {
@@ -228,6 +232,21 @@ fn code_of(
     for (i, port) in ports.iter().enumerate() {
         let (value, one) = find(port);
         let array = format!("${port}_array");
+        let place = format!("{port}{PLACE}");
+        if link(&place).is_some() {
+            let at = |at: &str| format!("float({array}[${port}_at(row, ${place}_array[{at}])])");
+            let start = format!("${place}_at(row, column)");
+            writeln!(each, "    float in_{i} = {};", at(&start)).unwrap();
+            let four = match find(&place).1 {
+                Some(_) => format!("vec4({})", at(&start)),
+                None => {
+                    let of = |e| at(&format!("{start} + 4 * gl_LocalInvocationIndex + {e}"));
+                    format!("vec4({})", [0, 1, 2, 3].map(of).join(", "))
+                }
+            };
+            writeln!(code, "    vec4 in_{i} = {four};").unwrap();
+            continue;
+        }
         writeln!(
             each,
             "    float in_{i} = float({array}[${port}_at(row, column)]);"
@@ -255,6 +274,20 @@ fn code_of(
     }
     let (result, _) = find("result");
     let kind = number_type(result.kind);
+    if kernel.settings.contains_key("added") {
+        let made = formula_code(formula, "float");
+        return format!(
+            "void $total(uint row) {{
+    float sum = 0.0;
+    for (uint column = gl_LocalInvocationIndex; column < $added; column += {THREADS}) {{
+{each}    sum += {made};
+    }}
+    sum = subgroupAdd(sum);
+    if (gl_LocalInvocationIndex == 0) $result_array[$result_at(row, 0)] = sum;
+}}
+"
+        );
+    }
     if kernel.settings.contains_key("count") {
         let made = formula_code(formula, "float");
         return format!(
@@ -318,6 +351,7 @@ pub fn write(known: &Known, schedule: &Schedule) -> Result<String, Refusal> {
         place,
         kind,
         row,
+        ..
     } in &schedule.values
     {
         let kind_name = number_type(*kind);

@@ -3,6 +3,7 @@
 
 use crate::{
     mistake::MistakeKind::*,
+    operation::{Own, PLACE},
     program::Program,
     schedule::{Kept, Kernel, Kind, Link, Piece, Place, Schedule, Spread, Step, Value},
     text::{Expression, Line, Sign as SizeSign, Wrong},
@@ -18,7 +19,7 @@ pub type Written = Formula<String>;
 pub const DEEPEST: usize = 64;
 
 /// The words of formulas, before a parenthesis.
-pub const WORDS: [&str; 6] = ["exp", "log", "sqrt", "tanh", "max", "single"];
+pub const WORDS: [&str; 7] = ["exp", "log", "sqrt", "tanh", "max", "single", "sum"];
 
 fn one(word: &str) -> Option<Function> {
     Some(match word {
@@ -151,10 +152,16 @@ const THREADS: u32 = 64;
 /// The schedule that does a formula of a program. Nothing when the operation is another one.
 pub fn work(program: &Program, number: usize) -> Option<Schedule> {
     let applied = &program.operations[number];
-    let (formula, firsts) = applied.operation.formula.as_ref()?;
+    let Own {
+        formula,
+        firsts,
+        added,
+    } = applied.operation.formula.as_ref()?;
     let ports = &applied.operation.ports;
     let result = &program.values[*applied.values.last()?];
-    let by_piece = result.row.is_multiple_of(PIECE);
+    let by_piece = added.is_none() && result.row.is_multiple_of(PIECE);
+    let is_place = |port: &str| port.ends_with(PLACE);
+    let is_chosen = |port: &str| ports.iter().any(|p| p.name == format!("{port}{PLACE}"));
     let name = format!("formula_{number}");
     let index = |name: &str| format!("{name}_{number}");
     let call = |name: &str| Expression::Name(index(name));
@@ -171,8 +178,8 @@ pub fn work(program: &Program, number: usize) -> Option<Schedule> {
     };
     // The result is written from its first number.
     let firsts = firsts.iter().chain([&0]);
-    let read: Vec<_> = applied.values.iter().zip(firsts).collect();
-    for (port, (id, first)) in ports.iter().zip(&read) {
+    let read: Vec<_> = applied.values.iter().zip(firsts).zip(ports).collect();
+    for ((id, first), port) in &read {
         let value = &program.values[**id];
         let gives = port.name == "result";
         let width = port.row.size(&applied.sizes)?;
@@ -188,6 +195,8 @@ pub fn work(program: &Program, number: usize) -> Option<Schedule> {
             value: value.name.clone(),
             at_row: at(value.rows, "row"),
             at_column: match (at(width, "column"), **first) {
+                // A place comes as the column.
+                _ if is_chosen(&port.name) => Expression::name("column"),
                 (column, 0) => column,
                 (Expression::Number(_), first) => Expression::Number(first),
                 (column, first) => {
@@ -198,6 +207,8 @@ pub fn work(program: &Program, number: usize) -> Option<Schedule> {
         });
         if by_piece
             && !gives
+            && !is_place(&port.name)
+            && !is_chosen(&port.name)
             && **first == 0
             && (value.row, value.rows) == (result.row, result.rows)
         {
@@ -210,14 +221,16 @@ pub fn work(program: &Program, number: usize) -> Option<Schedule> {
             continue;
         }
         // A value read in several places is read in one way.
-        let firsts = read.iter().filter(|r| r.0 == *id);
-        let whole = value.row.is_multiple_of(4) && firsts.clone().all(|r| r.1.is_multiple_of(4));
+        let mut reads = read.iter().filter(|r| r.0.0 == *id);
+        let whole = value.row.is_multiple_of(4)
+            && reads.all(|r| r.0.1.is_multiple_of(4) && !is_chosen(&r.1.name));
         let four = by_piece && value.kind == Kind::Half && whole;
         values.push(Value {
             name: value.name.clone(),
             place: Place::Memory { rows: value.rows },
             kind: if four { Kind::Half4 } else { value.kind },
             row: value.row,
+            below: value.below,
         });
     }
     let run = |part: &str, arguments| Step::Run {
@@ -227,7 +240,11 @@ pub fn work(program: &Program, number: usize) -> Option<Schedule> {
     };
     let mut settings = BTreeMap::new();
     let (mut groups, mut asks) = (vec![], vec![]);
-    if by_piece {
+    if let Some(added) = added {
+        settings.insert("added".to_string(), added.to_string());
+        steps.push(run("total", vec![call("row")]));
+        groups.push((index("row"), result.rows));
+    } else if by_piece {
         steps.push(run("piece", vec![row.clone(), column.clone()]));
         steps.push(Step::Gives(piece(&result.name)));
         groups.push((index("row"), result.rows));
@@ -243,7 +260,7 @@ pub fn work(program: &Program, number: usize) -> Option<Schedule> {
         groups.push((index("part"), count.div_ceil(THREADS)));
     }
     let names = ports.iter().map(|p| p.name.clone());
-    let names = names.filter(|n| n != "result").collect();
+    let names = names.filter(|n| n != "result" && !is_place(n)).collect();
     Some(Schedule {
         kernels: vec![Kernel {
             source: "formula".to_string(),

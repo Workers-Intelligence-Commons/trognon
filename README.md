@@ -22,6 +22,8 @@ Here, `half` and `single` stand for numbers of 16 and 32 bits. A size such as `3
 
 A program can also apply a calculation to each number of a value, such as an activation function. It writes this calculation as a formula, for example `y = x / (1 + exp(-x))`, and Trognon makes the kernel by itself.
 
+Some models hold many blocks and choose a few of them for each token, which is a piece of text. A program writes this choice with whole numbers that say places. For example, `chosen = choose(scores, count = 10)` gives the places of the 10 largest scores of each row, and a formula reads these scores with `scores[chosen]`.
+
 The generator writes the parts that a program can be made of, each one a kernel alone or several kernels joined. Before the program first runs, Trognon compiles the parts that the machine can run and measures them there. It remembers their times, so that the same part is not measured again. Then it chooses the parts that calculate the whole program with the smallest sum of times.
 
 ## Using it from C

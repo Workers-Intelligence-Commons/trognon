@@ -13,6 +13,7 @@
 //!
 //! `changes state single key x states` is a value that it reads, then replaces.
 //! `size corrections = strengths / heads` is a size calculated from others.
+//! `takes chosen whole count x rows below width` takes whole numbers, which are all below `width`.
 
 use crate::{
     formula::Written,
@@ -39,7 +40,32 @@ pub struct Port {
     pub kind: Kind,
     pub row: Expression,
     pub rows: Expression,
+    /// Whole numbers are all below this one.
+    pub below: Option<Expression>,
 }
+
+impl Port {
+    fn sizes(&self) -> impl Iterator<Item = &Expression> {
+        [&self.row, &self.rows].into_iter().chain(&self.below)
+    }
+}
+
+/// What a program writes instead of naming an operation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Own {
+    pub formula: Written,
+    /// The first number of a row that it reads in each value.
+    pub firsts: Vec<u32>,
+    /// The numbers of a row that are added, when it gives their sum.
+    pub added: Option<u32>,
+}
+
+/// The end of the name of a port that holds places. The port with the start of this name is
+/// read there.
+pub const PLACE: &str = "_place";
+
+/// A type, how many numbers in a row, how many rows, and what whole numbers are below.
+pub type Shape = (Kind, u32, u32, Option<u32>);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Operation {
@@ -49,9 +75,7 @@ pub struct Operation {
     pub numbers: Vec<(String, Option<String>)>,
     /// In the order they are calculated.
     pub sizes: Vec<(String, Expression)>,
-    /// What it calculates, when a program writes it instead of naming an operation, and the
-    /// first number of a row that it reads in each value.
-    pub formula: Option<(Written, Vec<u32>)>,
+    pub formula: Option<Own>,
 }
 
 /// The operations that programs can name.
@@ -62,7 +86,7 @@ pub fn read(texts: &[&str]) -> Result<Operations, Mistake> {
     texts.iter().map(read).collect()
 }
 
-/// The two types of numbers. How many a kernel reads at once is its own business.
+/// The types of numbers. How many a kernel reads at once is its own business.
 pub fn kind(line: &mut Line) -> Result<Kind, Wrong> {
     if line.is("half") {
         return Ok(Kind::Half);
@@ -70,7 +94,10 @@ pub fn kind(line: &mut Line) -> Result<Kind, Wrong> {
     if line.is("single") {
         return Ok(Kind::Single);
     }
-    Err(line.expected("`half` or `single`"))
+    if line.is("whole") {
+        return Ok(Kind::Whole);
+    }
+    Err(line.expected("`half`, `single` or `whole`"))
 }
 
 /// Where a mistake is when something is missing from the whole text.
@@ -111,8 +138,7 @@ impl Operation {
         let (gives, reads): (Vec<_>, _) =
             operation.ports.iter().partition(|p| p.role == Role::Gives);
         for port in &reads {
-            port.row.names(&mut known);
-            port.rows.names(&mut known);
+            port.sizes().for_each(|size| size.names(&mut known));
         }
         let mut used: Vec<&str> = vec![];
         let mut unknown = None;
@@ -122,8 +148,7 @@ impl Operation {
             known.push(name);
         }
         for port in &gives {
-            port.row.names(&mut used);
-            port.rows.names(&mut used);
+            port.sizes().for_each(|size| size.names(&mut used));
         }
         if let Some(name) = unknown.or(used.iter().find(|n| !known.contains(n)).copied()) {
             let place = lines(text, "operation", READ)?
@@ -165,12 +190,18 @@ impl Operation {
         if self.ports.iter().any(|p| p.name == name) {
             return Err(NameTaken(name).into());
         }
+        let rows = line.expression()?;
+        let below = (kind == Kind::Whole).then(|| {
+            line.expect("below")?;
+            line.expression()
+        });
         self.ports.push(Port {
             name,
             role,
             kind,
             row,
-            rows: line.expression()?,
+            rows,
+            below: below.transpose()?,
         });
         Ok(())
     }
@@ -187,32 +218,34 @@ impl Operation {
         let mut found: Vec<&str> = self.sizes.iter().map(|s| s.0.as_str()).collect();
         found.extend(self.numbers.iter().map(|n| n.0.as_str()));
         for port in &self.ports {
-            port.row.names(&mut found);
-            port.rows.names(&mut found);
+            port.sizes().for_each(|size| size.names(&mut found));
         }
         found
     }
 
-    /// The sizes for these numbers and for these values, which are those it reads: name, type,
-    /// numbers in a row, rows.
-    pub fn fit(
-        &self,
-        given: &[(&Port, (&str, Kind, u32, u32))],
-        numbers: &Sizes,
-    ) -> Result<Sizes, Unfit> {
+    /// The sizes for these numbers and for these values, which are those it reads.
+    pub fn fit(&self, given: &[(&Port, (&str, Shape))], numbers: &Sizes) -> Result<Sizes, Unfit> {
         // Each size with the port that says it first.
-        let mut said: BTreeMap<&str, (usize, Side, u32)> = BTreeMap::new();
-        for (i, (port, (_, kind, row, rows))) in given.iter().enumerate() {
-            if port.kind != *kind {
+        let mut said: BTreeMap<String, (usize, Side, u32)> = BTreeMap::new();
+        let sides = |port: &Port, (_, row, rows, below): Shape| {
+            let limit = port.below.clone().zip(below);
+            let limit = limit.map(|(size, number)| (size, Side::Below, number));
+            [
+                (port.row.clone(), Side::Row, row),
+                (port.rows.clone(), Side::Rows, rows),
+            ]
+            .into_iter()
+            .chain(limit)
+        };
+        for (i, (port, (_, shape))) in given.iter().enumerate() {
+            if port.kind != shape.0 {
                 return Err(Unfit::Type { port: i });
             }
-            for (size, side, number) in
-                [(&port.row, Side::Row, row), (&port.rows, Side::Rows, rows)]
-            {
+            for (size, side, number) in sides(port, *shape) {
                 if let Expression::Name(name) = size
-                    && !self.sizes.iter().any(|s| s.0 == *name)
+                    && !self.sizes.iter().any(|s| s.0 == name)
                 {
-                    said.entry(name).or_insert((i, side, *number));
+                    said.entry(name).or_insert((i, side, number));
                 }
             }
         }
@@ -224,7 +257,7 @@ impl Operation {
             }
             formula
         };
-        let known = said.iter().map(|(n, s)| (n.to_string(), s.2.to_string()));
+        let known = said.iter().map(|(n, s)| (n.clone(), s.2.to_string()));
         let mut sizes: Sizes = known.collect();
         sizes.extend(numbers.clone());
         let all = sizes.clone();
@@ -233,7 +266,7 @@ impl Operation {
             let mut names = vec![];
             formula.names(&mut names);
             let mut because = vec![];
-            for (port, side, number) in names.iter().filter_map(|n| said.get(n)) {
+            for (port, side, number) in names.iter().filter_map(|n| said.get(*n)) {
                 let reason = (given[*port].1.0.to_string(), *side, *number);
                 last = last.max(*port);
                 if !because.contains(&reason) {
@@ -253,13 +286,14 @@ impl Operation {
             };
             Unfit::Size { port: last, size }
         };
-        for (i, (port, (value, _, row, rows))) in given.iter().enumerate() {
-            for (formula, side, found) in [
-                (&port.row, Side::Row, *row),
-                (&port.rows, Side::Rows, *rows),
-            ] {
-                let formula = full(formula);
-                if formula.size(&all) != Some(found) {
+        for (i, (port, (value, shape))) in given.iter().enumerate() {
+            for (formula, side, found) in sides(port, *shape) {
+                let formula = full(&formula);
+                let fits = formula.size(&all).is_some_and(|needed| match side {
+                    Side::Below => found <= needed,
+                    _ => found == needed,
+                });
+                if !fits {
                     return Err(explain(&formula, value, false, side, found, i));
                 }
             }

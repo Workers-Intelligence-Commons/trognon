@@ -14,6 +14,12 @@
 //! In a formula, `x[8 to 24]` is the part of each row that holds the numbers 8 to 23, counted
 //! from 0. A formula gives `half` numbers, or `single` ones with `single( )` around it.
 //!
+//! `give chosen whole 10 x 4 below 512` is a value of whole numbers, from 0 to 511, which say
+//! places in other values. In a formula, each row of `x[chosen]` holds the numbers of the same row
+//! of `x` that are at the places in this row of `chosen`.
+//!
+//! In a formula, `sum(x)` is the sum of all the numbers of each row of `x`.
+//!
 //! An operation or a formula can also stand in place of a value that an operation only reads, as
 //! in `rms_norm(mix(streams, weights), scale, ...)`. `want mixed` asks for a value that already
 //! has a name.
@@ -24,8 +30,8 @@
 
 use crate::{
     formula::{self, DEEPEST},
-    mistake::{Mistake, MistakeKind, MistakeKind::*, Place, close},
-    operation::{Operation, Operations, Port, Role, Unfit, kind},
+    mistake::{Misfit, Mistake, MistakeKind, MistakeKind::*, Place, Side, close},
+    operation::{Operation, Operations, Own, PLACE, Port, Role, Shape, Unfit, kind},
     schedule::Kind,
     text::{Expression, Line, Sizes, Wrong, lines},
 };
@@ -43,6 +49,14 @@ pub struct Value {
     /// Numbers in a row.
     pub row: u32,
     pub rows: u32,
+    /// Whole numbers are all below this one.
+    pub below: Option<u32>,
+}
+
+impl Value {
+    pub fn shape(&self) -> Shape {
+        (self.kind, self.row, self.rows, self.below)
+    }
 }
 
 /// An operation on the values of a program.
@@ -173,6 +187,11 @@ impl Reader<'_> {
             let row = size(line)?;
             line.expect("x")?;
             let rows = size(line)?;
+            let below = (kind == Kind::Whole).then(|| {
+                line.expect("below")?;
+                size(line)
+            });
+            let below = below.transpose()?;
             self.program.given.push(self.program.values.len());
             self.add(
                 Value {
@@ -180,6 +199,7 @@ impl Reader<'_> {
                     kind,
                     row,
                     rows,
+                    below,
                 },
                 place,
             );
@@ -261,17 +281,34 @@ impl Reader<'_> {
         if calls && !line.then_sign() && !word(line) && line.then_whole_call() {
             return self.call(line, names, wanted, depth);
         }
+        self.formula(line, names, wanted, depth, false)
+    }
+
+    /// Reads a formula. Gives the sum of each row of it when `adds`, once `sum(` is read.
+    fn formula(
+        &mut self,
+        line: &mut Line,
+        names: &[(String, Range<usize>)],
+        wanted: bool,
+        depth: usize,
+        adds: bool,
+    ) -> Result<(Vec<Id>, Vec<Id>), Wrong> {
         let start = line.at();
-        let single = line.then("(") && line.is("single");
+        let single = !adds && line.then("(") && line.is("single");
         if single {
             line.expect("(")?;
         }
         let mut taken: Vec<(Id, Range<usize>)> = vec![];
         // Of each value, the first number of a row that is read, and how many.
         let mut parts: Vec<(u32, u32)> = vec![];
+        // The value that says which numbers are read instead, with its words.
+        let mut places: Vec<Option<(Id, Range<usize>)>> = vec![];
         let formula = formula::read(line, depth, &mut |line, depth| {
             let at = line.at();
-            let id = if line.then("(") || line.then(".") {
+            let id = if line.then("(") && line.is("sum") {
+                line.expect("(")?;
+                self.formula(line, &[], false, depth + 1, true)?.0[0]
+            } else if line.then("(") || line.then(".") {
                 self.call(line, &[], false, depth + 1)?.0[0]
             } else {
                 let value = line.name()?;
@@ -279,8 +316,43 @@ impl Reader<'_> {
             };
             let row = self.program.values[id].row;
             let mut part = (0, row);
+            let mut place = None;
             let named = line.words(at..line.at()).to_string();
-            if line.is("[") {
+            if self.program.values[id].kind == Kind::Whole {
+                return Err(line.wrong(at..line.at(), WholeNumbers(named)));
+            }
+            if line.is("[") && !line.then_number() {
+                let from = line.at();
+                let name = line.name()?;
+                let chosen = self.value(&name)?;
+                let words = from..line.at();
+                line.expect("]")?;
+                let value = &self.program.values[chosen];
+                let Some(below) = value.below else {
+                    let kind = WrongType {
+                        operation: line.words(at..line.at()).to_string(),
+                        value: name,
+                        found: value.kind,
+                        needed: Kind::Whole,
+                    };
+                    return Err(line.wrong(words, kind));
+                };
+                if below > row {
+                    let size = Misfit {
+                        value: name,
+                        inside: false,
+                        side: Side::Below,
+                        found: below,
+                        needed: Some(row),
+                        formula: None,
+                        because: vec![(named, Side::Row, row)],
+                    };
+                    let operation = "formula".to_string();
+                    return Err(line.wrong(words, WrongSize { operation, size }));
+                }
+                part = (0, value.row);
+                place = Some((chosen, words));
+            } else if line.words(line.at() - 1..line.at()) == "[" {
                 let from = line.whole()?;
                 line.expect("to")?;
                 let to = line.whole()?;
@@ -291,20 +363,33 @@ impl Reader<'_> {
                 }
                 part = (from, to - from);
             }
-            let same = |i: &usize| (taken[*i].0, parts[*i]) == (id, part);
+            let chosen = |p: &Option<(Id, Range<usize>)>| p.as_ref().map(|p| p.0);
+            let same = |i: &usize| {
+                (taken[*i].0, parts[*i], chosen(&places[*i])) == (id, part, chosen(&place))
+            };
             Ok((0..taken.len()).find(same).unwrap_or_else(|| {
                 taken.push((id, at..line.at()));
                 parts.push(part);
+                places.push(place);
                 taken.len() - 1
             }))
         })?;
-        if single {
+        if single || adds {
             line.expect(")")?;
         }
         let all = start..line.at();
         if taken.is_empty() {
             let kind = Expected("a value, or a formula that holds one,".to_string());
             return Err(line.wrong(all, kind));
+        }
+        // The places are values that it reads too, after the others.
+        let mut ports: Vec<String> = (0..taken.len()).map(|i| format!("in_{i}")).collect();
+        for (i, place) in places.into_iter().enumerate() {
+            if let Some((id, words)) = place {
+                parts.push((0, self.program.values[id].row));
+                ports.push(format!("in_{i}{PLACE}"));
+                taken.push((id, words));
+            }
         }
         // The first value that has more than one number in a row, or more than one row.
         let size = |i: usize, rows: bool| {
@@ -331,27 +416,41 @@ impl Reader<'_> {
                 return Err(line.wrong(words.unwrap().1.clone(), Uneven { first, other }));
             }
         }
-        let port = |name: String, role, kind, [row, rows]: [u32; 2]| Port {
+        let added = adds.then_some(result[0]);
+        if adds {
+            result[0] = 1;
+        }
+        let port = |name: String, role, kind, [row, rows]: [u32; 2], below: Option<u32>| Port {
             name,
             role,
             kind,
             row: Expression::Number(row),
             rows: Expression::Number(rows),
+            below: below.map(Expression::Number),
         };
-        let values = taken.iter().enumerate().map(|(i, (id, _))| {
+        let values = ports.into_iter().zip(&taken).enumerate();
+        let values = values.map(|(i, (name, (id, _)))| {
             let size = [size(i, false), size(i, true)];
-            let kind = self.program.values[*id].kind;
-            port(format!("in_{i}"), Role::Takes, kind, size)
+            let value = &self.program.values[*id];
+            port(name, Role::Takes, value.kind, size, value.below)
         });
         let mut ports: Vec<Port> = values.collect();
-        let kind = if single { Kind::Single } else { Kind::Half };
-        ports.push(port("result".to_string(), Role::Gives, kind, result));
+        let kind = if single || adds {
+            Kind::Single
+        } else {
+            Kind::Half
+        };
+        ports.push(port("result".to_string(), Role::Gives, kind, result, None));
         let operation = Operation {
-            name: "formula".to_string(),
+            name: if adds { "sum" } else { "formula" }.to_string(),
             ports,
             numbers: vec![],
             sizes: vec![],
-            formula: Some((formula, parts.iter().map(|p| p.0).collect())),
+            formula: Some(Own {
+                formula,
+                firsts: parts.iter().map(|p| p.0).collect(),
+                added,
+            }),
         };
         let words = [all.clone(), all];
         let operation = Arc::new(operation);
@@ -531,14 +630,22 @@ impl Reader<'_> {
                 kind: port.kind,
                 row: size(&port.row)?,
                 rows: size(&port.rows)?,
+                below: port.below.as_ref().map(size).transpose()?,
             };
+            if value.row == 0 || value.rows == 0 {
+                return Err(line.wrong(all.clone(), Empty(port.name.clone())));
+            }
             let place = line.place(words.clone());
             // A formula reads each number before it writes it, unless it reads other numbers of
             // the same row too.
             let in_place = |i: &usize| {
                 let size = &self.program.values[ids[*i]];
                 let whole = [&size.row, &size.rows].map(|n| Expression::Number(*n));
-                operation.formula.is_some() && [&takes[*i].row, &takes[*i].rows] == whole.each_ref()
+                let place = format!("{}{PLACE}", takes[*i].name);
+                let chosen = takes.iter().any(|t| t.name == place);
+                operation.formula.is_some()
+                    && !chosen
+                    && [&takes[*i].row, &takes[*i].rows] == whole.each_ref()
             };
             let read = (0..ids.len()).filter(|i| !in_place(i)).map(|i| ids[i]);
             let read: Vec<Id> = read.collect();
@@ -582,7 +689,7 @@ impl Reader<'_> {
             .map(|(port, (id, words))| {
                 let value = &self.program.values[*id];
                 let name = line.words(words.clone());
-                (*port, (name, value.kind, value.row, value.rows))
+                (*port, (name, value.shape()))
             })
             .collect();
         operation.fit(&given, numbers).map_err(|unfit| {
@@ -590,7 +697,7 @@ impl Reader<'_> {
             let (port, kind) = match unfit {
                 Unfit::Size { port, size } => (port, WrongSize { operation, size }),
                 Unfit::Type { port } => {
-                    let (needs, (name, found, ..)) = &given[port];
+                    let (needs, (name, (found, ..))) = &given[port];
                     let kind = WrongType {
                         operation,
                         value: name.to_string(),
@@ -629,9 +736,9 @@ impl Reader<'_> {
         let before = &self.program.values[id];
         if *before != value {
             return Err(OtherPlace {
+                found: before.shape(),
+                needed: value.shape(),
                 name: value.name,
-                found: (before.kind, before.row, before.rows),
-                needed: (value.kind, value.row, value.rows),
             });
         }
         self.replaced.push(id);

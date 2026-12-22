@@ -11,13 +11,15 @@ use trognon_gen::{
 };
 
 /// The kernels of this backend. Each file says what its kernel does, then holds its code.
-const KERNELS: [&str; 7] = [
+const KERNELS: [&str; 9] = [
     include_str!("../kernels/mix.kernel"),
     include_str!("../kernels/rms_norm.kernel"),
     include_str!("../kernels/rms_norm_groups.kernel"),
     include_str!("../kernels/short_convolution.kernel"),
     include_str!("../kernels/matrix_product.kernel"),
     include_str!("../kernels/matrix_product_plain.kernel"),
+    include_str!("../kernels/choose.kernel"),
+    include_str!("../kernels/chosen_product.kernel"),
     include_str!("../kernels/linear_attention.kernel"),
 ];
 

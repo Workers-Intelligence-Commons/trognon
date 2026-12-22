@@ -293,6 +293,10 @@ impl Ready {
         self.launches(device, &memory, 1).run().unwrap();
         let read = |id: &usize| match self.program.values[*id].kind {
             Kind::Single => memory[*id].read(),
+            Kind::Whole => {
+                let numbers = memory[*id].read::<u32>();
+                numbers.into_iter().map(|n| n as f32).collect()
+            }
             _ => read_halves(&memory[*id]),
         };
         self.program.results.iter().map(read).collect()
@@ -312,10 +316,16 @@ impl Ready {
                 let nothing = vec![f32::NAN; if numbers.is_none() { size } else { 0 }];
                 let numbers = numbers.unwrap_or(&nothing);
                 assert_eq!(numbers.len(), size, "{}", value.name);
-                if value.kind == Kind::Single {
-                    singles(device, numbers)
-                } else {
-                    halves(device, numbers)
+                match value.kind {
+                    Kind::Single => singles(device, numbers),
+                    Kind::Whole => {
+                        let buffer = device.buffer(size * 4).unwrap();
+                        // What was never written is a place that no value has.
+                        let whole = |x: &f32| if x.is_nan() { u32::MAX } else { *x as u32 };
+                        buffer.write(&numbers.iter().map(whole).collect::<Vec<u32>>());
+                        Rc::new(buffer)
+                    }
+                    _ => halves(device, numbers),
                 }
             })
             .collect()

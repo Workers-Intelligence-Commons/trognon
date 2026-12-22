@@ -191,6 +191,7 @@ impl Kernel {
                 port.kind
             },
             row: port.row.clone(),
+            below: port.below.clone(),
         });
         let start = Schedule {
             values: values.collect(),

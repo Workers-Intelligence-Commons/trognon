@@ -56,6 +56,13 @@ pub fn dot(format: Format, a: &[f64], b: &[f64]) -> f64 {
     sum(format, a.len()) * size + too_small(format, a.len())
 }
 
+/// `errors` says how far each number may already be from the right one.
+pub fn sum_of(format: Format, numbers: &[f64], errors: &[f64]) -> f64 {
+    let size: f64 = numbers.iter().map(|x| x.abs()).sum();
+    let before: f64 = errors.iter().sum();
+    before + sum(format, numbers.len()) * (size + before) + format.smallest
+}
+
 pub fn mlp(format: Format, w1: &[Vec<f64>], b: &[f64], w2: &[f64], x: &[f64]) -> f64 {
     let mut from_hidden = 0.0;
     let mut size = 0.0;

@@ -5,11 +5,12 @@ mod common;
 use common::*;
 use trognon_gen::{schedule::Kind, text::Expression};
 use trognon_spec::{
+    choice::{choice_reference, sum_reference},
     dot::dot_reference,
     formula::formula_reference,
     linear_attention::{Correction, Token, linear_attention_reference},
     rms_norm::rms_norm_reference,
-    tolerance::{self, F16, F32},
+    tolerance::{self, F16, F32, stored},
 };
 use trognon_vulkan::{Device, glsl};
 
@@ -271,8 +272,9 @@ fn formulas_follow_their_reference() {
             let x = format!("give x half {width} x {rows}\n");
             let program = program(&format!("{x}{}{b}want y = {formula}", text.concat()));
             let applied = &program.operations[0];
-            let (exact, firsts) = applied.operation.formula.as_ref().unwrap();
-            let exact = exact.with(&|n| n.parse::<f64>().unwrap());
+            let own = applied.operation.formula.as_ref().unwrap();
+            let firsts = &own.firsts;
+            let exact = own.formula.with(&|n| n.parse::<f64>().unwrap());
             for way in ways(&program) {
                 let kernel = ready(&device, &program, &way);
                 for kind in NUMBERS {
@@ -620,4 +622,166 @@ fn the_card_and_the_processor_agree_on_time() {
         closest = closest.max(card.as_secs_f64() / processor.as_secs_f64());
     }
     assert!(closest > 0.5, "the card counts {closest} of the time");
+}
+
+/// Places in a row of `below` numbers, as a value of whole numbers holds them.
+fn places(random: &mut Random, count: usize, below: usize) -> Vec<f32> {
+    (0..count)
+        .map(|_| (random.share() * below as f32) as usize as f32)
+        .collect()
+}
+
+#[test]
+fn choose_follows_its_reference() {
+    let device = Device::open().unwrap();
+    let mut random = Random(12);
+    for (width, rows, count) in [
+        (512, 3, 10),
+        (256, 1, 256),
+        (3, 4, 2),
+        (100, 5, 1),
+        (4096, 2, 7),
+    ] {
+        let program = program(&format!(
+            "give x single {width} x {rows}\nwant places = choose(x, count = {count})"
+        ));
+        for way in ways(&program) {
+            let kernel = ready(&device, &program, &way);
+            let check = |what: &str, x: Vec<f32>| {
+                let got = &kernel.run(&device, &[("x", &x)])[0];
+                for (x, got) in x.chunks(width).zip(got.chunks(count)) {
+                    let chosen = choice_reference(&wide(x), count);
+                    let wanted: Vec<_> = (0..width).filter(|i| chosen[*i]).collect();
+                    let mut got: Vec<_> = got.iter().map(|p| *p as usize).collect();
+                    got.sort();
+                    assert_eq!(got, wanted, "{what}, {count} of {width}");
+                }
+            };
+            for kind in NUMBERS {
+                check(&format!("{kind:?}"), random.of_kind(width * rows, kind));
+            }
+            // Many equal numbers, some infinite ones, and zeros of both signs.
+            check("whole", random.whole(width * rows, 3));
+            let odd = [
+                0.0,
+                -0.0,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::MAX,
+                -1e-40,
+            ];
+            let of = places(&mut random, width * rows, odd.len());
+            check("odd", of.iter().map(|i| odd[*i as usize]).collect());
+        }
+        // The places stay in the row, and are all different, even when no number is valid.
+        let kernel = ready(&device, &program, &ways(&program)[0]);
+        let got = &kernel.run(&device, &[("x", &vec![f32::NAN; width * rows])])[0];
+        for got in got.chunks(count) {
+            let mut got: Vec<_> = got.iter().map(|p| *p as usize).collect();
+            got.sort();
+            got.dedup();
+            assert!(got.len() == count && got[count - 1] < width, "{got:?}");
+        }
+    }
+}
+
+/// Each row of the result with a matrix of its own, when the rows of `left` serve once or more.
+#[test]
+fn chosen_product_follows_its_reference() {
+    let device = Device::open().unwrap();
+    let mut random = Random(13);
+    for (terms, columns, matrices, count, rows, serving) in [
+        (48, 64, 5, 3, 2, 3),
+        (48, 64, 5, 3, 2, 1),
+        (768, 128, 4, 2, 3, 2),
+        (16, 16, 2, 1, 1, 1),
+    ] {
+        let results = count * rows;
+        let program = program(&format!(
+            "give left half {terms} x {}\ngive right half 16 x {}\ngive chosen whole {count} x {rows} below {matrices}\nwant y = chosen_product(left, right, chosen, columns = {columns})",
+            results / serving,
+            columns / 16 * terms * matrices
+        ));
+        for way in ways(&program) {
+            let kernel = ready(&device, &program, &way);
+            for kind in NUMBERS {
+                let left = random.of_kind(terms * results / serving, kind);
+                let weights = random.of_kind(terms * columns * matrices, Numbers::Ordinary);
+                let one = weights.chunks(terms * columns);
+                let right: Vec<f32> = one.clone().flat_map(|w| packed(terms as u32, w)).collect();
+                let mut chosen = places(&mut random, results, matrices);
+                chosen[0] = matrices as f32 - 1.0;
+                let got = kernel.run(
+                    &device,
+                    &[("left", &left), ("right", &right), ("chosen", &chosen)],
+                );
+                let matrices: Vec<_> = one.collect();
+                let what = format!("{terms} x {columns}, {count} of {rows}, {kind:?}");
+                for (row, got) in got[0].chunks(columns).enumerate() {
+                    let left = &left[row / serving * terms..][..terms];
+                    let matrix = matrices[chosen[row] as usize];
+                    judge_product(&what, terms as u32, left, matrix, got);
+                }
+            }
+        }
+    }
+}
+
+/// The sum of a formula, and formulas that read the numbers at chosen places.
+#[test]
+fn sums_and_chosen_places_follow_their_references() {
+    let device = Device::open().unwrap();
+    let mut random = Random(14);
+    for (width, rows, count) in [(512, 3, 10), (24, 5, 256), (3072, 1, 3), (1, 2, 1)] {
+        for formula in [
+            "sum(x * g)",
+            "sum(x[places])",
+            "x[places] / 2 + g[0 to 1]",
+            "one[places] - x[places]",
+        ] {
+            let program = program(&format!(
+                "give x half {width} x {rows}\ngive g half {width} x {rows}\ngive one single {width} x 1\ngive places whole {count} x {rows} below {width}\nwant y = single({formula})"
+            ));
+            let one = random.of_kind(width, Numbers::Ordinary);
+            let places = places(&mut random, count * rows, width);
+            for way in ways(&program) {
+                let kernel = ready(&device, &program, &way);
+                for kind in [Numbers::Ordinary, Numbers::Tiny, Numbers::Zero] {
+                    let mut halves = || random.of_kind(width * rows, kind);
+                    let (x, g) = (halves(), halves());
+                    let given: [(&str, &[f32]); 4] =
+                        [("x", &x), ("g", &g), ("one", &one), ("places", &places)];
+                    let got = &kernel.run(&device, &given)[0];
+                    // What each number of the result is the sum of.
+                    let sums = (0..rows).flat_map(|row| {
+                        let of = |all: &[f32]| wide(&all[row * width..][..width]);
+                        let (x, g) = (of(&x), of(&g));
+                        let places = places[row * count..][..count].iter().map(|p| *p as usize);
+                        match formula {
+                            "sum(x * g)" => vec![x.iter().zip(&g).map(|(x, g)| x * g).collect()],
+                            "sum(x[places])" => vec![places.map(|p| x[p]).collect()],
+                            "one[places] - x[places]" => {
+                                places.map(|p| vec![one[p] as f64, -x[p]]).collect()
+                            }
+                            _ => places.map(|p| vec![x[p] / 2.0, g[0]]).collect::<Vec<_>>(),
+                        }
+                    });
+                    let mut count = 0;
+                    for (i, terms) in sums.enumerate() {
+                        let rounded = |x: &f64| stored(F32, *x);
+                        let errors: Vec<f64> = terms.iter().map(rounded).collect();
+                        let result = sum_reference(&terms);
+                        assert!(
+                            (got[i] as f64 - result).abs()
+                                <= tolerance::sum_of(F32, &terms, &errors),
+                            "{formula}, {width} x {rows}, {kind:?}, {i}: {} for {result}",
+                            got[i]
+                        );
+                        count += 1;
+                    }
+                    assert_eq!(count, got.len());
+                }
+            }
+        }
+    }
 }

@@ -1,6 +1,6 @@
 # 0040. A program writes calculations on each number as formulas
 
-Status: followed, 2026-12-22.
+Status: followed, 2026-12-22. [ADR 0042](0042-a-program-can-choose-what-it-reads.md) lets a formula also read chosen places and use the sum of a row.
 
 ## Context
 

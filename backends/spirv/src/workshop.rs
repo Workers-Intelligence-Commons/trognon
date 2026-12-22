@@ -18,7 +18,7 @@ use trognon_gen::{
     mistake::Mistake,
     parts::{self, Part},
     program::Program,
-    schedule::{Kind, Place, Schedule},
+    schedule::{Kind, Place, Schedule, Value},
 };
 use trognon_registry::{
     race::{Other, Rivals, Witness, middle, race},
@@ -492,7 +492,7 @@ impl Workshop {
                 continue;
             };
             if !memory.contains_key(&value.name) {
-                let buffer = self.random(value.row as usize * rows as usize, value.kind)?;
+                let buffer = self.random(value, rows)?;
                 memory.insert(value.name.clone(), Rc::new(buffer));
             }
             buffers.push(memory[&value.name].clone());
@@ -506,9 +506,9 @@ impl Workshop {
 
     /// Numbers between -1 and 1 drawn at random, always the same ones so that two measurements
     /// can be compared.
-    fn random(&self, count: usize, kind: Kind) -> Result<Buffer, Trouble> {
-        let buffer = self.device.buffer(count * kind.bytes() as usize)?;
-        let count = count * kind.bytes() as usize / if kind == Kind::Single { 4 } else { 2 };
+    fn random(&self, value: &Value, rows: u32) -> Result<Buffer, Trouble> {
+        let count = value.row as usize * rows as usize;
+        let buffer = self.device.buffer(count * value.kind.bytes() as usize)?;
         let mut seed = 1u64;
         let mut draw = || {
             seed = seed
@@ -516,7 +516,13 @@ impl Workshop {
                 .wrapping_add(1442695040888963407);
             (seed >> 40) as f32 / (1u64 << 23) as f32 - 1.0
         };
-        match kind {
+        match value.kind {
+            // Places that a kernel can read without leaving the value.
+            Kind::Whole => {
+                let below = value.below.unwrap_or(1);
+                let mut place = || ((draw() + 1.0) / 2.0 * below as f32) as u32 % below;
+                buffer.write(&(0..count).map(|_| place()).collect::<Vec<_>>())
+            }
             Kind::Single => buffer.write(&(0..count).map(|_| draw()).collect::<Vec<f32>>()),
             _ => buffer.write(
                 &(0..count)

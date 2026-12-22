@@ -70,6 +70,8 @@ pub struct Kernel {
 pub enum Kind {
     /// Numbers of 32 bits, one by one.
     Single,
+    /// Whole numbers of 32 bits, from 0, one by one.
+    Whole,
     /// Numbers of 16 bits, one by one.
     Half,
     /// Numbers of 16 bits, read and written four at a time.
@@ -80,13 +82,17 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::Single => "single",
+            Kind::Whole => "whole",
             Kind::Half => "half",
             Kind::Half4 => "half4",
         }
     }
 
     pub fn bytes(self) -> u32 {
-        if self == Kind::Single { 4 } else { 2 }
+        match self {
+            Kind::Single | Kind::Whole => 4,
+            Kind::Half | Kind::Half4 => 2,
+        }
     }
 
     pub fn together(self) -> u32 {
@@ -114,6 +120,8 @@ pub struct Value<N = u32> {
     pub kind: Kind,
     /// Numbers from the start of a row to the start of the next.
     pub row: N,
+    /// Whole numbers are all below this one.
+    pub below: Option<N>,
 }
 
 /// Where a kernel finds, or puts, one of its values.
@@ -297,11 +305,16 @@ impl<N, M> Change<'_, N, M> {
                 },
                 Place::Own => Place::Own,
             };
+            let below = match &v.below {
+                Some(below) => Some((self.size)(below)?),
+                None => None,
+            };
             Some(Value {
                 name: (self.value)(&v.name),
                 place,
                 kind: v.kind,
                 row: (self.size)(&v.row)?,
+                below,
             })
         };
         let link = |l: &Link| {
@@ -567,11 +580,11 @@ impl<N: Size> Schedule<N> {
         if self.value(&name).is_ok() {
             return Err(NameTaken(name).into());
         }
-        let kinds = [Kind::Single, Kind::Half, Kind::Half4];
+        let kinds = [Kind::Single, Kind::Whole, Kind::Half, Kind::Half4];
         let kind = kinds
             .into_iter()
             .find(|k| line.is(k.name()))
-            .ok_or_else(|| line.expected("`single`, `half` or `half4`"))?;
+            .ok_or_else(|| line.expected("`single`, `whole`, `half` or `half4`"))?;
         let row = N::read(line)?;
         let place = if own {
             Place::Own
@@ -584,11 +597,13 @@ impl<N: Size> Schedule<N> {
                 Place::Memory { rows }
             }
         };
+        let below = line.is("below").then(|| N::read(line)).transpose()?;
         self.values.push(Value {
             name,
             place,
             kind,
             row,
+            below,
         });
         Ok(None)
     }
@@ -652,6 +667,7 @@ impl<N: Size> Schedule<N> {
         self.asks.iter().for_each(|a| a.1.names(&mut used));
         for value in &self.values {
             value.row.names(&mut numbers);
+            value.below.iter().for_each(|b| b.names(&mut numbers));
             if let Place::Memory { rows } | Place::Here { rows } = &value.place {
                 rows.names(&mut numbers);
             }
@@ -758,14 +774,17 @@ impl fmt::Display for Schedule {
             place,
             kind,
             row,
+            below,
         } in &self.values
         {
             let kind = kind.name();
             match place {
-                Place::Memory { rows } => writeln!(f, "memory {name} {kind} {row} x {rows}")?,
-                Place::Here { rows } => writeln!(f, "here {name} {kind} {row} x {rows}")?,
-                Place::Own => writeln!(f, "own {name} {kind} {row}")?,
+                Place::Memory { rows } => write!(f, "memory {name} {kind} {row} x {rows}")?,
+                Place::Here { rows } => write!(f, "here {name} {kind} {row} x {rows}")?,
+                Place::Own => write!(f, "own {name} {kind} {row}")?,
             }
+            below.iter().try_for_each(|b| write!(f, " below {b}"))?;
+            writeln!(f)?;
         }
         for Link {
             kernel,
