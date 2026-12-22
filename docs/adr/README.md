@@ -64,6 +64,7 @@ A new record starts from [template.md](template.md).
 | [0042](0042-a-program-can-choose-what-it-reads.md) | A program can choose what it reads |
 | [0043](0043-the-context-is-a-value-whose-size-does-not-change.md) | The context is a value whose size does not change |
 | [0044](0044-a-value-says-how-its-numbers-are-stored.md) | A value says how its numbers are stored |
+| [0045](0045-an-agent-tells-its-user-before-it-weakens-a-test.md) | An agent tells its user before it weakens a test |
 
 ## Open questions
 

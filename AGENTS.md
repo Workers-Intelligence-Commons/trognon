@@ -48,6 +48,10 @@ Compare the kernel with the reference on the hardware it is written for. Include
 
 Test the kernel joined to others as well as alone, because it can be correct alone and wrong once joined ([ADR 0031](docs/adr/0031-kernels-are-composed-in-an-assembly-language-of-our-own.md)).
 
+## Tell the user before you weaken a test
+
+Do not weaken a test without telling the user. A test is weakened when it catches fewer mistakes than before, or different ones, for example when you remove a case, accept a larger error or change a reference. Before the commit, say explicitly what the test no longer catches, and why ([ADR 0045](docs/adr/0045-an-agent-tells-its-user-before-it-weakens-a-test.md)). You can add cases without telling the user.
+
 ## The language of programs only grows
 
 Trognon has to read every version of the language of programs that it has ever published, and keep its meaning ([ADR 0037](docs/adr/0037-every-text-carries-the-version-of-its-language.md)). So never remove a word from a published version, and never change what a published word or operation means. A new word needs a new version of the language.

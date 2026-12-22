@@ -225,7 +225,7 @@ fn small_numbers_only_go_to_kernels_that_read_each_number() {
     );
 }
 
-/// An operation can read the same value in two places, and its memory is still described once.
+/// When an operation takes the same value twice, a schedule still describes this value once.
 #[test]
 fn a_value_read_in_two_places_is_in_a_schedule_once() {
     let program = program(

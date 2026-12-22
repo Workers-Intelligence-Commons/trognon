@@ -323,8 +323,8 @@ impl Kernel {
 }
 
 impl Schedule {
-    /// The same schedule, where a value that several ports read is described once. Nothing when
-    /// they read it by different numbers at once.
+    /// The same schedule, where a value that several ports read is described once. Nothing when one
+    /// port reads it one number at a time and another one four at a time.
     fn with_values_once(mut self) -> Option<Schedule> {
         let mut values: Vec<Value> = vec![];
         for value in self.values {
