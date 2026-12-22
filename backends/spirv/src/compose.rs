@@ -1,7 +1,11 @@
 //! Turns a composition into one kernel in GLSL, and compiles it to SPIR-V.
 
 use std::{fmt::Write, io, process::Command};
-use trognon_gen::assembly::{Composition, Kind, Place, Step, Value};
+use trognon_gen::{
+    assembly::{Composition, Kind, Place, Step, Value},
+    declare::Declaration,
+    graph::Graph,
+};
 
 /// Threads of a group, which are also one team of the graphics card.
 pub const THREADS: u32 = 64;
@@ -12,35 +16,35 @@ const WRITTEN_OUT: u32 = 16;
 struct Source {
     name: &'static str,
     code: &'static str,
-    /// The values the brick changes. The compiler refuses a brick that changes another.
-    writes: &'static [&'static str],
+    /// What the brick says of itself, in the assembly language.
+    declaration: &'static str,
 }
 
 const SOURCES: [Source; 5] = [
     Source {
         name: "mix",
         code: include_str!("../kernels/mix.glsl"),
-        writes: &["result"],
+        declaration: include_str!("../kernels/mix.tr"),
     },
     Source {
         name: "rms_norm",
         code: include_str!("../kernels/rms_norm.glsl"),
-        writes: &["result"],
+        declaration: include_str!("../kernels/rms_norm.tr"),
     },
     Source {
         name: "matrix_product",
         code: include_str!("../kernels/matrix_product.glsl"),
-        writes: &["result"],
+        declaration: include_str!("../kernels/matrix_product.tr"),
     },
     Source {
         name: "matrix_product_plain",
         code: include_str!("../kernels/matrix_product_plain.glsl"),
-        writes: &["result"],
+        declaration: include_str!("../kernels/matrix_product_plain.tr"),
     },
     Source {
         name: "linear_attention",
         code: include_str!("../kernels/linear_attention.glsl"),
-        writes: &["memory", "result"],
+        declaration: include_str!("../kernels/linear_attention.tr"),
     },
 ];
 
@@ -49,19 +53,13 @@ fn source(name: &str) -> Result<&'static Source, Refusal> {
     found.ok_or_else(|| Refusal::UnknownSource(name.to_string()))
 }
 
-/// Whether a brick of the composition changes this value.
-fn is_written(composition: &Composition, value: &str) -> Result<bool, Refusal> {
-    for link in composition.links.iter().filter(|l| l.value == value) {
-        let brick = composition
-            .bricks
-            .iter()
-            .find(|b| b.name == link.brick)
-            .unwrap();
-        if source(&brick.source)?.writes.contains(&link.port.as_str()) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+/// Every way this backend has to do an operation of a graph. None when its sizes suit no brick.
+pub fn works(graph: &Graph, operation: usize) -> Vec<Composition> {
+    let works = SOURCES.iter().flat_map(|source| {
+        let works = Declaration::parse(source.declaration).and_then(|d| d.works(graph, operation));
+        works.unwrap_or_else(|mistake| panic!("{}.tr: {mistake:?}", source.name))
+    });
+    works.collect()
 }
 
 #[derive(Debug)]
@@ -111,6 +109,8 @@ fn indexes<'a>(steps: &'a [Step], found: &mut Vec<&'a str>) {
 fn body(steps: &[Step], code: &mut String) {
     for step in steps {
         match step {
+            // These only serve to join.
+            Step::Needs { .. } | Step::Gives(_) => {}
             Step::Wait => code.push_str("barrier();\n"),
             Step::Run {
                 brick,
@@ -158,6 +158,7 @@ pub fn buffers(composition: &Composition) -> Vec<&str> {
 }
 
 pub fn glsl(composition: &Composition) -> Result<String, Refusal> {
+    let composition = &composition.alone();
     let mut code = String::from(
         "#version 450
 #extension GL_KHR_cooperative_matrix : require
@@ -181,7 +182,11 @@ pub fn glsl(composition: &Composition) -> Result<String, Refusal> {
         match place {
             Place::Memory { .. } => {
                 // Knowing what never changes, the compiler groups its reads instead of waiting for each.
-                let only_read = if is_written(composition, name)? {
+                let only_read = if composition
+                    .links
+                    .iter()
+                    .any(|l| l.value == *name && l.changes)
+                {
                     ""
                 } else {
                     "readonly "

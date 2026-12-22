@@ -2,7 +2,7 @@
 //! remembers both (ADR 0010, ADR 0027).
 
 use crate::{
-    Buffer, Device, Failure, Kernel, Launch, Plan, bricks,
+    Buffer, Device, Failure, Kernel, Launch, Plan,
     compose::{self, Refusal},
 };
 use std::{collections::BTreeMap, io, path::Path, rc::Rc, time::Duration};
@@ -139,7 +139,7 @@ impl Workshop {
     /// Every way this backend knows to calculate a graph.
     pub fn variants(&self, graph: &Graph) -> Vec<Variant> {
         let works: Vec<_> = (0..graph.operations.len())
-            .map(|o| bricks::works(graph, o))
+            .map(|o| compose::works(graph, o))
             .collect();
         variants(graph, &works)
     }

@@ -1,0 +1,22 @@
+operation matrix_product
+try height 4 16 32
+size width = 64
+size tiles_down = rows / height
+size tiles_across = columns / width
+size blocks = terms / 16
+size packed = columns / 16 * terms
+
+brick product matrix_product_plain terms=terms rows=height
+memory left half4 terms x rows
+memory right half4 16 x packed
+memory result half4 columns x rows
+product.left(row, term) = left[row, term]
+product.right(term, column) = right[column / 16 * terms + term, column % 16]
+product.result(row, column) -> result[row, column]
+
+groups across tiles_across down tiles_down
+ask r = down * height
+ask c = across * width
+needs left[r, 0] height x terms
+product.tile r, c
+gives result[r, c] height x width

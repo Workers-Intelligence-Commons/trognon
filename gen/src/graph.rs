@@ -39,30 +39,80 @@ pub enum Operation {
 use Operation::*;
 
 impl Operation {
-    pub fn reads(&self) -> Vec<Id> {
+    /// The name by which a brick says that it covers this operation.
+    pub fn name(&self) -> &'static str {
+        match self {
+            MatrixProduct { .. } => "matrix_product",
+            LinearAttention { .. } => "linear_attention",
+            Mix { .. } => "mix",
+            RmsNorm { .. } => "rms_norm",
+        }
+    }
+
+    /// The values of the operation, by the names that bricks use.
+    pub fn values(&self) -> Vec<(&'static str, Id)> {
         match *self {
-            MatrixProduct { left, right, .. } => vec![left, right],
+            MatrixProduct {
+                left,
+                right,
+                result,
+            } => vec![("left", left), ("right", right), ("result", result)],
             LinearAttention {
                 input,
                 keep,
                 strength,
                 state,
-                ..
-            } => vec![input, keep, strength, state],
+                result,
+            } => {
+                vec![
+                    ("input", input),
+                    ("keep", keep),
+                    ("strength", strength),
+                    ("state", state),
+                    ("result", result),
+                ]
+            }
             Mix {
-                streams, weights, ..
-            } => vec![streams, weights],
-            RmsNorm { input, scale, .. } => vec![input, scale],
+                streams,
+                weights,
+                result,
+            } => vec![
+                ("streams", streams),
+                ("weights", weights),
+                ("result", result),
+            ],
+            RmsNorm {
+                input,
+                scale,
+                result,
+                ..
+            } => vec![("input", input), ("scale", scale), ("result", result)],
+        }
+    }
+
+    /// What the operation says besides its values.
+    pub fn numbers(&self) -> Vec<(&'static str, &str)> {
+        match self {
+            RmsNorm { floor, .. } => vec![("floor", floor)],
+            _ => vec![],
         }
     }
 
     pub fn writes(&self) -> Vec<Id> {
-        match *self {
-            LinearAttention { state, result, .. } => vec![result, state],
-            MatrixProduct { result, .. } | Mix { result, .. } | RmsNorm { result, .. } => {
-                vec![result]
-            }
-        }
+        let written = |name: &str| name == "result" || name == "state";
+        self.values()
+            .into_iter()
+            .filter(|v| written(v.0))
+            .map(|v| v.1)
+            .collect()
+    }
+
+    pub fn reads(&self) -> Vec<Id> {
+        self.values()
+            .into_iter()
+            .filter(|v| v.0 != "result")
+            .map(|v| v.1)
+            .collect()
     }
 }
 

@@ -10,7 +10,9 @@ A kernel written by hand is called a brick, and it lives in the folder of its ba
 
 A composition says which parts of the bricks run, in which order, and where each value sits. It is written in the assembly language of Trognon, which `gen/src/assembly.rs` describes. The backend turns a composition into one kernel and compiles it.
 
-A program describes a graph, which holds values and the operations between them. Each brick declares which piece of its inputs it needs and which piece of its result it gives. From these declarations, Trognon writes the compositions of a graph by itself. Two bricks can join only when their pieces match, when one of them can work on any piece it is asked for, and when nothing else needs the value between them.
+Each brick has a declaration next to its code, written in the same assembly language, with names for the sizes that change ([ADR 0035](docs/adr/0035-one-language-describes-the-kernels-and-what-is-made-of-them.md)). The declaration says which piece of its inputs the brick needs and which piece of its result it gives. `gen/src/declare.rs` describes what a declaration adds to the language.
+
+A program describes a graph, which holds values and the operations between them. From the declarations, Trognon writes the compositions of a graph by itself. Two bricks can join only when their pieces match, when one of them can work on any piece it is asked for, and when nothing else needs the value between them.
 
 Joining bricks is not always faster, for example when the parts together need more memory than a group of threads can keep. So Trognon measures both on the machine and keeps the faster.
 

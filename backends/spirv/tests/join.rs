@@ -2,8 +2,8 @@
 //! These tests need no graphics card.
 
 mod common;
-use common::{FLOOR, Layer, ways};
-use trognon_gen::assembly::{Kind::*, Step};
+use common::{FLOOR, Layer, Streams, ways};
+use trognon_gen::assembly::{Composition, Kind::*, Step};
 use trognon_gen::graph::{Graph, Id, Operation::*};
 
 const ROWS: u32 = 4;
@@ -95,7 +95,7 @@ fn a_joined_kernel_runs_before_its_input_changes() {
     // Apart, the first mix still comes before the change of what it reads.
     let apart = ways.iter().find(|w| w.len() == 3).unwrap();
     let at = |name: &str| apart.iter().position(|c| c.bricks[0].name == name).unwrap();
-    assert!(at("brick0") < at("brick1"));
+    assert!(at("mix_0") < at("mix_1"));
 }
 
 /// The threads of a group must wait for a block to be written before they read it, and for
@@ -126,5 +126,33 @@ fn a_block_kept_by_the_group_is_waited_for_on_both_sides() {
             ),
             "{blocks:?}"
         );
+    }
+}
+
+/// What Trognon writes is a text of the language like any other, so a person can take it,
+/// change it and give it back.
+#[test]
+fn a_written_composition_reads_back_the_same() {
+    let layer = Layer {
+        tokens: 64,
+        terms: 16,
+        heads: 2,
+        key: 64,
+        corrections: 1,
+    };
+    let streams = Streams {
+        rows: 4,
+        width: 512,
+        streams: 3,
+    };
+    for graph in [layer.both(), streams.three()] {
+        for composition in ways(&graph).iter().flatten() {
+            let text = composition.to_string();
+            assert_eq!(
+                Composition::parse(&text).as_ref(),
+                Ok(composition),
+                "{text}"
+            );
+        }
     }
 }

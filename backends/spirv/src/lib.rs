@@ -1,6 +1,5 @@
 //! The portable backend of Trognon for graphics cards, through Vulkan.
 
-pub mod bricks;
 pub mod compose;
 mod device;
 pub mod half;

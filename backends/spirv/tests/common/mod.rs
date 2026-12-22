@@ -10,9 +10,7 @@ use trognon_gen::{
     join::variants,
 };
 use trognon_spec::tolerance::{F16, stored};
-use trognon_vulkan::{
-    Buffer, Device, Kernel, Launch, Plan, bricks, compose, half, workshop::Variant,
-};
+use trognon_vulkan::{Buffer, Device, Kernel, Launch, Plan, compose, half, workshop::Variant};
 
 pub struct Random(pub u64);
 
@@ -257,7 +255,7 @@ impl Layer {
 /// Every way this backend has to calculate a graph.
 pub fn ways(graph: &Graph) -> Vec<Variant> {
     let works: Vec<_> = (0..graph.operations.len())
-        .map(|o| bricks::works(graph, o))
+        .map(|o| compose::works(graph, o))
         .collect();
     let found = variants(graph, &works);
     assert!(!found.is_empty(), "no way to calculate {graph:?}");

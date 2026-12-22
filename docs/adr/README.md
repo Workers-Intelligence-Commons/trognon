@@ -54,6 +54,7 @@ A new record starts from [template.md](template.md).
 | [0032](0032-a-kernel-declares-the-operations-it-covers.md) | A kernel declares the operations it covers |
 | [0033](0033-the-accepted-error-judges-every-result.md) | The accepted error judges every result |
 | [0034](0034-every-variant-is-measured-before-a-model-first-runs.md) | Every variant is measured before a model first runs |
+| [0035](0035-one-language-describes-the-kernels-and-what-is-made-of-them.md) | One language describes the kernels and what is made of them |
 
 ## Open questions
 

@@ -8,15 +8,29 @@
 //! memory input half4 64 x 256               a value in memory: type, numbers in a row, rows
 //! here mixed half4 64 x 16                  a value the group keeps: type, numbers in a row, rows
 //! own part half4 3072                       one row shared out between the threads, each keeps its part
-//! product.left(r, c) = input[r, c]          where the brick finds, or puts, one of its values
+//! product.left(r, c) = input[r, c]          where the brick finds one of its values
+//! product.result(r, c) -> mixed[r, c]       the same, for a value that the brick changes
 //! groups head 24                            one group of threads for each value of an index
 //! each first 0 256 16                       the steps down to `end`, for each value of an index
-//!     product.tile first 0                  runs a part of a brick
+//!     product.tile first, 0                 runs a part of a brick
 //!     wait                                  what the group keeps is now visible to all its threads
 //! end
 //! ```
+//!
+//! Three more words calculate nothing. They say what Trognon has to know to join a
+//! composition to another one:
+//!
+//! ```text
+//! needs input[row, 0] 1 x 256 in turn       from here on, the group reads this piece: rows x numbers
+//! needs input[row, c] 1 x 256 keeps 3072 from 0    the same, and it reads the whole row again later
+//! gives result[row, 0] 1 x 256 in turn      this piece of a value is now ready
+//! ask r = row * 16                          the steps can do any piece: `r` is its first row, then a
+//! ask c = 0                                 second line gives its first column. Alone, the values here
+//! ```
+//!
+//! `in turn` means that each thread in turn has four numbers side by side.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Composition {
@@ -25,6 +39,9 @@ pub struct Composition {
     pub links: Vec<Link>,
     /// The indexes that tell the groups apart, with their number of values.
     pub groups: Vec<(String, u32)>,
+    /// When the steps can do any piece: the names that stand for its first row and its first
+    /// column, each with what it is when the composition runs alone.
+    pub asks: Vec<(String, String)>,
     pub steps: Vec<Step>,
 }
 
@@ -47,6 +64,14 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Single => "single",
+            Kind::Half => "half",
+            Kind::Half4 => "half4",
+        }
+    }
+
     pub fn bytes(self) -> u32 {
         if self == Kind::Single { 4 } else { 2 }
     }
@@ -87,6 +112,36 @@ pub struct Link {
     pub value: String,
     pub at_row: String,
     pub at_column: String,
+    /// Whether the brick changes the value.
+    pub changes: bool,
+}
+
+/// How the numbers of a piece are shared between the threads of a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spread {
+    /// Each thread in turn has four numbers side by side.
+    Turn,
+    /// In any other way.
+    Any,
+}
+
+/// A rectangle of a value, by its corner and its size.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Piece {
+    pub value: String,
+    pub row: String,
+    pub column: String,
+    pub rows: u32,
+    pub columns: u32,
+    pub spread: Spread,
+}
+
+/// The columns that a group goes on reading: the first one, which is a multiple of their
+/// number, and how many.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    pub from: String,
+    pub columns: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,6 +159,11 @@ pub enum Step {
         steps: Vec<Step>,
     },
     Wait,
+    Needs {
+        piece: Piece,
+        kept: Kept,
+    },
+    Gives(Piece),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,8 +250,92 @@ fn arguments(s: &str) -> Vec<String> {
     parts.iter().map(|p| p.trim().to_string()).collect()
 }
 
+/// Multiplying by one changes nothing, so it goes away.
+fn tidy(text: &str) -> String {
+    let mut words: Vec<&str> = vec![];
+    for word in text.split_whitespace() {
+        if word == "1" && words.last() == Some(&"*") {
+            words.pop();
+        } else {
+            words.push(word);
+        }
+    }
+    words.join(" ")
+}
+
+/// Changes the names of a text one by one. The others stay as they are.
+pub fn change_names(text: &str, change: impl Fn(&str) -> Option<String>) -> String {
+    let (mut result, mut word) = (String::new(), String::new());
+    for c in text.chars().map(Some).chain([None]) {
+        match c {
+            Some(c) if c.is_ascii_alphanumeric() || c == '_' => word.push(c),
+            _ => {
+                result += &change(&word).unwrap_or_else(|| word.clone());
+                word.clear();
+                result.extend(c);
+            }
+        }
+    }
+    result
+}
+
+/// `value[row, column] 1 x 256`, then `in turn` or nothing. Gives what follows.
+fn piece(text: &str) -> Result<(Piece, Vec<&str>), MistakeKind> {
+    let (value, rest) = text.split_once('[').ok_or(NotUnderstood)?;
+    let (corner, size) = rest.split_once(']').ok_or(NotUnderstood)?;
+    let corner = arguments(corner);
+    let words: Vec<&str> = size.split_whitespace().collect();
+    let ([row, column], [rows, "x", columns, rest @ ..]) = (corner.as_slice(), words.as_slice())
+    else {
+        return Err(NotUnderstood);
+    };
+    if !is_expression(row) || !is_expression(column) {
+        return Err(NotUnderstood);
+    }
+    let (spread, rest) = match rest {
+        ["in", "turn", rest @ ..] => (Spread::Turn, rest),
+        _ => (Spread::Any, rest),
+    };
+    let piece = Piece {
+        value: name(value)?,
+        row: tidy(row),
+        column: tidy(column),
+        rows: number(rows)?,
+        columns: number(columns)?,
+        spread,
+    };
+    Ok((piece, rest.to_vec()))
+}
+
+/// A line that begins with `needs` or `gives`.
+fn declared(line: &str) -> Result<Step, MistakeKind> {
+    if let Some(text) = line.strip_prefix("gives ") {
+        let (piece, rest) = piece(text)?;
+        return if rest.is_empty() {
+            Ok(Step::Gives(piece))
+        } else {
+            Err(NotUnderstood)
+        };
+    }
+    let (piece, rest) = piece(line.strip_prefix("needs ").ok_or(NotUnderstood)?)?;
+    let kept = match rest.as_slice() {
+        [] => Kept {
+            from: piece.column.clone(),
+            columns: piece.columns,
+        },
+        ["keeps", columns, "from", from @ ..] if is_expression(&from.join(" ")) => Kept {
+            from: tidy(&from.join(" ")),
+            columns: number(columns)?,
+        },
+        _ => return Err(NotUnderstood),
+    };
+    Ok(Step::Needs { piece, kept })
+}
+
 fn link(line: &str) -> Result<Link, MistakeKind> {
-    let (left, right) = line.split_once(" = ").ok_or(NotUnderstood)?;
+    let changes = line.contains(" -> ");
+    let arrow = if changes { " -> " } else { " = " };
+    let (left, right) = line.split_once(arrow).ok_or(NotUnderstood)?;
     let (target, indexes) = left.split_once('(').ok_or(NotUnderstood)?;
     let (brick, port) = target.split_once('.').ok_or(NotUnderstood)?;
     let indexes = indexes.strip_suffix(')').ok_or(NotUnderstood)?;
@@ -213,6 +357,7 @@ fn link(line: &str) -> Result<Link, MistakeKind> {
         value: name(value)?,
         at_row: at_row.clone(),
         at_column: at_column.clone(),
+        changes,
     })
 }
 
@@ -278,6 +423,13 @@ impl Composition {
                     rows: number(rows)?,
                 },
             )?,
+            ["ask", asked, "=", ..] if self.asks.len() < 2 => {
+                let alone = line.split_once(" = ").unwrap().1;
+                if !is_expression(alone) {
+                    return Err(NotUnderstood);
+                }
+                self.asks.push((name(asked)?, tidy(alone)));
+            }
             ["groups", pairs @ ..]
                 if self.groups.is_empty() && matches!(pairs.len(), 2 | 4 | 6) =>
             {
@@ -285,7 +437,7 @@ impl Composition {
                     self.groups.push((name(pair[0])?, number(pair[1])?));
                 }
             }
-            _ if line.contains(" = ") => {
+            _ if line.contains(" = ") || line.contains(" -> ") => {
                 let link = link(line)?;
                 self.knows_brick(&link.brick)?;
                 if !self.values.iter().any(|v| v.name == link.value) {
@@ -311,6 +463,7 @@ impl Composition {
             values: vec![],
             links: vec![],
             groups: vec![],
+            asks: vec![],
             steps: vec![],
         };
         // The steps being read, the innermost last, with the line of their `each`.
@@ -326,6 +479,15 @@ impl Composition {
             }
             let step = match words.as_slice() {
                 ["wait"] => Step::Wait,
+                ["needs" | "gives", ..] => {
+                    let step = declared(line).map_err(mistake)?;
+                    if let Step::Needs { piece, .. } | Step::Gives(piece) = &step
+                        && !composition.values.iter().any(|v| v.name == piece.value)
+                    {
+                        return Err(mistake(UnknownValue));
+                    }
+                    step
+                }
                 ["each", index, from, to, by] => {
                     let each = Step::Each {
                         index: name(index).map_err(mistake)?,
@@ -369,6 +531,13 @@ impl Composition {
                 kind: EndlessEach,
             });
         }
+        // A piece has a row and a column.
+        if composition.asks.len() == 1 {
+            return Err(Mistake {
+                line: last,
+                kind: NotUnderstood,
+            });
+        }
         if composition.groups.is_empty() {
             return Err(Mistake {
                 line: last,
@@ -376,5 +545,118 @@ impl Composition {
             });
         }
         Ok(composition)
+    }
+}
+
+/// Writes the language that `Composition::parse` reads.
+impl fmt::Display for Composition {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        for Brick {
+            name,
+            source,
+            settings,
+        } in &self.bricks
+        {
+            write!(f, "brick {name} {source}")?;
+            settings
+                .iter()
+                .try_for_each(|(key, value)| write!(f, " {key}={value}"))?;
+            writeln!(f)?;
+        }
+        for Value {
+            name,
+            place,
+            kind,
+            row,
+        } in &self.values
+        {
+            let kind = kind.name();
+            match place {
+                Place::Memory { rows } => writeln!(f, "memory {name} {kind} {row} x {rows}")?,
+                Place::Here { rows } => writeln!(f, "here {name} {kind} {row} x {rows}")?,
+                Place::Own => writeln!(f, "own {name} {kind} {row}")?,
+            }
+        }
+        for Link {
+            brick,
+            port,
+            indexes,
+            value,
+            at_row,
+            at_column,
+            changes,
+        } in &self.links
+        {
+            let arrow = if *changes { "->" } else { "=" };
+            writeln!(
+                f,
+                "{brick}.{port}({}) {arrow} {value}[{at_row}, {at_column}]",
+                indexes.join(", ")
+            )?;
+        }
+        write!(f, "groups")?;
+        self.groups
+            .iter()
+            .try_for_each(|(index, count)| write!(f, " {index} {count}"))?;
+        writeln!(f)?;
+        self.asks
+            .iter()
+            .try_for_each(|(asked, alone)| writeln!(f, "ask {asked} = {alone}"))?;
+        write_steps(&self.steps, "", f)
+    }
+}
+
+fn write_steps(steps: &[Step], margin: &str, f: &mut fmt::Formatter) -> fmt::Result {
+    for step in steps {
+        write!(f, "{margin}")?;
+        match step {
+            Step::Run {
+                brick,
+                part,
+                arguments,
+            } => {
+                writeln!(
+                    f,
+                    "{}",
+                    format!("{brick}.{part} {}", arguments.join(", ")).trim_end()
+                )?;
+            }
+            Step::Each {
+                index,
+                from,
+                to,
+                by,
+                steps,
+            } => {
+                writeln!(f, "each {index} {from} {to} {by}")?;
+                write_steps(steps, &format!("{margin}    "), f)?;
+                writeln!(f, "{margin}end")?;
+            }
+            Step::Wait => writeln!(f, "wait")?,
+            Step::Needs { piece, kept } => {
+                writeln!(f, "needs {piece} keeps {} from {}", kept.columns, kept.from)?;
+            }
+            Step::Gives(piece) => writeln!(f, "gives {piece}")?,
+        }
+    }
+    Ok(())
+}
+
+impl fmt::Display for Piece {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let Piece {
+            value,
+            row,
+            column,
+            rows,
+            columns,
+            spread,
+        } = self;
+        let turn = if *spread == Spread::Turn {
+            " in turn"
+        } else {
+            ""
+        };
+        write!(f, "{value}[{row}, {column}] {rows} x {columns}{turn}")
     }
 }

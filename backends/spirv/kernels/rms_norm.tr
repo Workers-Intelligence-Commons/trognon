@@ -1,0 +1,23 @@
+operation rms_norm
+number floor
+size parts = width / 256
+
+brick norm rms_norm width=width floor=floor
+memory input half4 width x rows
+memory scale half4 width x 1
+memory result half4 width x rows
+norm.input(row, column) = input[row, column]
+norm.scale(column) = scale[0, column]
+norm.result(row, column) -> result[row, column]
+
+groups row rows
+norm.begin
+each column 0 width 256
+    needs input[row, column] 1 x 256 in turn keeps width from 0
+    norm.add row, column
+end
+norm.finish
+each column 0 width 256
+    norm.piece row, column
+    gives result[row, column] 1 x 256 in turn
+end

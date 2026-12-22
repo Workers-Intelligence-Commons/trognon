@@ -1,0 +1,30 @@
+operation linear_attention
+size corrections = strengths / heads
+size per_head = key + corrections * (key + 64)
+size inputs = heads * per_head
+size values = heads * 64
+size first_value = key + corrections * key
+size fours = key / 4
+
+brick attention linear_attention key=key corrections=corrections
+memory input half4 inputs x tokens
+memory keep single heads x tokens
+memory strength single strengths x tokens
+memory state single key x values
+memory result half values x tokens
+attention.queries(token, i) = input[token, head * per_head + i]
+attention.keys(token, c, i) = input[token, head * per_head + key + c * key + i]
+attention.values(token, c, i) = input[token, head * per_head + first_value + c * 64 + i]
+attention.keep(token) = keep[token, head]
+attention.strength(token, c) = strength[token, head * corrections + c]
+attention.memory(value, i) -> state[head * 64 + value, i]
+attention.result(token, value) -> result[token, head * 64 + value]
+
+groups head heads
+attention.begin
+each token 0 tokens 1
+    needs input[token, head * per_head] 1 x per_head
+    attention.token token
+    gives result[token, head * 64] 1 x 64
+end
+attention.finish
