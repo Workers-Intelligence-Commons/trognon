@@ -129,7 +129,7 @@ pub fn wide(x: &[f32]) -> Vec<f64> {
 pub fn ready(device: &Device, text: &str) -> Ready {
     let composition = Composition::parse(text).unwrap_or_else(|m| panic!("{m:?} in\n{text}"));
     let glsl = compose::glsl(&composition).unwrap();
-    let code = compose::compile(&glsl).unwrap_or_else(|r| panic!("{r:?}\n{glsl}"));
+    let code = compose::words(&compose::compile(&glsl).unwrap_or_else(|r| panic!("{r:?}\n{glsl}")));
     let buffers = compose::buffers(&composition).len();
     let kernel = device.kernel(&code, buffers, 0, compose::THREADS).unwrap();
     Ready {

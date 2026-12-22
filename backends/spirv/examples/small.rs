@@ -65,7 +65,12 @@ fn main() {
         let joined = ready(&device, &sizes.joined());
         let by_hand = Rc::new(
             device
-                .kernel(&compose::compile(BY_HAND).unwrap(), 4, 0, compose::THREADS)
+                .kernel(
+                    &compose::words(&compose::compile(BY_HAND).unwrap()),
+                    4,
+                    0,
+                    compose::THREADS,
+                )
                 .unwrap(),
         );
 

@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! brick product matrix_product terms=64     a brick, the name of its source, its settings
-//! memory input half4 64                     a value in memory: type, numbers in a row
+//! memory input half4 64 x 256               a value in memory: type, numbers in a row, rows
 //! here mixed half4 64 x 16                  a value the group keeps: type, numbers in a row, rows
 //! own part half4 3072                       one row shared out between the threads, each keeps its part
 //! product.left(r, c) = input[r, c]          where the brick finds, or puts, one of its values
@@ -47,6 +47,10 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub fn bytes(self) -> u32 {
+        if self == Kind::Single { 4 } else { 2 }
+    }
+
     pub fn together(self) -> u32 {
         if self == Kind::Half4 { 4 } else { 1 }
     }
@@ -54,7 +58,9 @@ impl Kind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
-    Memory,
+    Memory {
+        rows: u32,
+    },
     /// One row, shared out between the threads of a group. Each keeps its part.
     Own,
     /// Kept by each group for itself, with this number of rows.
@@ -223,6 +229,19 @@ impl Composition {
             .ok_or(UnknownBrick)
     }
 
+    fn value(&mut self, n: &str, k: &str, row: &str, place: Place) -> Result<(), MistakeKind> {
+        if self.takes(n) {
+            return Err(NameTaken);
+        }
+        self.values.push(Value {
+            name: name(n)?,
+            place,
+            kind: kind(k)?,
+            row: number(row)?,
+        });
+        Ok(())
+    }
+
     fn declaration(&mut self, words: &[&str], line: &str) -> Result<bool, MistakeKind> {
         match words {
             ["brick", n, source, settings @ ..] => {
@@ -242,40 +261,23 @@ impl Composition {
                     settings: read,
                 });
             }
-            [place @ ("memory" | "own"), n, k, row] => {
-                if self.takes(n) {
-                    return Err(NameTaken);
-                }
-                let place = if *place == "own" {
-                    Place::Own
-                } else {
-                    Place::Memory
-                };
-                let row = number(row)?;
-                self.values.push(Value {
-                    name: name(n)?,
-                    place,
-                    kind: kind(k)?,
-                    row,
-                });
-            }
-            ["here", n, k, row, "x", rows] => {
-                if self.takes(n) {
-                    return Err(NameTaken);
-                }
-                let (place, row) = (
-                    Place::Here {
-                        rows: number(rows)?,
-                    },
-                    number(row)?,
-                );
-                self.values.push(Value {
-                    name: name(n)?,
-                    place,
-                    kind: kind(k)?,
-                    row,
-                });
-            }
+            ["own", n, k, row] => self.value(n, k, row, Place::Own)?,
+            ["memory", n, k, row, "x", rows] => self.value(
+                n,
+                k,
+                row,
+                Place::Memory {
+                    rows: number(rows)?,
+                },
+            )?,
+            ["here", n, k, row, "x", rows] => self.value(
+                n,
+                k,
+                row,
+                Place::Here {
+                    rows: number(rows)?,
+                },
+            )?,
             ["groups", pairs @ ..]
                 if self.groups.is_empty() && matches!(pairs.len(), 2 | 4 | 6) =>
             {

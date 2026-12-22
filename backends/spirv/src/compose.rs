@@ -153,7 +153,7 @@ pub fn buffers(composition: &Composition) -> Vec<&str> {
     let memory = composition
         .values
         .iter()
-        .filter(|v| v.place == Place::Memory);
+        .filter(|v| matches!(v.place, Place::Memory { .. }));
     memory.map(|v| v.name.as_str()).collect()
 }
 
@@ -179,7 +179,7 @@ pub fn glsl(composition: &Composition) -> Result<String, Refusal> {
     {
         let kind_name = number_type(*kind);
         match place {
-            Place::Memory => {
+            Place::Memory { .. } => {
                 // Knowing what never changes, the compiler groups its reads instead of waiting for each.
                 let only_read = if is_written(composition, name)? {
                     ""
@@ -268,6 +268,15 @@ pub fn glsl(composition: &Composition) -> Result<String, Refusal> {
     Ok(code)
 }
 
+/// The bytes each group keeps for itself.
+pub fn group_memory(composition: &Composition) -> u32 {
+    let here = composition.values.iter().filter_map(|v| match v.place {
+        Place::Here { rows } => Some(rows * v.row * v.kind.bytes()),
+        _ => None,
+    });
+    here.sum()
+}
+
 /// How many groups run along each axis.
 pub fn groups(composition: &Composition) -> [u32; 3] {
     let mut groups = [1; 3];
@@ -277,7 +286,15 @@ pub fn groups(composition: &Composition) -> [u32; 3] {
     groups
 }
 
-pub fn compile(glsl: &str) -> Result<Vec<u32>, Refusal> {
+/// The compiler and its version, or nothing when it cannot be run.
+pub fn compiler() -> Option<String> {
+    let run = Command::new("glslang").arg("--version").output().ok()?;
+    let text = String::from_utf8(run.stdout).ok()?;
+    text.lines().next().map(str::to_string)
+}
+
+/// Gives SPIR-V, as the bytes of a file.
+pub fn compile(glsl: &str) -> Result<Vec<u8>, Refusal> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -297,9 +314,12 @@ pub fn compile(glsl: &str) -> Result<Vec<u32>, Refusal> {
             String::from_utf8_lossy(&run.stdout).into_owned(),
         ));
     }
-    let code = code.map_err(Refusal::NoCompiler)?;
-    Ok(code
-        .chunks_exact(4)
+    code.map_err(Refusal::NoCompiler)
+}
+
+pub fn words(spirv: &[u8]) -> Vec<u32> {
+    let words = spirv.chunks_exact(4);
+    words
         .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
-        .collect())
+        .collect()
 }

@@ -88,11 +88,19 @@ structures! {
     MemoryRequirements { size: u64, alignment: u64, kinds: u32 }
 }
 
-/// `VkPhysicalDeviceProperties`, of which only three fields are read.
+/// `VkPhysicalDeviceProperties`, of which only some fields are read.
 #[repr(C, align(8))]
 pub struct DeviceProperties(pub [u8; 824]);
 
 impl DeviceProperties {
+    /// What tells a card and its driver from another: versions, numbers, name and
+    /// the identifier that the driver changes when it would compile differently.
+    pub fn identity(&self) -> &[u8] {
+        &self.0[..292]
+    }
+    pub fn group_memory(&self) -> u32 {
+        u32::from_ne_bytes(self.0[512..516].try_into().unwrap())
+    }
     pub fn kind(&self) -> u32 {
         u32::from_ne_bytes(self.0[16..20].try_into().unwrap())
     }

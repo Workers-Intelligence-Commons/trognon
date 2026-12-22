@@ -4,7 +4,7 @@ use trognon_gen::assembly::{Composition, Kind, MistakeKind::*, Place, Step};
 
 const GOOD: &str = "
 brick product matrix_product terms=64 rows=1
-memory input half4 64
+memory input half4 64 x 256
 here mixed half4 32 x 16                  # kept by the group
 product.left(r, c) = input[r, c]
 product.result(r, c) = mixed[r - first, c % (16 + 16)]

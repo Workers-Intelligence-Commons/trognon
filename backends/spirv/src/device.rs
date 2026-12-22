@@ -54,6 +54,7 @@ impl Drop for Raw {
 
 pub struct Device {
     raw: Rc<Raw>,
+    properties: vk::DeviceProperties,
     name: String,
 }
 
@@ -86,6 +87,16 @@ impl Device {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// What tells this card and its driver from any other.
+    pub(crate) fn identity(&self) -> &[u8] {
+        self.properties.identity()
+    }
+
+    /// The most bytes a group of threads can keep for itself.
+    pub fn group_memory(&self) -> u32 {
+        self.properties.group_memory()
     }
 
     /// Memory that both the processor and the graphics card can use.
@@ -351,14 +362,16 @@ fn open_card(instance: Pointer, card: Pointer) -> Result<Device> {
         }
         vk::get_queue(device, family, 0, &mut queue);
     }
+    let clock_step = properties.clock_step();
     Ok(Device {
         name: properties.name(),
+        properties,
         raw: Rc::new(Raw {
             instance,
             device,
             queue,
             family,
-            clock_step: properties.clock_step(),
+            clock_step,
             memory,
         }),
     })

@@ -3,6 +3,14 @@
 //! one after the other or joined in one kernel. Also the mix of some streams
 //! and the normalization of the result, in the same two ways.
 
+use crate::assembly::Composition;
+
+fn read(texts: &[String]) -> Vec<Composition> {
+    let read =
+        |text: &String| Composition::parse(text).expect("the generator writes its own language");
+    texts.iter().map(read).collect()
+}
+
 /// Values of a head, which is also the number of threads that share its state.
 pub const VALUES: u32 = 64;
 
@@ -50,7 +58,8 @@ impl Layer {
     }
 
     fn product(&self, tile: Tile) -> String {
-        let Layer { terms, .. } = self;
+        let Layer { terms, tokens, .. } = self;
+        let packed = self.results() / 16 * terms;
         let brick = match tile {
             Tile::Matrix { rows, columns } => {
                 format!("matrix_product terms={terms} rows={rows} columns={columns}")
@@ -59,8 +68,8 @@ impl Layer {
         };
         format!(
             "brick product {brick}
-memory input half4 {terms}
-memory weights half4 16
+memory input half4 {terms} x {tokens}
+memory weights half4 16 x {packed}
 product.left(row, term) = input[row, term]
 product.right(term, column) = weights[column / 16 * {terms} + term, column % 16]
 "
@@ -73,16 +82,17 @@ product.right(term, column) = weights[column / 16 * {terms} + term, column % 16]
             heads,
             key,
             corrections,
+            tokens,
             ..
         } = self;
         let (keys, values) = (key, key + corrections * key);
         let strengths = heads * corrections;
         format!(
             "brick attention linear_attention key={key} corrections={corrections}
-memory keep single {heads}
-memory strength single {strengths}
-memory state single {key}
-memory result half {results}
+memory keep single {heads} x {tokens}
+memory strength single {strengths} x {tokens}
+memory state single {key} x {results}
+memory result half {results} x {tokens}
 attention.queries(token, i) = mixed[{token}, {start} + i]
 attention.keys(token, c, i) = mixed[{token}, {start} + {keys} + c * {key} + i]
 attention.values(token, c, i) = mixed[{token}, {start} + {values} + c * {VALUES} + i]
@@ -96,11 +106,29 @@ groups head {heads}
         )
     }
 
+    /// The ways to calculate the whole, each one as compositions that run in order.
+    pub fn variants(&self) -> Vec<Vec<Composition>> {
+        let matrix = |rows, columns| Tile::Matrix { rows, columns };
+        let tiles = [1, 2, 4, 8].map(|rows| [1, 2, 4].map(|columns| matrix(rows, columns)));
+        let plain = [4, 16, 32].map(|rows| Tile::Plain { rows });
+        let tiles = tiles
+            .into_iter()
+            .flatten()
+            .chain(plain)
+            .filter(|t| self.fits(*t));
+        tiles
+            .flat_map(|tile| {
+                let apart = read(&[self.product_alone(tile), self.attention_alone()]);
+                [apart, read(&[self.joined(tile)])]
+            })
+            .collect()
+    }
+
     /// Buffers: input, weights, mixed.
     pub fn product_alone(&self, tile: Tile) -> String {
         let (rows, columns) = tile.size();
         format!(
-            "{product}memory mixed half4 {results}
+            "{product}memory mixed half4 {results} x {tokens}
 product.result(row, column) = mixed[row, column]
 groups across {across} down {down}
 product.tile down * {rows}, across * {columns}
@@ -109,13 +137,14 @@ product.tile down * {rows}, across * {columns}
             results = self.results(),
             across = self.results() / columns,
             down = self.tokens / rows,
+            tokens = self.tokens,
         )
     }
 
     /// Buffers: mixed, keep, strength, state, result.
     pub fn attention_alone(&self) -> String {
         format!(
-            "memory mixed half4 {results}
+            "memory mixed half4 {results} x {tokens}
 {attention}attention.begin
 each token 0 {tokens} 1
     attention.token token
@@ -169,16 +198,21 @@ pub const FLOOR: &str = "0.000001";
 
 impl Streams {
     fn mix(&self, result: &str) -> String {
-        let Streams { width, streams, .. } = self;
+        let Streams {
+            rows,
+            width,
+            streams,
+        } = self;
         format!(
             "brick mix mix streams={streams}
-memory streams half4 {width}
-memory weights single {streams}
-{result} mixed half4 {width}
+memory streams half4 {width} x {all}
+memory weights single {streams} x {rows}
+{result}
 mix.stream(row, s, column) = streams[row * {streams} + s, column]
 mix.weight(row, s) = weights[row, s]
 mix.result(row, column) = mixed[row, column]
-"
+",
+            all = rows * streams,
         )
     }
 
@@ -187,8 +221,8 @@ mix.result(row, column) = mixed[row, column]
         let Streams { rows, width, .. } = self;
         format!(
             "brick norm rms_norm width={width} floor={FLOOR}
-memory scale half4 {width}
-memory result half4 {width}
+memory scale half4 {width} x 1
+memory result half4 {width} x {rows}
 norm.input(row, column) = mixed[row, column]
 norm.scale(column) = scale[0, column]
 norm.result(row, column) = result[row, column]
@@ -206,23 +240,39 @@ end
         )
     }
 
+    fn mixed(&self) -> String {
+        format!("memory mixed half4 {} x {}", self.width, self.rows)
+    }
+
+    /// The ways to calculate the whole, each one as compositions that run in order.
+    pub fn variants(&self) -> Vec<Vec<Composition>> {
+        vec![
+            read(&[self.joined()]),
+            read(&[self.mix_alone(), self.norm_alone()]),
+        ]
+    }
+
     /// Buffers: streams, weights, mixed.
     pub fn mix_alone(&self) -> String {
         let Streams { rows, width, .. } = self;
         let pieces = width / 256;
         format!(
             "{}groups row {rows} part {pieces}\nmix.piece row, part * 256\n",
-            self.mix("memory")
+            self.mix(&self.mixed())
         )
     }
 
     /// Buffers: mixed, scale, result.
     pub fn norm_alone(&self) -> String {
-        format!("memory mixed half4 {}\n{}", self.width, self.norm(""))
+        format!("{}\n{}", self.mixed(), self.norm(""))
     }
 
     /// Buffers: streams, weights, scale, result.
     pub fn joined(&self) -> String {
-        format!("{}{}", self.mix("own"), self.norm("mix.piece row, column"))
+        format!(
+            "{}{}",
+            self.mix(&format!("own mixed half4 {}", self.width)),
+            self.norm("mix.piece row, column")
+        )
     }
 }
