@@ -1,6 +1,6 @@
 # 0018. Which reductions are fused automatically, and how?
 
-Status: open, 2026-12-22.
+Status: answered by [ADR 0031](0031-kernels-are-composed-in-an-assembly-language-of-our-own.md), 2026-12-22.
 
 ## Context
 

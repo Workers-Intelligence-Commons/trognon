@@ -18,4 +18,4 @@ An operation on each element joins the kernel that produces its input when nothi
 
 The people who write models get the speed of fused kernels without choosing kernels themselves.
 
-Trognon has to receive a graph of operations, because operations given one at a time leave nothing to fuse. Which reductions join a fusion is still open ([ADR 0018](0018-which-reductions-are-fused-and-how.md)).
+Trognon has to receive a graph of operations, because operations given one at a time leave nothing to fuse. Reductions and heavy calculations join under the rule of [ADR 0031](0031-kernels-are-composed-in-an-assembly-language-of-our-own.md).

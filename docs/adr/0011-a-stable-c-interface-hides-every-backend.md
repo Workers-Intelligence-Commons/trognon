@@ -1,6 +1,6 @@
 # 0011. A stable C interface hides every backend
 
-Status: not yet followed, 2026-12-22.
+Status: not yet followed, 2026-12-22. Its rule that the interface shows kernels as opaque handles is replaced by [ADR 0029](0029-the-interface-names-operations-and-never-kernels.md), under which the kernels of Trognon do not appear in it at all.
 
 ## Context
 

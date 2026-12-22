@@ -1,6 +1,6 @@
 # 0008. People write the cores, and the generator writes the mixes around them
 
-Status: not yet followed, 2026-12-22.
+Status: not yet followed, 2026-12-22. Its limit to a core with a prologue and an epilogue is replaced by [ADR 0031](0031-kernels-are-composed-in-an-assembly-language-of-our-own.md), under which the generator also joins cores to one another.
 
 ## Context
 
