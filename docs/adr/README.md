@@ -29,9 +29,9 @@ A new record starts from [template.md](template.md).
 | [0002](0002-no-one-elses-library-or-compiler-decides-what-a-kernel-does.md) | No one else's library or kernel compiler decides what a kernel does |
 | [0003](0003-trognon-runs-on-every-machine.md) | Trognon runs on every machine |
 | [0004](0004-the-fastest-correct-kernel-wins.md) | The fastest correct kernel wins, however it is written |
-| [0005](0005-every-operation-has-a-specification-and-a-reference.md) | Every operation has a specification on the real numbers and a reference that runs |
-| [0006](0006-the-generator-applies-only-proved-rewrites.md) | The generator applies only proved rewrites |
-| [0007](0007-a-few-primitives-express-every-architecture.md) | A few primitives express every model architecture |
+| [0005](0005-every-operation-has-a-specification-and-a-reference.md) | Every operation has a specification on the real numbers and a reference that runs; replaced by 0023 |
+| [0006](0006-the-generator-applies-only-proved-rewrites.md) | The generator applies only proved rewrites; replaced by 0024 |
+| [0007](0007-a-few-primitives-express-every-architecture.md) | A few primitives express every model architecture; its rule on proofs is replaced by 0022 |
 | [0008](0008-people-write-cores-and-the-generator-writes-the-mixes.md) | People write the cores, and the generator writes the mixes around them |
 | [0009](0009-fusion-is-automatic.md) | Trognon fuses operations by itself |
 | [0010](0010-each-machine-measures-and-keeps-the-fastest-variant.md) | Each machine measures the variants it can run and keeps the fastest |
@@ -41,12 +41,18 @@ A new record starts from [template.md](template.md).
 | [0014](0014-every-artifact-given-out-is-signed.md) | Every artifact given out is signed |
 | [0019](0019-every-artifact-is-named-by-its-hash.md) | Every artifact is named by its hash |
 | [0020](0020-anyone-can-rebuild-an-artifact.md) | Anyone can rebuild an artifact and get the same one |
+| [0022](0022-the-specification-gives-the-result-and-tests-judge-every-kernel-against-it.md) | The specification gives the result, and tests judge every kernel against it |
+| [0023](0023-specifications-references-and-proofs-are-in-rust-and-checked-by-verus.md) | Specifications, references and proofs are in Rust and checked by Verus |
+| [0024](0024-the-generator-applies-only-rewrites-proved-with-verus.md) | The generator applies only rewrites proved with Verus |
+| [0025](0025-the-generator-is-written-in-rust.md) | The generator is written in Rust |
+| [0026](0026-kernels-are-compiled-before-the-model-runs.md) | Kernels are compiled before the model runs |
+| [0027](0027-a-kernel-is-compiled-once-kept-and-can-be-passed-on.md) | A kernel is compiled once, kept, and can be passed on |
 
 ## Open questions
 
 | Record | Question |
 | --- | --- |
-| [0015](0015-which-language-is-the-generator-written-in.md) | Which language is the generator written in? |
+| [0015](0015-which-language-is-the-generator-written-in.md) | Which language is the generator written in? Answered by 0025 |
 | [0016](0016-what-can-a-prologue-or-an-epilogue-hold.md) | What can a prologue or an epilogue hold? |
 | [0017](0017-which-backend-comes-first.md) | Which backend comes first? |
 | [0018](0018-which-reductions-are-fused-and-how.md) | Which reductions are fused automatically, and how? |

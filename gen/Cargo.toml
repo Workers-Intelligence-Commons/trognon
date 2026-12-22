@@ -1,0 +1,18 @@
+[package]
+name = "trognon-gen"
+description = "The generator of Trognon, and the rewrites it may apply, each with its proof"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.verus]
+verify = true
+
+[dependencies]
+vstd.workspace = true
+trognon-spec = { path = "../spec" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }

@@ -1,6 +1,6 @@
 # 0005. Every operation has a specification on the real numbers and a reference that runs
 
-Status: not yet followed, 2026-12-22.
+Status: superseded by [ADR 0023](0023-specifications-references-and-proofs-are-in-rust-and-checked-by-verus.md), 2026-12-22.
 
 ## Context
 

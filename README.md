@@ -2,17 +2,33 @@
 
 Trognon is the compute library of [Workers' Intelligence Commons](https://workers-intelligence-commons.org). It holds the kernels, the functions a graphics card or a processor runs to do the calculations of an AI model. It is made to run them as fast as the hardware allows, on every kind of machine, without depending on anyone else's kernels or kernel compiler.
 
-Trognon has no code yet. Its design is a set of decision records, listed in [docs/adr](docs/adr/README.md) with the questions that are still open.
+Trognon has no kernel yet. It holds the first specifications and the first rewrites of its generator. Its design is a set of decision records, listed in [docs/adr](docs/adr/README.md) with the questions that are still open.
+
+## How it works
+
+The specification of an operation gives its formula, a plain calculation that is proved to follow it, and the error accepted from a kernel. People write fast kernels for each kind of hardware, however they like. Tests call the kernel and the plain calculation with the same inputs, and the kernel is correct when the results agree within that error.
+
+The generator receives the graph of a model, joins operations into one kernel where that saves time, and compiles the kernels before the model runs. A program then uses them through the C interface.
 
 ## Folders
 
-- `spec`: what each operation computes, with its proofs and its reference.
-- `gen`: the generator, which joins the cores to their prologues and epilogues.
-- `backends`: the code for each kind of hardware.
+- `spec`: what each operation computes, with its proofs and the error accepted.
+- `gen`: the generator, and the rewrites it may apply with their proofs.
+- `backends`: the kernels written by hand, for each kind of hardware.
 - `registry`: the variants, their conditions and the measurements that choose between them.
-- `tests`: the comparison of every variant with the reference.
-- `bench`: the measurements of speed.
+- `runtime`: the code behind the C interface, which loads the backends.
 - `include`: the public C interface.
+- `tests`: the comparison of every kernel with its specification.
+- `bench`: the measurements of speed.
+
+## Checking the code
+
+The proofs need [Verus](https://github.com/verus-lang/verus), a tool that proves properties of Rust programs, in the version written in `verus-version`.
+
+```sh
+scripts/verify   # the proofs
+cargo test       # the tests
+```
 
 ## License
 

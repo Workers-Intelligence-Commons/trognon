@@ -1,6 +1,6 @@
 # 0007. A few primitives express every model architecture
 
-Status: not yet followed, 2026-12-22.
+Status: not yet followed, 2026-12-22. Its rule that the equivalence of a larger kernel is proved is replaced by [ADR 0022](0022-the-specification-gives-the-result-and-tests-judge-every-kernel-against-it.md), under which tests judge it.
 
 ## Context
 

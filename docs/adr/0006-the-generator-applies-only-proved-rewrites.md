@@ -1,6 +1,6 @@
 # 0006. The generator applies only proved rewrites
 
-Status: not yet followed, 2026-12-22.
+Status: superseded by [ADR 0024](0024-the-generator-applies-only-rewrites-proved-with-verus.md), 2026-12-22.
 
 ## Context
 

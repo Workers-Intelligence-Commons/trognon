@@ -1,0 +1,14 @@
+//! What each operation of Trognon computes: its formula on the real numbers, a
+//! plain reference that runs and is proved to follow it (ADR 0023), and the
+//! error accepted from a kernel (ADR 0022).
+//!
+//! Nothing here says how to compute an operation fast. A kernel may work in a
+//! completely different way, as long as its result is the one given here.
+
+pub mod attention;
+pub mod dot;
+pub mod mlp;
+pub mod numbers;
+// Tolerances are about rounding, which Verus does not see.
+#[cfg(not(verus_only))]
+pub mod tolerance;

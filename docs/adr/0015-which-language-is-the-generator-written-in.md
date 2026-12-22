@@ -1,6 +1,6 @@
 # 0015. Which language is the generator written in?
 
-Status: open, 2026-12-22.
+Status: answered by [ADR 0025](0025-the-generator-is-written-in-rust.md), 2026-12-22.
 
 ## Context
 
