@@ -3,7 +3,10 @@
 //! Each tolerance grows like the square root of the number of terms added, as
 //! rounding errors usually do (ADR 0012).
 
-use crate::{attention::attention_reference, dot::dot_reference, linear_attention::Token};
+use crate::{
+    attention::attention_reference, dot::dot_reference, linear_attention::Token,
+    rms_norm::rms_norm_reference,
+};
 
 /// The number format a kernel calculates in.
 #[derive(Clone, Copy)]
@@ -29,6 +32,9 @@ const MARGIN: f64 = 4.0;
 
 /// Relative error accepted from `exp`, counted in roundings.
 const EXP_ROUNDINGS: f64 = 4.0;
+
+/// Relative error accepted from the inverse of a square root, counted in roundings.
+const ROOT_ROUNDINGS: f64 = 4.0;
 
 fn sum(format: Format, terms: usize) -> f64 {
     MARGIN * format.unit * (terms as f64).sqrt()
@@ -68,6 +74,30 @@ pub fn attention(format: Format, q: &Vec<f64>, k: &Vec<Vec<f64>>, v: &Vec<f64>) 
 /// Error added when a result calculated in a larger format is stored in this one.
 pub fn stored(format: Format, result: f64) -> f64 {
     format.unit * result.abs() + format.smallest
+}
+
+/// One tolerance per number. `input` is how far each number of the row may
+/// already be from the right one, when another operation gave it.
+pub fn rms_norm(
+    format: Format,
+    x: &Vec<f64>,
+    scale: &Vec<f64>,
+    floor: f64,
+    input: &[f64],
+) -> Vec<f64> {
+    let mean = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64;
+    let square = mean(x) + floor;
+    // The root moves at most as much as the input does, taken as a length.
+    let from_root = (mean(input) / square).sqrt()
+        + sum(format, x.len())
+        + ROOT_ROUNDINGS * format.unit
+        + format.smallest / square;
+    let results = rms_norm_reference(x, scale, floor);
+    results
+        .iter()
+        .zip(scale.iter().zip(input))
+        .map(|(r, (s, e))| s.abs() * e / square.sqrt() + r.abs() * from_root + format.smallest)
+        .collect()
 }
 
 /// One tolerance per token. The error on the state is followed as a length,

@@ -7,7 +7,8 @@ use trognon_gen::{
     assembly::Composition,
     compositions::{Layer, VALUES},
 };
-use trognon_vulkan::{Buffer, Device, Kernel, compose, half};
+use trognon_spec::tolerance::{F16, stored};
+use trognon_vulkan::{Buffer, Device, Kernel, Launch, compose, half};
 
 pub struct Random(pub u64);
 
@@ -28,6 +29,21 @@ impl Random {
             .map(|_| half::to(half::from((self.share() * 2.0 - 1.0) * scale)))
             .collect()
     }
+    /// Numbers of one kind, exact in 16 bits.
+    pub fn of_kind(&mut self, n: usize, kind: Numbers) -> Vec<f32> {
+        match kind {
+            Numbers::Ordinary => self.halves(n, 1.0),
+            Numbers::Huge => self.halves(n, 65504.0),
+            Numbers::Tiny => self.halves(n, 1e-4),
+            Numbers::Spread => (0..n)
+                .map(|_| {
+                    let size = 2f32.powf(self.share() * 40.0 - 24.0).min(65504.0);
+                    half::to(half::from(if self.next() % 2 == 0 { size } else { -size }))
+                })
+                .collect(),
+            Numbers::Zero => vec![0.0; n],
+        }
+    }
     pub fn whole(&mut self, n: usize, largest: u64) -> Vec<f32> {
         (0..n)
             .map(|_| (self.next() % (2 * largest + 1)) as f32 - largest as f32)
@@ -35,9 +51,79 @@ impl Random {
     }
 }
 
+/// What a kernel may meet. Every test of an operation tries them all.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Numbers {
+    Ordinary,
+    /// Up to the largest number of 16 bits.
+    Huge,
+    /// Around the smallest number of 16 bits that keeps its full precision, and below.
+    Tiny,
+    /// Of every size a number of 16 bits can have.
+    Spread,
+    Zero,
+}
+
+pub const NUMBERS: [Numbers; 5] = [
+    Numbers::Ordinary,
+    Numbers::Huge,
+    Numbers::Tiny,
+    Numbers::Spread,
+    Numbers::Zero,
+];
+
+/// The result of the reference, and how far a kernel may be from it.
+pub struct Expected {
+    pub result: f64,
+    pub tolerance: f64,
+}
+
+/// Judges results stored in 16 bits. One too large for them has to be infinite,
+/// with the right sign. An invalid number is always refused.
+pub fn judge(what: &str, got: &[f32], expected: impl IntoIterator<Item = Expected>) {
+    const TOO_LARGE: f64 = 65520.0;
+    let mut count = 0;
+    for (i, Expected { result, tolerance }) in expected.into_iter().enumerate() {
+        let far = got[i] as f64 - result;
+        let good = if got[i].is_infinite() {
+            result.abs() + tolerance >= TOO_LARGE && got[i].is_sign_positive() == (result > 0.0)
+        } else {
+            far.abs() <= tolerance + stored(F16, result)
+        };
+        assert!(
+            good,
+            "{what}, result {i}: {} for {result}, {tolerance:e} accepted",
+            got[i]
+        );
+        count += 1;
+    }
+    assert_eq!(count, got.len(), "{what}: some results were not judged");
+}
+
 pub struct Ready {
     pub kernel: Rc<Kernel>,
     pub groups: [u32; 3],
+}
+
+impl Ready {
+    pub fn run(&self, device: &Device, buffers: &[Rc<Buffer>]) {
+        let launch = Launch {
+            kernel: &self.kernel,
+            buffers,
+            constants: &[],
+            groups: self.groups,
+        };
+        device.plan(&[launch]).unwrap().run().unwrap();
+    }
+}
+
+/// A place for `n` results, filled with invalid numbers so that a result never written shows.
+pub fn empty(device: &Device, n: usize) -> Rc<Buffer> {
+    halves(device, &vec![f32::NAN; n])
+}
+
+pub fn wide(x: &[f32]) -> Vec<f64> {
+    x.iter().map(|x| *x as f64).collect()
 }
 
 pub fn ready(device: &Device, text: &str) -> Ready {

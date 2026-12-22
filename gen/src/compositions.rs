@@ -1,6 +1,7 @@
 //! Compositions the generator can write so far: a matrix product that gives the
 //! queries, keys and values of linear attention, and linear attention itself,
-//! one after the other or joined in one kernel.
+//! one after the other or joined in one kernel. Also the mix of some streams
+//! and the normalization of the result, in the same two ways.
 
 /// Values of a head, which is also the number of threads that share its state.
 pub const VALUES: u32 = 64;
@@ -151,5 +152,77 @@ attention.finish
             attention = self.attention("token - first", "0"),
             tokens = self.tokens,
         )
+    }
+}
+
+/// The small operations before a layer: rows of several streams are mixed, then
+/// normalized. `width` is a multiple of 256.
+#[derive(Debug, Clone, Copy)]
+pub struct Streams {
+    pub rows: u32,
+    pub width: u32,
+    pub streams: u32,
+}
+
+/// Added to the mean of the squares of a row before its root is taken.
+pub const FLOOR: &str = "0.000001";
+
+impl Streams {
+    fn mix(&self, result: &str) -> String {
+        let Streams { width, streams, .. } = self;
+        format!(
+            "brick mix mix streams={streams}
+memory streams half4 {width}
+memory weights single {streams}
+{result} mixed half4 {width}
+mix.stream(row, s, column) = streams[row * {streams} + s, column]
+mix.weight(row, s) = weights[row, s]
+mix.result(row, column) = mixed[row, column]
+"
+        )
+    }
+
+    /// The steps of the normalization, with `mix` run on each piece before it is added.
+    fn norm(&self, mix: &str) -> String {
+        let Streams { rows, width, .. } = self;
+        format!(
+            "brick norm rms_norm width={width} floor={FLOOR}
+memory scale half4 {width}
+memory result half4 {width}
+norm.input(row, column) = mixed[row, column]
+norm.scale(column) = scale[0, column]
+norm.result(row, column) = result[row, column]
+groups row {rows}
+norm.begin
+each column 0 {width} 256
+    {mix}
+    norm.add row, column
+end
+norm.finish
+each column 0 {width} 256
+    norm.piece row, column
+end
+"
+        )
+    }
+
+    /// Buffers: streams, weights, mixed.
+    pub fn mix_alone(&self) -> String {
+        let Streams { rows, width, .. } = self;
+        let pieces = width / 256;
+        format!(
+            "{}groups row {rows} part {pieces}\nmix.piece row, part * 256\n",
+            self.mix("memory")
+        )
+    }
+
+    /// Buffers: mixed, scale, result.
+    pub fn norm_alone(&self) -> String {
+        format!("memory mixed half4 {}\n{}", self.width, self.norm(""))
+    }
+
+    /// Buffers: streams, weights, scale, result.
+    pub fn joined(&self) -> String {
+        format!("{}{}", self.mix("own"), self.norm("mix.piece row, column"))
     }
 }

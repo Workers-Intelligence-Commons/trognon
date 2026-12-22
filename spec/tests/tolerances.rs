@@ -6,6 +6,7 @@ use trognon_spec::{
     dot::dot_reference,
     linear_attention::{Correction, Token, linear_attention_reference},
     mlp::mlp_reference,
+    rms_norm::rms_norm_reference,
     tolerance::{self, F32},
 };
 
@@ -288,6 +289,51 @@ fn linear_attention_accepts_the_right_calculation_and_refuses_mistakes() {
                 assert!(
                     !head_accepted(Some((count - 1, mistake))),
                     "{mistake:?}, {count} tokens"
+                );
+            }
+        }
+    }
+}
+
+fn rms_norm_f32(x: &[f64], scale: &[f64], floor: f64, skip: Option<usize>) -> Vec<f32> {
+    let by = (dot_f32(x, x, skip) / x.len() as f32 + floor as f32)
+        .sqrt()
+        .recip();
+    x.iter()
+        .zip(scale)
+        .map(|(x, s)| *x as f32 * by * *s as f32)
+        .collect()
+}
+
+#[test]
+fn rms_norm_accepts_the_right_calculation_and_refuses_mistakes() {
+    let mut random = Random(5);
+    let floor = 1e-6;
+    for n in SIZES {
+        for size in [1e-30, 1e-3, 1.0, 1e4] {
+            let mut x = random.numbers(n, size);
+            let skip = random.next() as usize % n;
+            x[skip] = size;
+            let scale = vec![1.0; n];
+            let wanted = rms_norm_reference(&x, &scale, floor);
+            let tolerances = tolerance::rms_norm(F32, &x, &scale, floor, &vec![0.0; n]);
+            let all_accepted =
+                |results: Vec<f32>| (0..n).all(|i| accepted(results[i], wanted[i], tolerances[i]));
+            assert!(
+                all_accepted(rms_norm_f32(&x, &scale, floor, None)),
+                "size {n}, scale {size}"
+            );
+            // Next to the floor, a row of tiny numbers counts for nothing.
+            if size > 1e-20 {
+                assert!(
+                    !all_accepted(rms_norm_f32(&x, &scale, floor, Some(skip))),
+                    "term, size {n}, scale {size}"
+                );
+            }
+            if size < 1.0 && size > 1e-20 {
+                assert!(
+                    !all_accepted(rms_norm_f32(&x, &scale, 0.0, None)),
+                    "floor, size {n}, scale {size}"
                 );
             }
         }

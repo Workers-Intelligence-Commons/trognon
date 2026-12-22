@@ -7,6 +7,7 @@
 //! brick product matrix_product terms=64     a brick, the name of its source, its settings
 //! memory input half4 64                     a value in memory: type, numbers in a row
 //! here mixed half4 64 x 16                  a value the group keeps: type, numbers in a row, rows
+//! own part half4 3072                       one row shared out between the threads, each keeps its part
 //! product.left(r, c) = input[r, c]          where the brick finds, or puts, one of its values
 //! groups head 24                            one group of threads for each value of an index
 //! each first 0 256 16                       the steps down to `end`, for each value of an index
@@ -31,7 +32,8 @@ pub struct Composition {
 pub struct Brick {
     pub name: String,
     pub source: String,
-    pub settings: BTreeMap<String, u32>,
+    /// Each one is a whole or decimal number, kept as it is written.
+    pub settings: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +55,8 @@ impl Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     Memory,
+    /// One row, shared out between the threads of a group. Each keeps its part.
+    Own,
     /// Kept by each group for itself, with this number of rows.
     Here {
         rows: u32,
@@ -147,6 +151,16 @@ fn number(s: &str) -> Result<u32, MistakeKind> {
     s.parse().map_err(|_| NotUnderstood)
 }
 
+fn setting_value(s: &str) -> Result<String, MistakeKind> {
+    let (whole, part) = s.split_once('.').unwrap_or((s, "0"));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if digits(whole) && digits(part) {
+        Ok(s.to_string())
+    } else {
+        Err(NotUnderstood)
+    }
+}
+
 fn kind(s: &str) -> Result<Kind, MistakeKind> {
     match s {
         "single" => Ok(Kind::Single),
@@ -215,7 +229,7 @@ impl Composition {
                 let mut read = BTreeMap::new();
                 for setting in settings {
                     let (key, value) = setting.split_once('=').ok_or(NotUnderstood)?;
-                    if read.insert(name(key)?, number(value)?).is_some() {
+                    if read.insert(name(key)?, setting_value(value)?).is_some() {
                         return Err(NameTaken);
                     }
                 }
@@ -228,11 +242,16 @@ impl Composition {
                     settings: read,
                 });
             }
-            ["memory", n, k, row] => {
+            [place @ ("memory" | "own"), n, k, row] => {
                 if self.takes(n) {
                     return Err(NameTaken);
                 }
-                let (place, row) = (Place::Memory, number(row)?);
+                let place = if *place == "own" {
+                    Place::Own
+                } else {
+                    Place::Memory
+                };
+                let row = number(row)?;
                 self.values.push(Value {
                     name: name(n)?,
                     place,

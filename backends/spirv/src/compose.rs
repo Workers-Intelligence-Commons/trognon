@@ -6,20 +6,63 @@ use trognon_gen::assembly::{Composition, Kind, Place, Step, Value};
 /// Threads of a group, which are also one team of the graphics card.
 pub const THREADS: u32 = 64;
 
-const BRICKS: [(&str, &str); 3] = [
-    (
-        "matrix_product",
-        include_str!("../kernels/matrix_product.glsl"),
-    ),
-    (
-        "matrix_product_plain",
-        include_str!("../kernels/matrix_product_plain.glsl"),
-    ),
-    (
-        "linear_attention",
-        include_str!("../kernels/linear_attention.glsl"),
-    ),
+/// A loop of at most this many rounds is written out, round by round.
+const WRITTEN_OUT: u32 = 16;
+
+struct Source {
+    name: &'static str,
+    code: &'static str,
+    /// The values the brick changes. The compiler refuses a brick that changes another.
+    writes: &'static [&'static str],
+}
+
+const SOURCES: [Source; 5] = [
+    Source {
+        name: "mix",
+        code: include_str!("../kernels/mix.glsl"),
+        writes: &["result"],
+    },
+    Source {
+        name: "rms_norm",
+        code: include_str!("../kernels/rms_norm.glsl"),
+        writes: &["result"],
+    },
+    Source {
+        name: "matrix_product",
+        code: include_str!("../kernels/matrix_product.glsl"),
+        writes: &["result"],
+    },
+    Source {
+        name: "matrix_product_plain",
+        code: include_str!("../kernels/matrix_product_plain.glsl"),
+        writes: &["result"],
+    },
+    Source {
+        name: "linear_attention",
+        code: include_str!("../kernels/linear_attention.glsl"),
+        writes: &["memory", "result"],
+    },
 ];
+
+fn source(name: &str) -> Result<&'static Source, Refusal> {
+    let found = SOURCES.iter().find(|s| s.name == name);
+    found.ok_or_else(|| Refusal::UnknownSource(name.to_string()))
+}
+
+/// Whether a brick of the composition changes this value.
+fn is_written(composition: &Composition, value: &str) -> Result<bool, Refusal> {
+    for link in composition.links.iter().filter(|l| l.value == value) {
+        let brick = composition
+            .bricks
+            .iter()
+            .find(|b| b.name == link.brick)
+            .unwrap();
+        if source(&brick.source)?.writes.contains(&link.port.as_str()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 #[derive(Debug)]
 pub enum Refusal {
@@ -84,11 +127,20 @@ fn body(steps: &[Step], code: &mut String) {
                 by,
                 steps,
             } => {
+                // Written out, each round knows its index, so what a thread keeps can sit in
+                // registers. The compiler asks for a counter that belongs to the loop alone.
+                let rounds = to.saturating_sub(*from).div_ceil(*by);
+                let hint = if rounds <= WRITTEN_OUT {
+                    "[[unroll]] "
+                } else {
+                    ""
+                };
                 writeln!(
                     code,
-                    "for (i_{index} = {from}u; i_{index} < {to}u; i_{index} += {by}u) {{"
+                    "{hint}for (uint n_{index} = 0; n_{index} < {rounds}; n_{index}++) {{"
                 )
                 .unwrap();
+                writeln!(code, "i_{index} = {from} + n_{index} * {by};").unwrap();
                 body(steps, code);
                 code.push_str("}\n");
             }
@@ -113,6 +165,7 @@ pub fn glsl(composition: &Composition) -> Result<String, Refusal> {
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
 ",
     );
     writeln!(code, "layout(local_size_x = {THREADS}) in;").unwrap();
@@ -127,8 +180,23 @@ pub fn glsl(composition: &Composition) -> Result<String, Refusal> {
         let kind_name = number_type(*kind);
         match place {
             Place::Memory => {
-                writeln!(code, "layout(set = 0, binding = {binding}) restrict buffer Memory{binding} {{ {kind_name} v_{name}[]; }};").unwrap();
+                // Knowing what never changes, the compiler groups its reads instead of waiting for each.
+                let only_read = if is_written(composition, name)? {
+                    ""
+                } else {
+                    "readonly "
+                };
+
+                writeln!(code, "layout(set = 0, binding = {binding}) restrict {only_read}buffer Memory{binding} {{ {kind_name} v_{name}[]; }};").unwrap();
                 binding += 1;
+            }
+            Place::Own => {
+                writeln!(
+                    code,
+                    "{kind_name} v_{name}[{}];",
+                    row / kind.together() / THREADS
+                )
+                .unwrap();
             }
             Place::Here { rows } => {
                 writeln!(
@@ -155,6 +223,14 @@ pub fn glsl(composition: &Composition) -> Result<String, Refusal> {
         let port = format!("{}_{}", link.brick, link.port);
         let taken: Vec<_> = link.indexes.iter().map(|i| format!("uint i_{i}")).collect();
         let (row, column) = (expression(&link.at_row), expression(&link.at_column));
+        // The threads share the packs of an own value in turn, so each one finds its own
+        // part of a row at the same place, whatever its number.
+        let own = value.place == Place::Own;
+        let (row, together) = if own {
+            ("0".to_string(), together * THREADS)
+        } else {
+            (row, together)
+        };
         let step = value.row / together;
         writeln!(code, "#define {port}_array v_{}", value.name).unwrap();
         writeln!(code, "#define {port}_row {step}").unwrap();
@@ -164,16 +240,24 @@ pub fn glsl(composition: &Composition) -> Result<String, Refusal> {
             taken.join(", ")
         )
         .unwrap();
+        // Four numbers further, `packs` times. The compiler cannot simplify the division of
+        // an index that differs between threads, so that part of the index stays out of it.
+        let given: Vec<_> = link.indexes.iter().map(|i| format!("i_{i}")).collect();
+        writeln!(
+            code,
+            "uint {port}_after({}, uint packs) {{ return {port}_at({}) + {}; }}",
+            taken.join(", "),
+            given.join(", "),
+            if own { "0" } else { "packs" }
+        )
+        .unwrap();
     }
     for brick in &composition.bricks {
-        let source = BRICKS.iter().find(|b| b.0 == brick.source);
-        let source = source
-            .ok_or(Refusal::UnknownSource(brick.source.clone()))?
-            .1;
+        let code_of_brick = source(&brick.source)?.code;
         for (setting, value) in &brick.settings {
             writeln!(code, "#define {}_{setting} {value}", brick.name).unwrap();
         }
-        code.push_str(&source.replace('$', &format!("{}_", brick.name)));
+        code.push_str(&code_of_brick.replace('$', &format!("{}_", brick.name)));
     }
     code.push_str("void main() {\n");
     for ((name, _), axis) in composition.groups.iter().zip(["x", "y", "z"]) {

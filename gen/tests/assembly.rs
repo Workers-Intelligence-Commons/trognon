@@ -19,7 +19,7 @@ product.done
 #[test]
 fn a_composition_is_read_whole() {
     let c = Composition::parse(GOOD).unwrap();
-    assert_eq!(c.bricks[0].settings["terms"], 64);
+    assert_eq!(c.bricks[0].settings["terms"], "64");
     assert_eq!(
         (c.values[1].place, c.values[1].kind),
         (Place::Here { rows: 16 }, Kind::Half4)
@@ -47,6 +47,7 @@ fn a_composition_is_read_whole() {
 fn each_mistake_is_named_at_its_line() {
     for (from, to, line, kind) in [
         ("terms=64", "terms=many", 2, NotUnderstood),
+        ("terms=64", "terms=1.", 2, NotUnderstood),
         ("memory input", "memory product", 3, NameTaken),
         ("= input[r, c]", "= output[r, c]", 5, UnknownValue),
         ("product.left", "prodct.left", 5, UnknownBrick),

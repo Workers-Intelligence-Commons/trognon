@@ -10,6 +10,7 @@ pub mod dot;
 pub mod linear_attention;
 pub mod mlp;
 pub mod numbers;
+pub mod rms_norm;
 // Tolerances are about rounding, which Verus does not see.
 #[cfg(not(verus_only))]
 pub mod tolerance;
