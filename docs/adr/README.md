@@ -34,7 +34,7 @@ A new record starts from [template.md](template.md).
 | [0007](0007-a-few-primitives-express-every-architecture.md) | A few primitives express every model architecture; its rule on proofs is replaced by 0022 |
 | [0008](0008-people-write-cores-and-the-generator-writes-the-mixes.md) | People write the cores, and the generator writes the mixes around them |
 | [0009](0009-fusion-is-automatic.md) | Trognon fuses operations by itself |
-| [0010](0010-each-machine-measures-and-keeps-the-fastest-variant.md) | Each machine measures the variants it can run and keeps the fastest; when it measures is replaced by 0034 |
+| [0010](0010-each-machine-measures-and-keeps-the-fastest-variant.md) | Each machine measures the variants it can run and keeps the fastest; when it measures is replaced by 0038 |
 | [0011](0011-a-stable-c-interface-hides-every-backend.md) | A stable C interface hides every backend |
 | [0012](0012-every-variant-is-tested-against-the-reference.md) | Every variant is tested against the reference, with a tolerance that follows the size of the calculation |
 | [0013](0013-a-deterministic-mode-makes-a-calculation-checkable.md) | A deterministic mode makes a calculation checkable |
@@ -53,10 +53,11 @@ A new record starts from [template.md](template.md).
 | [0031](0031-kernels-are-composed-in-an-assembly-language-of-our-own.md) | Kernels are composed in an assembly language of our own |
 | [0032](0032-a-kernel-declares-the-operations-it-covers.md) | A kernel declares the operations it covers |
 | [0033](0033-the-accepted-error-judges-every-result.md) | The accepted error judges every result |
-| [0034](0034-every-variant-is-measured-before-a-model-first-runs.md) | Every variant is measured before a model first runs |
+| [0034](0034-every-variant-is-measured-before-a-model-first-runs.md) | Every variant is measured before a model first runs. Superseded by 0038 |
 | [0035](0035-one-language-describes-the-kernels-and-what-is-made-of-them.md) | One language describes the kernels and what is made of them |
 | [0036](0036-a-program-says-what-it-wants-and-a-schedule-says-how.md) | A program says what it wants and a schedule says how |
 | [0037](0037-every-text-carries-the-version-of-its-language.md) | Every text carries the version of its language |
+| [0038](0038-parts-are-measured-and-the-best-whole-is-calculated.md) | Parts are measured and the best whole is calculated |
 
 ## Open questions
 

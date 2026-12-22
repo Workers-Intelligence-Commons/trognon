@@ -1,6 +1,6 @@
 # 0034. Every variant is measured before a model first runs
 
-Status: not yet followed, 2026-12-22.
+Status: superseded by [ADR 0038](0038-parts-are-measured-and-the-best-whole-is-calculated.md), 2026-12-22.
 
 ## Context
 
