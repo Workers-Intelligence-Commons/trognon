@@ -1,5 +1,31 @@
 # Working in Trognon
 
+Trognon is a library of kernels, the functions that do the calculations of an AI model on a graphics card or a processor. The [README](README.md) says what each folder holds and how to run the checks.
+
+## How the parts work together
+
+An operation is described in `spec` by its formula, a plain calculation that is proved to follow the formula, and the error accepted from a kernel. The plain calculation is called the reference. A kernel is correct when its results stay within the accepted error of the reference.
+
+A kernel written by hand is called a brick, and it lives in the folder of its backend. A brick does one operation or several ([ADR 0032](docs/adr/0032-a-kernel-declares-the-operations-it-covers.md)). It does not know where its values come from or where they go, so the same brick can run alone or inside a larger kernel.
+
+A composition says which parts of the bricks run, in which order, and where each value sits. It is written in the assembly language of Trognon, which `gen/src/assembly.rs` describes. The backend turns a composition into one kernel and compiles it.
+
+Joining bricks is not always faster, for example when the parts together need more memory than a group of threads can keep. So measure the joined version and the separate one, and keep the faster.
+
+Nobody should have to write a new kernel only to join two that exist. When a composition is slower than the same calculation written by hand, look for the cause first in the bricks and in the code that turns a composition into a kernel, because a correction there can serve other compositions too.
+
+## Adding an operation or a brick
+
+Start with the specification. Without a reference and an accepted error, nothing can tell whether a kernel is correct.
+
+Test the accepted error itself. It has to accept a correct calculation that adds in another order, and refuse calculations with a deliberate mistake.
+
+Before writing a brick, check that the existing ones cannot give the operation by composition. Trognon keeps as few bricks as it can ([ADR 0030](docs/adr/0030-more-ceremony-is-accepted-for-fewer-kernels-and-more-speed.md)).
+
+Then write the brick, and compare it with the reference on the hardware it is written for. Include very large, very small and negative numbers.
+
+Test the brick joined to others as well as alone, because it can be correct alone and wrong once joined ([ADR 0031](docs/adr/0031-kernels-are-composed-in-an-assembly-language-of-our-own.md)).
+
 ## Decisions are records in `docs/adr`
 
 Every design decision of Trognon is a record in `docs/adr/`, and `docs/adr/README.md` lists them all. Read the records that touch a change before you design it, because they hold the reasons the code does not show.
