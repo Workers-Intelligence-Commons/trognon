@@ -14,3 +14,11 @@ pub mod rms_norm;
 // Tolerances are about rounding, which Verus does not see.
 #[cfg(not(verus_only))]
 pub mod tolerance;
+
+/// What each operation takes and gives, in the language that `trognon-gen` reads.
+pub const OPERATIONS: [&str; 4] = [
+    include_str!("../operations/linear_attention.operation"),
+    include_str!("../operations/matrix_product.operation"),
+    include_str!("../operations/mix.operation"),
+    include_str!("../operations/rms_norm.operation"),
+];

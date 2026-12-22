@@ -66,7 +66,7 @@ pub proof fn places_are_apart(width: int, r1: int, c1: int, r2: int, c2: int)
 /// The round that a loop cut in blocks does for the index `i`: which block, then which round in it.
 pub open spec fn round(i: int, block: int) -> (int, int) { (i / block, i % block) }
 
-/// Cutting a loop in blocks keeps every index, and keeps their order. A brick that must see
+/// Cutting a loop in blocks keeps every index, and keeps their order. A kernel that must see
 /// its tokens one after the other still does.
 pub proof fn blocks_keep_the_order(i: int, j: int, block: int)
     requires block > 0, 0 <= i < j,

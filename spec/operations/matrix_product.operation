@@ -1,0 +1,8 @@
+trognon operation 1
+# Each number of the result is the sum of the products of a row of `left` with a column of
+# `right`. The columns of `right` come packed: 16 side by side, all their terms, then the next 16.
+operation matrix_product
+takes left half terms x rows
+takes right half 16 x packed
+size columns = packed / terms * 16
+gives result half columns x rows

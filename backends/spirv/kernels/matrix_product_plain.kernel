@@ -1,0 +1,43 @@
+trognon kernel 1
+# result(row, column) = sum over `terms` of left(row, term) * right(term, column)
+#
+# The same calculation as matrix_product, without the matrix instructions of
+# the card: it is exact when no sum needs rounding. One `tile` gives `rows`
+# rows of 64 numbers, one column for each thread. Same packing of the right side.
+
+kernel matrix_product_plain terms=terms rows=height
+does matrix_product
+by 4 left right result
+try height 4 16 32
+size width = 64
+size tiles_down = rows / height
+size tiles_across = columns / width
+size blocks = terms / 16
+
+matrix_product_plain.left(row, term) = left[row, term]
+matrix_product_plain.right(term, column) = right[column / 16 * terms + term, column % 16]
+matrix_product_plain.result(row, column) -> result[row, column]
+
+groups across tiles_across down tiles_down
+ask r = down * height
+ask c = across * width
+needs left[r, 0] height x terms
+matrix_product_plain.tile r, c
+gives result[r, c] height x width
+
+code
+void $tile(uint row, uint column) {
+    uint mine = column + gl_LocalInvocationIndex;
+    float sum[$rows];
+    [[unroll]] for (uint r = 0; r < $rows; r++) sum[r] = 0.0;
+    for (uint term = 0; term < $terms; term += 4) {
+        vec4 right;
+        [[unroll]] for (uint e = 0; e < 4; e++) right[e] = float($right_array[$right_at(term + e, mine)][mine % 4]);
+        [[unroll]] for (uint r = 0; r < $rows; r++) {
+            vec4 left = vec4($left_array[$left_at(row + r, term)]);
+            [[unroll]] for (uint e = 0; e < 4; e++) sum[r] = fma(left[e], right[e], sum[r]);
+        }
+    }
+    [[unroll]] for (uint r = 0; r < $rows; r++)
+        $result_array[$result_at(row + r, mine)][mine % 4] = float16_t(sum[r]);
+}

@@ -1,46 +1,39 @@
-//! Writes the compositions of a graph by itself: each operation apart, and joined
-//! wherever the pieces that the kernels declare match (ADR 0031).
+//! Writes the schedules of a program by itself: each operation apart, and joined
+//! wherever the pieces that the kernels declare match (ADR 0031, ADR 0036).
 //!
 //! A kernel that can give any piece of its result on demand is placed right before the one
 //! that reads it, or right after the one that writes what it needs. The value between them
 //! never goes to memory. The proofs in `rewrites::pieces` say why this keeps the result.
 
 use crate::{
-    assembly::{Composition, Kept, Piece, Place, Spread, Step, change_names},
-    graph::{Graph, Id, Operation, Passage},
+    program::{Applied, Id, Passage, Program},
+    schedule::{Change, Kept, Piece, Place, Schedule, Spread, Step},
+    text::{Expression, Sign},
 };
 
 /// Puts expressions in place of indexes, wherever they appear.
-fn put(text: &str, changes: &[(&str, &str)]) -> String {
-    change_names(text, |name| {
-        let (_, by) = changes.iter().find(|c| c.0 == name)?;
-        let alone = !by.contains(' ') || text == name;
-        Some(if alone {
-            by.to_string()
-        } else {
-            format!("({by})")
-        })
-    })
+fn by_name<'a>(
+    changes: &'a [(&'a str, &'a Expression)],
+) -> impl Fn(&str) -> Option<Expression> + 'a {
+    |name| changes.iter().find(|c| c.0 == name).map(|c| c.1.clone())
 }
 
-fn put_in_steps(steps: &[Step], changes: &[(&str, &str)]) -> Vec<Step> {
+fn put_in_steps(steps: &[Step], changes: &[(&str, &Expression)]) -> Vec<Step> {
     let same = |name: &str| name.to_string();
-    let change = |text: &str| put(text, changes);
-    steps
-        .iter()
-        .map(|s| s.changed(&same, &same, &change))
-        .collect()
+    let change = Change {
+        kernel: &same,
+        value: &same,
+        name: &by_name(changes),
+        size: &|n: &u32| Some(*n),
+    };
+    change.steps(steps).expect("each size is a number already")
 }
 
-impl Composition {
+impl Schedule {
     /// The same, where each group does the piece that is its own when nobody asks for another.
-    pub fn alone(&self) -> Composition {
-        let asks: Vec<_> = self
-            .asks
-            .iter()
-            .map(|(a, b)| (a.as_str(), b.as_str()))
-            .collect();
-        Composition {
+    pub fn alone(&self) -> Schedule {
+        let asks: Vec<_> = self.asks.iter().map(|(a, b)| (a.as_str(), b)).collect();
+        Schedule {
             steps: put_in_steps(&self.steps, &asks),
             asks: vec![],
             ..self.clone()
@@ -48,7 +41,7 @@ impl Composition {
     }
 
     /// The steps that do the piece with this corner. Nothing when they cannot do any piece.
-    fn asked(&self, row: &str, column: &str) -> Option<Vec<Step>> {
+    fn asked(&self, row: &Expression, column: &Expression) -> Option<Vec<Step>> {
         let [(r, _), (c, _)] = self.asks.as_slice() else {
             return None;
         };
@@ -56,19 +49,19 @@ impl Composition {
     }
 }
 
-/// A kernel being built, and the operations it does.
+/// A schedule being built, and the operations it does.
 #[derive(Clone)]
-struct Kernel {
-    work: Composition,
+struct Draft {
+    work: Schedule,
     operations: Vec<usize>,
 }
 
-impl Kernel {
+impl Draft {
     /// Keeps a value in the group, where its numbers are counted from a corner.
-    fn keep(&mut self, value: &str, place: Place, columns: u32, corner: [&str; 2]) {
-        let from = |at: &str, corner: &str| match corner {
-            "0" => at.to_string(),
-            _ => format!("{at} - ({corner})"),
+    fn keep(&mut self, value: &str, place: Place, columns: u32, corner: [&Expression; 2]) {
+        let from = |at: &Expression, corner: &Expression| match corner {
+            Expression::Number(0) => at.clone(),
+            _ => Expression::pair(at.clone(), Sign::Minus, corner.clone()),
         };
         for link in self.work.links.iter_mut().filter(|l| l.value == value) {
             // An own value is a single row.
@@ -84,19 +77,23 @@ impl Kernel {
         forget(&mut self.work.steps, value);
     }
 
-    fn absorb(&mut self, other: Kernel) {
-        self.work.bricks.extend(other.work.bricks);
+    /// Nothing when the two read the same value by different numbers at once.
+    fn absorb(&mut self, other: Draft) -> Option<()> {
+        self.work.kernels.extend(other.work.kernels);
         self.work.links.extend(other.work.links);
         for value in other.work.values {
-            if !self.work.values.iter().any(|v| v.name == value.name) {
-                self.work.values.push(value);
+            match self.work.values.iter().find(|v| v.name == value.name) {
+                Some(same) if same.kind != value.kind => return None,
+                Some(_) => {}
+                None => self.work.values.push(value),
             }
         }
         self.operations.extend(other.operations);
+        Some(())
     }
 
     /// Places `giver`, which works on demand, before the point where this kernel needs `value`.
-    fn pull(&mut self, giver: &Kernel, value: &str) -> Option<()> {
+    fn pull(&mut self, giver: &Draft, value: &str) -> Option<()> {
         self.work = self.work.alone();
         let given = gives(&giver.work.steps, value)?;
         let (needed, Kept { from, columns }) = needs(&self.work.steps, value)?;
@@ -112,11 +109,11 @@ impl Kernel {
         } else {
             // All the columns at once, whole pieces side by side.
             let index = format!("{value}_across");
-            let make = |row: &str| {
-                let column = if from == "0" {
-                    index.clone()
-                } else {
-                    format!("{from} + {index}")
+            let make = |row: &Expression| {
+                let across = Expression::name(&index);
+                let column = match from {
+                    Expression::Number(0) => across,
+                    _ => Expression::pair(from.clone(), Sign::Plus, across),
                 };
                 let steps = giver.work.asked(row, &column)?;
                 let (from, to, by) = (0, columns, given.columns);
@@ -134,13 +131,13 @@ impl Kernel {
             let corner = cut(&mut self.work, &needed, &given, &make)?;
             (Place::Here { rows: given.rows }, corner)
         };
-        self.absorb(giver.clone());
+        self.absorb(giver.clone())?;
         self.keep(value, place, columns, [&corner, &from]);
         Some(())
     }
 
     /// Places `user`, which works on demand, right after the point where this kernel gives `value`.
-    fn push(&mut self, user: &Kernel, value: &str) -> Option<()> {
+    fn push(&mut self, user: &Draft, value: &str) -> Option<()> {
         self.work = self.work.alone();
         let given = gives(&self.work.steps, value)?;
         let (needed, _) = needs(&user.work.steps, value)?;
@@ -150,13 +147,19 @@ impl Kernel {
         let same = needed.spread == Spread::Turn && given.spread == Spread::Turn;
         let fits = (needed.rows, given.rows) == (1, 1) && needed.columns == given.columns;
         // The user must do the very piece it is asked for, not another one of its input.
-        if !same || !fits || [&needed.row, &needed.column] != [&row.0, &column.0] {
+        if !same
+            || !fits
+            || [&needed.row, &needed.column]
+                != [row, column]
+                    .map(|asked| Expression::name(&asked.0))
+                    .each_ref()
+        {
             return None;
         }
         let mut made = user.work.asked(&given.row, &given.column)?;
         replace(&mut made, value, &[]);
         after(&mut self.work.steps, value, &made);
-        self.absorb(user.clone());
+        self.absorb(user.clone())?;
         self.keep(
             value,
             Place::Own,
@@ -247,14 +250,14 @@ fn forget(steps: &mut Vec<Step>, value: &str) {
 /// Makes the value before the kernel needs it, by the rows a piece has. The loop over the rows
 /// is cut in blocks, each one after its piece. Gives the first row that the group keeps.
 fn cut(
-    work: &mut Composition,
+    work: &mut Schedule,
     needed: &Piece,
     given: &Piece,
-    make: &impl Fn(&str) -> Option<Vec<Step>>,
-) -> Option<String> {
+    make: &impl Fn(&Expression) -> Option<Vec<Step>>,
+) -> Option<Expression> {
     let at = work.steps.iter().position(|step| {
         matches!(step, Step::Each { index, by, steps, .. }
-            if *index == needed.row && *by == needed.rows && steps.first().is_some_and(|a| needs_here(a, &needed.value)))
+            if Expression::name(index) == needed.row && *by == needed.rows && steps.first().is_some_and(|a| needs_here(a, &needed.value)))
     })?;
     let Step::Each {
         index,
@@ -270,13 +273,17 @@ fn cut(
         return None;
     }
     let (first, next) = (format!("{index}_first"), format!("{index}_next"));
-    let row = format!("{first} + {next}");
-    let change = |e: &str| put(e, &[(&index, &row)]);
+    let start = Expression::name(&first);
+    let row = Expression::pair(start.clone(), Sign::Plus, Expression::name(&next));
+    let changes = [(index.as_str(), &row)];
     for link in &mut work.links {
-        (link.at_row, link.at_column) = (change(&link.at_row), change(&link.at_column));
+        (link.at_row, link.at_column) = (
+            link.at_row.put(&by_name(&changes)),
+            link.at_column.put(&by_name(&changes)),
+        );
     }
-    let mut block = make(&first)?;
-    let steps = put_in_steps(&steps[1..], &[(&index, &row)]);
+    let mut block = make(&start)?;
+    let steps = put_in_steps(&steps[1..], &changes);
     block.push(Step::Each {
         index: next,
         from: 0,
@@ -289,23 +296,23 @@ fn cut(
     work.steps.insert(
         at,
         Step::Each {
-            index: first.clone(),
+            index: first,
             from,
             to,
             by: given.rows,
             steps: block,
         },
     );
-    Some(first)
+    Some(start)
 }
 
 /// Joins the operations linked by these passages, or gives nothing when their pieces do not match.
-fn kernels(graph: &Graph, works: &[&Composition], joined: &[Passage]) -> Option<Vec<Kernel>> {
-    let mut kernels: Vec<Option<Kernel>> = works
+fn kernels(program: &Program, works: &[&Schedule], joined: &[Passage]) -> Option<Vec<Draft>> {
+    let mut kernels: Vec<Option<Draft>> = works
         .iter()
         .enumerate()
         .map(|(o, w)| {
-            Some(Kernel {
+            Some(Draft {
                 work: (*w).clone(),
                 operations: vec![o],
             })
@@ -336,12 +343,12 @@ fn kernels(graph: &Graph, works: &[&Composition], joined: &[Passage]) -> Option<
         // Inside a kernel, groups run in any order. Only the value that passes may be written
         // by one operation and used by the other.
         let apart = |a: &usize, b: &usize| {
-            let (a, b) = (&graph.operations[*a], &graph.operations[*b]);
+            let (a, b) = (&program.operations[*a], &program.operations[*b]);
             a.writes()
                 .iter()
                 .all(|v| *v == value || !(b.reads().contains(v) || b.writes().contains(v)))
         };
-        let quiet = |a: &Kernel, b: &Kernel| {
+        let quiet = |a: &Draft, b: &Draft| {
             a.operations
                 .iter()
                 .all(|a| b.operations.iter().all(|b| apart(a, b)))
@@ -349,7 +356,7 @@ fn kernels(graph: &Graph, works: &[&Composition], joined: &[Passage]) -> Option<
         if !quiet(&moving, kernel) || !quiet(kernel, &moving) {
             return None;
         }
-        let value = graph.values[value].name.as_str();
+        let value = program.values[value].name.as_str();
         if pulls {
             kernel.pull(&moving, value)?
         } else {
@@ -359,16 +366,16 @@ fn kernels(graph: &Graph, works: &[&Composition], joined: &[Passage]) -> Option<
             .filter(|h| **h == guest)
             .for_each(|h| *h = host);
     }
-    in_order(graph, kernels.into_iter().flatten().collect())
+    in_order(program, kernels.into_iter().flatten().collect())
 }
 
 /// Each kernel after those it needs. Nothing when two need each other.
-fn in_order(graph: &Graph, mut waiting: Vec<Kernel>) -> Option<Vec<Kernel>> {
-    let mut done: Vec<Kernel> = vec![];
+fn in_order(program: &Program, mut waiting: Vec<Draft>) -> Option<Vec<Draft>> {
+    let mut done: Vec<Draft> = vec![];
     // Two operations that touch the same value, one of them changing it, keep their order.
     let before = |a: usize, b: usize| {
-        let (first, second) = (&graph.operations[a], &graph.operations[b]);
-        let touches = |o: &Operation, v: &Id| o.reads().contains(v) || o.writes().contains(v);
+        let (first, second) = (&program.operations[a], &program.operations[b]);
+        let touches = |o: &Applied, v: &Id| o.reads().contains(v) || o.writes().contains(v);
         a < b
             && (first.writes().iter().any(|v| touches(second, v))
                 || second.writes().iter().any(|v| touches(first, v)))
@@ -385,12 +392,12 @@ fn in_order(graph: &Graph, mut waiting: Vec<Kernel>) -> Option<Vec<Kernel>> {
     Some(done)
 }
 
-/// Every way to calculate the graph: with each choice of works, and each choice of what is
+/// Every way to calculate the program: with each choice of works, and each choice of what is
 /// joined. `works` holds the ways to do each operation. Each result runs in order.
-pub fn variants(graph: &Graph, works: &[Vec<Composition>]) -> Vec<Vec<Composition>> {
-    let passages = graph.passages();
+pub fn variants(program: &Program, works: &[Vec<Schedule>]) -> Vec<Vec<Schedule>> {
+    let passages = program.passages();
     let mut found = vec![];
-    let mut chosen: Vec<Vec<&Composition>> = vec![vec![]];
+    let mut chosen: Vec<Vec<&Schedule>> = vec![vec![]];
     for ways in works {
         chosen = chosen
             .iter()
@@ -403,7 +410,7 @@ pub fn variants(graph: &Graph, works: &[Vec<Composition>]) -> Vec<Vec<Compositio
                 .filter(|p| set >> p & 1 == 1)
                 .map(|p| passages[p])
                 .collect();
-            if let Some(kernels) = kernels(graph, works, &joined) {
+            if let Some(kernels) = kernels(program, works, &joined) {
                 found.push(kernels.into_iter().map(|k| k.work.alone()).collect());
             }
         }

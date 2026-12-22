@@ -10,37 +10,43 @@ Use these three words in the code and in the texts ([ADR 0036](docs/adr/0036-a-p
 - A **schedule** says which parts of the kernels run, in which order, and where each value sits. Trognon writes it, and a person can write one too.
 - A **kernel** does the calculation. A person writes it by hand for one kind of hardware or several.
 
-The code and the rest of this file still use older words. There, a graph is a program, a composition is a schedule, the assembly language is the language of schedules, and a brick is a kernel. Two of the new words also have an older meaning there: a program can be the software that uses Trognon, and a kernel can be what the backend makes from a whole composition. Write new code with the new words.
+The records written before ADR 0036 use older words. There, a graph of operations is a program, a composition is a schedule, the assembly language is the language of schedules, and a program can also be the software that uses Trognon.
 
 ## How the parts work together
 
 An operation is described in `spec` by its formula, a plain calculation that is proved to follow the formula, and the error accepted from a kernel. The plain calculation is called the reference. A kernel is correct when its results stay within the accepted error of the reference.
 
-A kernel written by hand is called a brick, and it lives in the folder of its backend. A brick does one operation or several ([ADR 0032](docs/adr/0032-a-kernel-declares-the-operations-it-covers.md)). It does not know where its values come from or where they go, so the same brick can run alone or inside a larger kernel.
+For each operation, a text in `spec/operations` says what it takes and what it gives, with the sizes. `gen/src/operation.rs` describes the form of this text.
 
-A composition says which parts of the bricks run, in which order, and where each value sits. It is written in the assembly language of Trognon, which `gen/src/assembly.rs` describes. The backend turns a composition into one kernel and compiles it.
+A program is a text too, and `gen/src/program.rs` describes its form.
 
-Each brick has a declaration next to its code, written in the same assembly language, with names for the sizes that change ([ADR 0035](docs/adr/0035-one-language-describes-the-kernels-and-what-is-made-of-them.md)). The declaration says which piece of its inputs the brick needs and which piece of its result it gives. `gen/src/declare.rs` describes what a declaration adds to the language.
+A kernel lives in the folder of its backend, in one file. The file starts with what the kernel declares, for example the operation it does, and ends with its code. `gen/src/kernel.rs` describes this form. A kernel does not know where its values come from or where they go, so the same kernel can run alone or joined to others.
 
-A program describes a graph, which holds values and the operations between them. From the declarations, Trognon writes the compositions of a graph by itself. Two bricks can join only when their pieces match, when one of them can work on any piece it is asked for, and when nothing else needs the value between them.
+A schedule can also be written as a text, and `gen/src/schedule.rs` describes its form. The backend turns each schedule into one source text for the hardware and compiles it.
 
-Joining bricks is not always faster, for example when the parts together need more memory than a group of threads can keep. So Trognon measures both on the machine and keeps the faster.
+Each kernel declares which piece of its inputs it needs and which piece of its result it gives. From these declarations, Trognon writes the schedules of a program by itself. Two kernels can join only when their pieces match, when one of them can work on any piece it is asked for, and when nothing else needs the value between them.
 
-Nobody should have to write a new kernel only to join two that exist. When a composition is slower than the same calculation written by hand, look for the cause first in the bricks and in the code that turns a composition into a kernel, because a correction there can serve other compositions too.
+Joining kernels is not always faster, for example when together they need more memory than a group of threads can keep. So Trognon measures both on the machine and keeps the faster.
 
-## Adding an operation or a brick
+Nobody should have to write a new kernel only to join two that exist. When a schedule is slower than the same calculation written by hand, look for the cause first in the kernels and in the code that writes and compiles schedules, because a correction there can serve other schedules too.
+
+## Adding an operation or a kernel
 
 Start with the specification. Without a reference and an accepted error, nothing can tell whether a kernel is correct.
 
 Test the accepted error itself. It has to accept a correct calculation that adds in another order, and refuse calculations with a deliberate mistake.
 
-Before writing a brick, check that the existing ones cannot give the operation by composition. Trognon keeps as few bricks as it can ([ADR 0030](docs/adr/0030-more-ceremony-is-accepted-for-fewer-kernels-and-more-speed.md)).
+Before writing a kernel, check that a schedule of the existing ones cannot give the operation. Trognon keeps as few kernels as it can ([ADR 0030](docs/adr/0030-more-ceremony-is-accepted-for-fewer-kernels-and-more-speed.md)).
 
-Then write the brick and declare its pieces, so that Trognon can join it to others. A false declaration can give wrong results without any warning.
+Then write the kernel and declare its pieces, so that Trognon can join it to others. A false declaration can give wrong results without any warning.
 
-Compare the brick with the reference on the hardware it is written for. Include very large, very small and negative numbers.
+Compare the kernel with the reference on the hardware it is written for. Include very large, very small and negative numbers.
 
-Test the brick joined to others as well as alone, because it can be correct alone and wrong once joined ([ADR 0031](docs/adr/0031-kernels-are-composed-in-an-assembly-language-of-our-own.md)).
+Test the kernel joined to others as well as alone, because it can be correct alone and wrong once joined ([ADR 0031](docs/adr/0031-kernels-are-composed-in-an-assembly-language-of-our-own.md)).
+
+## The language of programs only grows
+
+Trognon has to read every version of the language of programs that it has ever published, and keep its meaning ([ADR 0037](docs/adr/0037-every-text-carries-the-version-of-its-language.md)). So never remove a word from a published version, and never change what a published word or operation means. A new word needs a new version of the language.
 
 ## Decisions are records in `docs/adr`
 

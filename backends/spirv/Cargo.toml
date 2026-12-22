@@ -10,6 +10,4 @@ publish.workspace = true
 [dependencies]
 trognon-gen = { path = "../../gen" }
 trognon-registry = { path = "../../registry" }
-
-[dev-dependencies]
 trognon-spec = { path = "../../spec" }

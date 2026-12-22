@@ -1,0 +1,7 @@
+trognon operation 1
+# Each row of the result is the sum of `count` rows of `streams`, which follow one another,
+# each multiplied by its weight.
+operation mix
+takes streams half width x count * rows
+takes weights single count x rows
+gives result half width x rows

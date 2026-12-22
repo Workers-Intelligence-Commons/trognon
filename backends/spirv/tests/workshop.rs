@@ -3,7 +3,7 @@
 mod common;
 use common::{Layer, Streams, ways};
 use std::{fs, path::PathBuf};
-use trognon_vulkan::{Device, compose, workshop::Workshop};
+use trognon_vulkan::{Device, glsl, workshop::Workshop};
 
 struct Folder(PathBuf);
 
@@ -75,7 +75,7 @@ fn a_variant_too_large_for_a_group_is_left_out() {
     };
     let workshop = folder.workshop();
     let limit = workshop.device.group_memory();
-    let fits = |v: &Vec<_>| v.iter().all(|c| compose::group_memory(c) <= limit);
+    let fits = |v: &Vec<_>| v.iter().all(|c| glsl::group_memory(c) <= limit);
     let (small, large): (Vec<_>, Vec<_>) = ways(&layer.both()).into_iter().partition(fits);
     // One that fits is enough, and each one more takes time to compile.
     let variants = [small[..1].to_vec(), large].concat();

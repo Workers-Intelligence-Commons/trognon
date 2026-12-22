@@ -1,10 +1,37 @@
-// The state of one head replaces its earlier tokens. Each token fades the
-// state, corrects it `corrections` times, then reads it with its query.
-//
-// Every thread keeps one row of the state, the one of its value, so a head
-// takes 64 values. `key` is the width of keys and queries, a multiple of 4.
-// `begin` takes the state from memory and `finish` puts it back. In between,
-// `token` has to be called for each token in order.
+trognon kernel 1
+# The state of one head replaces its earlier tokens. Each token fades the
+# state, corrects it `corrections` times, then reads it with its query.
+#
+# Every thread keeps one row of the state, the one of its value, so a head
+# takes 64 values. `key` is the width of keys and queries, a multiple of 4.
+# `begin` takes the state from memory and `finish` puts it back. In between,
+# `token` has to be called for each token in order.
+
+kernel linear_attention key=key corrections=corrections
+does linear_attention
+by 4 input
+only values = 64
+size first_value = key + corrections * key
+size fours = key / 4
+
+linear_attention.queries(token, i) = input[token, head * per_head + i]
+linear_attention.keys(token, c, i) = input[token, head * per_head + key + c * key + i]
+linear_attention.values(token, c, i) = input[token, head * per_head + first_value + c * values + i]
+linear_attention.keep(token) = keep[token, head]
+linear_attention.strength(token, c) = strength[token, head * corrections + c]
+linear_attention.memory(value, i) -> state[head * values + value, i]
+linear_attention.result(token, value) -> result[token, head * values + value]
+
+groups head heads
+linear_attention.begin
+each token 0 tokens 1
+    needs input[token, head * per_head] 1 x per_head
+    linear_attention.token token
+    gives result[token, head * values] 1 x values
+end
+linear_attention.finish
+
+code
 vec4 $state[$key / 4];
 
 void $begin() {

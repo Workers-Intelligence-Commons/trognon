@@ -1,10 +1,13 @@
-//! Turns a composition into one kernel in GLSL, and compiles it to SPIR-V.
+//! Turns a schedule into one shader in GLSL, and compiles it to SPIR-V.
 
-use std::{fmt::Write, io, process::Command};
+use std::{fmt::Write, io, process::Command, sync::OnceLock};
 use trognon_gen::{
-    assembly::{Composition, Kind, Place, Step, Value},
-    declare::Declaration,
-    graph::Graph,
+    join,
+    kernel::Kernel,
+    operation::{self, Operations},
+    program::Program,
+    schedule::{Kind, Place, Schedule, Step, Value},
+    text::Expression,
 };
 
 /// Threads of a group, which are also one team of the graphics card.
@@ -13,58 +16,42 @@ pub const THREADS: u32 = 64;
 /// A loop of at most this many rounds is written out, round by round.
 const WRITTEN_OUT: u32 = 16;
 
-struct Source {
-    name: &'static str,
-    code: &'static str,
-    /// What the brick says of itself, in the assembly language.
-    declaration: &'static str,
-}
-
-const SOURCES: [Source; 5] = [
-    Source {
-        name: "mix",
-        code: include_str!("../kernels/mix.glsl"),
-        declaration: include_str!("../kernels/mix.tr"),
-    },
-    Source {
-        name: "rms_norm",
-        code: include_str!("../kernels/rms_norm.glsl"),
-        declaration: include_str!("../kernels/rms_norm.tr"),
-    },
-    Source {
-        name: "matrix_product",
-        code: include_str!("../kernels/matrix_product.glsl"),
-        declaration: include_str!("../kernels/matrix_product.tr"),
-    },
-    Source {
-        name: "matrix_product_plain",
-        code: include_str!("../kernels/matrix_product_plain.glsl"),
-        declaration: include_str!("../kernels/matrix_product_plain.tr"),
-    },
-    Source {
-        name: "linear_attention",
-        code: include_str!("../kernels/linear_attention.glsl"),
-        declaration: include_str!("../kernels/linear_attention.tr"),
-    },
+/// The kernels of this backend. Each file says what its kernel does, then holds its code.
+const KERNELS: [&str; 5] = [
+    include_str!("../kernels/mix.kernel"),
+    include_str!("../kernels/rms_norm.kernel"),
+    include_str!("../kernels/matrix_product.kernel"),
+    include_str!("../kernels/matrix_product_plain.kernel"),
+    include_str!("../kernels/linear_attention.kernel"),
 ];
 
-fn source(name: &str) -> Result<&'static Source, Refusal> {
-    let found = SOURCES.iter().find(|s| s.name == name);
-    found.ok_or_else(|| Refusal::UnknownSource(name.to_string()))
+/// The operations that programs can name.
+pub fn operations() -> &'static Operations {
+    static READ: OnceLock<Operations> = OnceLock::new();
+    READ.get_or_init(|| {
+        operation::read(&trognon_spec::OPERATIONS).unwrap_or_else(|m| panic!("an operation: {m:?}"))
+    })
 }
 
-/// Every way this backend has to do an operation of a graph. None when its sizes suit no brick.
-pub fn works(graph: &Graph, operation: usize) -> Vec<Composition> {
-    let works = SOURCES.iter().flat_map(|source| {
-        let works = Declaration::parse(source.declaration).and_then(|d| d.works(graph, operation));
-        works.unwrap_or_else(|mistake| panic!("{}.tr: {mistake:?}", source.name))
-    });
-    works.collect()
+pub fn kernels() -> &'static [Kernel] {
+    static READ: OnceLock<Vec<Kernel>> = OnceLock::new();
+    READ.get_or_init(|| {
+        let read = |text: &&str| Kernel::parse(text, operations());
+        let read = |text| read(text).unwrap_or_else(|m| panic!("{m:?} in the kernel\n{text}"));
+        KERNELS.iter().map(read).collect()
+    })
+}
+
+/// Every way this backend has to calculate a program: each one is schedules that run in order.
+pub fn variants(program: &Program) -> Vec<Vec<Schedule>> {
+    let works = |o| kernels().iter().flat_map(|k| k.works(program, o)).collect();
+    let works: Vec<_> = (0..program.operations.len()).map(works).collect();
+    join::variants(program, &works)
 }
 
 #[derive(Debug)]
 pub enum Refusal {
-    /// No brick has this source.
+    /// No kernel has this source.
     UnknownSource(String),
     /// The compiler refused the kernel, for the reasons it gives.
     Compiler(String),
@@ -72,19 +59,11 @@ pub enum Refusal {
     NoCompiler(io::Error),
 }
 
-/// The language has names of its own, so those of the composition get a prefix.
-fn expression(text: &str) -> String {
-    let mut result = String::new();
-    let mut inside = false;
-    for c in text.chars() {
-        let part = c.is_ascii_alphanumeric() || c == '_';
-        if part && !inside && c.is_ascii_lowercase() {
-            result.push_str("i_");
-        }
-        inside = part;
-        result.push(c);
-    }
-    result
+/// The language has names of its own, so those of the schedule get a prefix.
+fn expression(expression: &Expression) -> String {
+    expression
+        .put(&|name| Some(Expression::Name(format!("i_{name}"))))
+        .to_string()
 }
 
 fn number_type(kind: Kind) -> &'static str {
@@ -113,12 +92,12 @@ fn body(steps: &[Step], code: &mut String) {
             Step::Needs { .. } | Step::Gives(_) => {}
             Step::Wait => code.push_str("barrier();\n"),
             Step::Run {
-                brick,
+                kernel,
                 part,
                 arguments,
             } => {
                 let given: Vec<_> = arguments.iter().map(|a| expression(a)).collect();
-                writeln!(code, "{brick}_{part}({});", given.join(", ")).unwrap();
+                writeln!(code, "{kernel}_{part}({});", given.join(", ")).unwrap();
             }
             Step::Each {
                 index,
@@ -149,16 +128,16 @@ fn body(steps: &[Step], code: &mut String) {
 }
 
 /// The values in memory, in the order of the buffers the kernel takes.
-pub fn buffers(composition: &Composition) -> Vec<&str> {
-    let memory = composition
+pub fn buffers(schedule: &Schedule) -> Vec<&str> {
+    let memory = schedule
         .values
         .iter()
         .filter(|v| matches!(v.place, Place::Memory { .. }));
     memory.map(|v| v.name.as_str()).collect()
 }
 
-pub fn glsl(composition: &Composition) -> Result<String, Refusal> {
-    let composition = &composition.alone();
+pub fn write(schedule: &Schedule) -> Result<String, Refusal> {
+    let schedule = &schedule.alone();
     let mut code = String::from(
         "#version 450
 #extension GL_KHR_cooperative_matrix : require
@@ -176,17 +155,13 @@ pub fn glsl(composition: &Composition) -> Result<String, Refusal> {
         place,
         kind,
         row,
-    } in &composition.values
+    } in &schedule.values
     {
         let kind_name = number_type(*kind);
         match place {
             Place::Memory { .. } => {
                 // Knowing what never changes, the compiler groups its reads instead of waiting for each.
-                let only_read = if composition
-                    .links
-                    .iter()
-                    .any(|l| l.value == *name && l.changes)
-                {
+                let only_read = if schedule.links.iter().any(|l| l.value == *name && l.changes) {
                     ""
                 } else {
                     "readonly "
@@ -213,19 +188,19 @@ pub fn glsl(composition: &Composition) -> Result<String, Refusal> {
             }
         }
     }
-    let mut names: Vec<&str> = composition.groups.iter().map(|g| g.0.as_str()).collect();
-    indexes(&composition.steps, &mut names);
+    let mut names: Vec<&str> = schedule.groups.iter().map(|g| g.0.as_str()).collect();
+    indexes(&schedule.steps, &mut names);
     for name in &names {
         writeln!(code, "uint i_{name};").unwrap();
     }
-    for link in &composition.links {
-        let value = composition
+    for link in &schedule.links {
+        let value = schedule
             .values
             .iter()
             .find(|v| v.name == link.value)
             .unwrap();
         let together = value.kind.together();
-        let port = format!("{}_{}", link.brick, link.port);
+        let port = format!("{}_{}", link.kernel, link.port);
         let taken: Vec<_> = link.indexes.iter().map(|i| format!("uint i_{i}")).collect();
         let (row, column) = (expression(&link.at_row), expression(&link.at_column));
         // The threads share the packs of an own value in turn, so each one finds its own
@@ -257,25 +232,28 @@ pub fn glsl(composition: &Composition) -> Result<String, Refusal> {
         )
         .unwrap();
     }
-    for brick in &composition.bricks {
-        let code_of_brick = source(&brick.source)?.code;
-        for (setting, value) in &brick.settings {
-            writeln!(code, "#define {}_{setting} {value}", brick.name).unwrap();
+    for kernel in &schedule.kernels {
+        let known = kernels().iter().find(|k| k.name == kernel.source);
+        let code_of_kernel = &known
+            .ok_or_else(|| Refusal::UnknownSource(kernel.source.clone()))?
+            .code;
+        for (setting, value) in &kernel.settings {
+            writeln!(code, "#define {}_{setting} {value}", kernel.name).unwrap();
         }
-        code.push_str(&code_of_brick.replace('$', &format!("{}_", brick.name)));
+        code.push_str(&code_of_kernel.replace('$', &format!("{}_", kernel.name)));
     }
     code.push_str("void main() {\n");
-    for ((name, _), axis) in composition.groups.iter().zip(["x", "y", "z"]) {
+    for ((name, _), axis) in schedule.groups.iter().zip(["x", "y", "z"]) {
         writeln!(code, "i_{name} = gl_WorkGroupID.{axis};").unwrap();
     }
-    body(&composition.steps, &mut code);
+    body(&schedule.steps, &mut code);
     code.push_str("}\n");
     Ok(code)
 }
 
 /// The bytes each group keeps for itself.
-pub fn group_memory(composition: &Composition) -> u32 {
-    let here = composition.values.iter().filter_map(|v| match v.place {
+pub fn group_memory(schedule: &Schedule) -> u32 {
+    let here = schedule.values.iter().filter_map(|v| match v.place {
         Place::Here { rows } => Some(rows * v.row * v.kind.bytes()),
         _ => None,
     });
@@ -283,9 +261,9 @@ pub fn group_memory(composition: &Composition) -> u32 {
 }
 
 /// How many groups run along each axis.
-pub fn groups(composition: &Composition) -> [u32; 3] {
+pub fn groups(schedule: &Schedule) -> [u32; 3] {
     let mut groups = [1; 3];
-    for (count, (_, wanted)) in groups.iter_mut().zip(&composition.groups) {
+    for (count, (_, wanted)) in groups.iter_mut().zip(&schedule.groups) {
         *count = *wanted;
     }
     groups

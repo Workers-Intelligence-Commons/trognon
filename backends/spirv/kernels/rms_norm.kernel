@@ -1,0 +1,44 @@
+trognon kernel 1
+# result(row, column) = input(row, column) * scale(column) / root mean square of the row
+#
+# `begin`, then `add` for each piece of 256 numbers of the row, then `finish`,
+# then `piece` for each piece. `width` is the length of the row and `floor` the
+# small number added to the mean of its squares.
+
+kernel rms_norm width=width floor=floor
+does rms_norm
+by 4 input scale result
+size parts = width / 256
+
+rms_norm.input(row, column) = input[row, column]
+rms_norm.scale(column) = scale[0, column]
+rms_norm.result(row, column) -> result[row, column]
+
+groups row rows
+rms_norm.begin
+each column 0 width 256
+    needs input[row, column] 1 x 256 in turn keeps width from 0
+    rms_norm.add row, column
+end
+rms_norm.finish
+each column 0 width 256
+    rms_norm.piece row, column
+    gives result[row, column] 1 x 256 in turn
+end
+
+code
+float $sum;
+
+void $begin() { $sum = 0.0; }
+
+void $add(uint row, uint column) {
+    vec4 x = vec4($input_array[$input_after(row, column, gl_LocalInvocationIndex)]);
+    $sum += dot(x, x);
+}
+
+void $finish() { $sum = inversesqrt(subgroupAdd($sum) / float($width) + $floor); }
+
+void $piece(uint row, uint column) {
+    vec4 x = vec4($input_array[$input_after(row, column, gl_LocalInvocationIndex)]) * $sum;
+    $result_array[$result_after(row, column, gl_LocalInvocationIndex)] = f16vec4(x * vec4($scale_array[$scale_after(column, gl_LocalInvocationIndex)]));
+}

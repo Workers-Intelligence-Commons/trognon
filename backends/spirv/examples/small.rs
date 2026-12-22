@@ -7,7 +7,7 @@
 mod common;
 use common::*;
 use std::rc::Rc;
-use trognon_vulkan::{Device, Launch, Plan, compose};
+use trognon_vulkan::{Device, Launch, Plan, glsl};
 
 const WIDTH: usize = 3072;
 /// The chain runs this many times in each measurement, to measure more than the launch.
@@ -60,11 +60,11 @@ fn main() {
             width: WIDTH as u32,
             streams: 3,
         };
-        let graph = sizes.both();
-        let mut plans: Vec<(String, Plan)> = ways(&graph)
+        let program = sizes.both();
+        let mut plans: Vec<(String, Plan)> = ways(&program)
             .iter()
             .map(|way| {
-                let kernel = ready(&device, &graph, way);
+                let kernel = ready(&device, &program, way);
                 (
                     format!("{} kernels", way.len()),
                     kernel.plan(&device, &given, REPEATS),
@@ -72,8 +72,8 @@ fn main() {
             })
             .collect();
 
-        let code = compose::words(&compose::compile(BY_HAND).unwrap());
-        let kernel = Rc::new(device.kernel(&code, 4, 0, compose::THREADS).unwrap());
+        let code = glsl::words(&glsl::compile(BY_HAND).unwrap());
+        let kernel = Rc::new(device.pipeline(&code, 4, 0, glsl::THREADS).unwrap());
         let result = halves(&device, &vec![f32::NAN; tokens * WIDTH]);
         let buffers = [
             halves(&device, &streams),
@@ -82,7 +82,7 @@ fn main() {
             result,
         ];
         let launch = Launch {
-            kernel: &kernel,
+            pipeline: &kernel,
             buffers: &buffers,
             constants: &[],
             groups: [tokens as u32, 1, 1],

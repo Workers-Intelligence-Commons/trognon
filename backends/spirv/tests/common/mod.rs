@@ -4,13 +4,9 @@
 #![allow(dead_code)]
 
 use std::rc::Rc;
-use trognon_gen::{
-    assembly::Kind,
-    graph::{Graph, Operation::*},
-    join::variants,
-};
+use trognon_gen::{program::Program, schedule::Kind};
 use trognon_spec::tolerance::{F16, stored};
-use trognon_vulkan::{Buffer, Device, Kernel, Launch, Plan, compose, half, workshop::Variant};
+use trognon_vulkan::{Buffer, Device, Launch, Pipeline, Plan, glsl, half, workshop::Variant};
 
 pub struct Random(pub u64);
 
@@ -103,7 +99,7 @@ pub fn judge(what: &str, got: &[f32], expected: impl IntoIterator<Item = Expecte
 }
 
 /// Threads of a group, which is also the number of values that a head of linear attention has.
-pub const VALUES: u32 = compose::THREADS;
+pub const VALUES: u32 = glsl::THREADS;
 /// Added to the mean of the squares of a row before its root is taken.
 pub const FLOOR: &str = "0.000001";
 
@@ -116,69 +112,55 @@ pub struct Streams {
 }
 
 impl Streams {
-    pub fn mix(&self) -> Graph {
-        let mut graph = Graph::default();
+    fn program(&self, values: &[&str], lines: &str) -> Program {
         let Streams {
             rows,
             width,
             streams: count,
         } = *self;
-        let streams = graph.value("streams", Kind::Half4, width, rows * count);
-        let weights = graph.value("weights", Kind::Single, count, rows);
-        let result = graph.value("mixed", Kind::Half4, width, rows);
-        graph.operations = vec![Mix {
-            streams,
-            weights,
-            result,
-        }];
-        graph.results = vec![result];
-        graph
+        let give = |name: &&str| match *name {
+            "streams" => format!("give streams half {width} x {}\n", rows * count),
+            "weights" => format!("give weights single {count} x {rows}\n"),
+            "gains" => format!("give gains single 1 x {rows}\n"),
+            "scale" => format!("give scale half {width} x 1\n"),
+            name => format!("give {name} half {width} x {rows}\n"),
+        };
+        program(&(values.iter().map(give).collect::<String>() + lines))
     }
 
-    pub fn norm(&self) -> Graph {
-        let mut graph = Graph::default();
-        let input = graph.value("mixed", Kind::Half4, self.width, self.rows);
-        let scale = graph.value("scale", Kind::Half4, self.width, 1);
-        let result = graph.value("result", Kind::Half4, self.width, self.rows);
-        graph.operations = vec![RmsNorm {
-            input,
-            scale,
-            floor: FLOOR.to_string(),
-            result,
-        }];
-        graph.results = vec![result];
-        graph
+    pub fn mix(&self) -> Program {
+        self.program(
+            &["streams", "weights"],
+            "want mixed = mix(streams, weights)",
+        )
     }
 
-    pub fn both(&self) -> Graph {
-        let mut graph = self.mix();
-        let input = graph.results[0];
-        let scale = graph.value("scale", Kind::Half4, self.width, 1);
-        let result = graph.value("result", Kind::Half4, self.width, self.rows);
-        graph.operations.push(RmsNorm {
-            input,
-            scale,
-            floor: FLOOR.to_string(),
-            result,
-        });
-        graph.results = vec![result];
-        graph
+    pub fn norm(&self) -> Program {
+        self.program(
+            &["mixed", "scale"],
+            &format!("want result = rms_norm(mixed, scale, floor = {FLOOR})"),
+        )
+    }
+
+    pub fn both(&self) -> Program {
+        let line = format!("want result = rms_norm(mix(streams, weights), scale, floor = {FLOOR})");
+        self.program(&["streams", "weights", "scale"], &line)
     }
 
     /// The same, then each row is multiplied by its own number: a mix of one stream.
-    pub fn three(&self) -> Graph {
-        let mut graph = self.both();
-        let streams = graph.results[0];
-        let weights = graph.value("gains", Kind::Single, 1, self.rows);
-        let result = graph.value("last", Kind::Half4, self.width, self.rows);
-        graph.operations.push(Mix {
-            streams,
-            weights,
-            result,
-        });
-        graph.results = vec![result];
-        graph
+    pub fn three(&self) -> Program {
+        let lines = format!(
+            "mixed = mix(streams, weights)\nresult = rms_norm(mixed, scale, floor = {FLOOR})\nwant last = mix(result, gains)"
+        );
+        self.program(&["streams", "weights", "scale", "gains"], &lines)
     }
+}
+
+/// Reads a program after its first line, which is always the same.
+pub fn program(lines: &str) -> Program {
+    let text = format!("trognon program 1\n{lines}");
+    Program::parse(&text, glsl::operations())
+        .unwrap_or_else(|mistake| panic!("{mistake:?}\n{text}"))
 }
 
 /// A program: a matrix product gives the queries, keys and values of linear attention.
@@ -201,104 +183,94 @@ impl Layer {
         self.heads * self.per_head()
     }
 
-    pub fn product(&self) -> Graph {
-        let mut graph = Graph::default();
-        let left = graph.value("input", Kind::Half4, self.terms, self.tokens);
-        let right = graph.value("weights", Kind::Half4, 16, self.results() / 16 * self.terms);
-        let result = graph.value("mixed", Kind::Half4, self.results(), self.tokens);
-        graph.operations = vec![MatrixProduct {
-            left,
-            right,
-            result,
-        }];
-        graph.results = vec![result];
-        graph
-    }
-
-    fn add_attention(&self, graph: &mut Graph, input: usize) {
+    fn program(&self, from: &str, lines: &str) -> Program {
         let Layer {
             tokens,
+            terms,
             heads,
             key,
             corrections,
-            ..
         } = *self;
-        let keep = graph.value("keep", Kind::Single, heads, tokens);
-        let strength = graph.value("strength", Kind::Single, heads * corrections, tokens);
-        let state = graph.value("state", Kind::Single, key, heads * VALUES);
-        let result = graph.value("result", Kind::Half, heads * VALUES, tokens);
-        graph.operations.push(LinearAttention {
-            input,
-            keep,
-            strength,
-            state,
-            result,
-        });
-        graph.results = vec![result, state];
+        let given = match from {
+            "input" => {
+                let packed = self.results() / 16 * terms;
+                format!("give input half {terms} x {tokens}\ngive weights half 16 x {packed}\n")
+            }
+            _ => format!("give mixed half {} x {tokens}\n", self.results()),
+        };
+        let rest = format!(
+            "give keep single {heads} x {tokens}\ngive strength single {} x {tokens}\ngive state single {key} x {}\n",
+            heads * corrections,
+            heads * VALUES
+        );
+        program(&(given + if lines.contains("state") { &rest } else { "" } + lines))
     }
 
-    pub fn attention(&self) -> Graph {
-        let mut graph = Graph::default();
-        let input = graph.value("mixed", Kind::Half4, self.results(), self.tokens);
-        self.add_attention(&mut graph, input);
-        graph
+    pub fn product(&self) -> Program {
+        self.program("input", "want mixed = matrix_product(input, weights)")
     }
 
-    pub fn both(&self) -> Graph {
-        let mut graph = self.product();
-        let input = graph.results[0];
-        self.add_attention(&mut graph, input);
-        graph
+    pub fn attention(&self) -> Program {
+        self.program(
+            "mixed",
+            "want result, state = linear_attention(mixed, keep, strength, state)",
+        )
+    }
+
+    pub fn both(&self) -> Program {
+        let product = "mixed = matrix_product(input, weights)";
+        self.program(
+            "input",
+            &format!(
+                "{product}\nwant result, state = linear_attention(mixed, keep, strength, state)"
+            ),
+        )
     }
 }
 
-/// Every way this backend has to calculate a graph.
-pub fn ways(graph: &Graph) -> Vec<Variant> {
-    let works: Vec<_> = (0..graph.operations.len())
-        .map(|o| compose::works(graph, o))
-        .collect();
-    let found = variants(graph, &works);
-    assert!(!found.is_empty(), "no way to calculate {graph:?}");
+/// Every way this backend has to calculate a program.
+pub fn ways(program: &Program) -> Vec<Variant> {
+    let found = glsl::variants(program);
+    assert!(!found.is_empty(), "no way to calculate {program:?}");
     found
 }
 
-/// One way to calculate a graph, ready to run on numbers.
+/// One way to calculate a program, ready to run on numbers.
 pub struct Ready {
-    graph: Graph,
-    kernels: Vec<(Rc<Kernel>, Vec<String>, [u32; 3])>,
+    program: Program,
+    kernels: Vec<(Rc<Pipeline>, Vec<String>, [u32; 3])>,
 }
 
-pub fn ready(device: &Device, graph: &Graph, variant: &Variant) -> Ready {
-    let kernels = variant.iter().map(|composition| {
-        let glsl = compose::glsl(composition).unwrap();
-        let code =
-            compose::words(&compose::compile(&glsl).unwrap_or_else(|r| panic!("{r:?}\n{glsl}")));
-        let names: Vec<_> = compose::buffers(composition)
+pub fn ready(device: &Device, program: &Program, variant: &Variant) -> Ready {
+    let kernels = variant.iter().map(|schedule| {
+        let glsl = glsl::write(schedule).unwrap();
+        let code = glsl::words(&glsl::compile(&glsl).unwrap_or_else(|r| panic!("{r:?}\n{glsl}")));
+        let names: Vec<_> = glsl::buffers(schedule)
             .iter()
             .map(|n| n.to_string())
             .collect();
         let kernel = device
-            .kernel(&code, names.len(), 0, compose::THREADS)
+            .pipeline(&code, names.len(), 0, glsl::THREADS)
             .unwrap();
-        (Rc::new(kernel), names, compose::groups(composition))
+        (Rc::new(kernel), names, glsl::groups(schedule))
     });
     Ready {
-        graph: graph.clone(),
+        program: program.clone(),
         kernels: kernels.collect(),
     }
 }
 
 impl Ready {
-    /// Gives the results of the graph, in their order. What the program does not give is
+    /// Gives the results of the program, in their order. What the program does not give is
     /// filled with invalid numbers, so that a number never written shows.
     pub fn run(&self, device: &Device, given: &[(&str, &[f32])]) -> Vec<Vec<f32>> {
         let memory = self.memory(device, given);
         self.launches(device, &memory, 1).run().unwrap();
-        let read = |id: &usize| match self.graph.values[*id].kind {
+        let read = |id: &usize| match self.program.values[*id].kind {
             Kind::Single => memory[*id].read(),
             _ => read_halves(&memory[*id]),
         };
-        self.graph.results.iter().map(read).collect()
+        self.program.results.iter().map(read).collect()
     }
 
     /// The whole calculation, several times in a row, to measure it.
@@ -307,10 +279,10 @@ impl Ready {
     }
 
     fn memory(&self, device: &Device, given: &[(&str, &[f32])]) -> Vec<Rc<Buffer>> {
-        (0..self.graph.values.len())
+        (0..self.program.values.len())
             .map(|id| {
-                let value = &self.graph.values[id];
-                let size = (self.graph.row(id) * self.graph.rows(id)) as usize;
+                let value = &self.program.values[id];
+                let size = (value.row * value.rows) as usize;
                 let numbers = given.iter().find(|g| g.0 == value.name).map(|g| g.1);
                 let nothing = vec![f32::NAN; if numbers.is_none() { size } else { 0 }];
                 let numbers = numbers.unwrap_or(&nothing);
@@ -326,7 +298,7 @@ impl Ready {
 
     fn launches(&self, device: &Device, memory: &[Rc<Buffer>], repeats: usize) -> Plan {
         let at = |name: &String| {
-            self.graph
+            self.program
                 .values
                 .iter()
                 .position(|v| v.name == *name)
@@ -342,7 +314,7 @@ impl Ready {
             .iter()
             .zip(&buffers)
             .map(|((kernel, _, groups), buffers)| Launch {
-                kernel,
+                pipeline: kernel,
                 buffers,
                 constants: &[],
                 groups: *groups,

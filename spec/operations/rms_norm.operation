@@ -1,0 +1,8 @@
+trognon operation 1
+# Each row of the input is divided by the root of the mean of its squares, to which `floor` is
+# added first, then multiplied by `scale`.
+operation rms_norm
+takes input half width x rows
+takes scale half width x 1
+number floor
+gives result half width x rows

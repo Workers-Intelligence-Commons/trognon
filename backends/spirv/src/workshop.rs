@@ -2,19 +2,19 @@
 //! remembers both (ADR 0010, ADR 0027).
 
 use crate::{
-    Buffer, Device, Failure, Kernel, Launch, Plan,
-    compose::{self, Refusal},
+    Buffer, Device, Failure, Launch, Pipeline, Plan,
+    glsl::{self, Refusal},
 };
 use std::{collections::BTreeMap, io, path::Path, rc::Rc, time::Duration};
 use trognon_gen::{
-    assembly::{Composition, Kind, Place, Value},
-    graph::Graph,
-    join::variants,
+    program::Program,
+    schedule::{Kind, Place, Schedule, Value},
+    text::Mistake,
 };
 use trognon_registry::{race::race, store::Store};
 
-/// Compositions that run in order. Two values in memory with the same name are the same.
-pub type Variant = Vec<Composition>;
+/// Schedules that run in order. Two values in memory with the same name are the same.
+pub type Variant = Vec<Schedule>;
 
 pub struct Workshop {
     pub device: Device,
@@ -38,7 +38,7 @@ pub enum Trouble {
     Refused(Refusal),
     Card(Failure),
     Store(io::Error),
-    /// Two compositions give different sizes to the value of this name.
+    /// Two schedules give different sizes to the value of this name.
     SizesDiffer(String),
     /// This card can run none of the variants.
     NothingRuns,
@@ -67,7 +67,7 @@ const MOST_REPEATS: u32 = 64;
 const COMPILERS: usize = 4;
 
 struct Ready {
-    kernel: Rc<Kernel>,
+    pipeline: Rc<Pipeline>,
     buffers: Vec<Rc<Buffer>>,
     groups: [u32; 3],
 }
@@ -79,7 +79,7 @@ impl Workshop {
             device,
             kernels: Store::open(&folder.join("kernels"))?,
             choices: Store::open(&folder.join("choices"))?,
-            compiler: compose::compiler(),
+            compiler: glsl::compiler(),
         })
     }
 
@@ -108,7 +108,7 @@ impl Workshop {
             let made: Vec<_> = std::thread::scope(|scope| {
                 let work: Vec<_> = some
                     .iter()
-                    .map(|(_, source)| scope.spawn(|| compose::compile(source)))
+                    .map(|(_, source)| scope.spawn(|| glsl::compile(source)))
                     .collect();
                 work.into_iter().map(|w| w.join().unwrap()).collect()
             });
@@ -122,33 +122,35 @@ impl Workshop {
         Ok(codes.into_iter().map(|c| c.unwrap()).collect())
     }
 
-    /// Loads one composition, ready to be launched with its values in memory in order.
-    pub fn kernel(&self, composition: &Composition) -> Result<Kernel, Trouble> {
-        let source = compose::glsl(composition)?;
+    /// Loads one schedule, ready to be launched with its values in memory in order.
+    pub fn pipeline(&self, schedule: &Schedule) -> Result<Pipeline, Trouble> {
+        let source = glsl::write(schedule)?;
         let code = self.compiled(&[&source])?;
-        self.load(composition, &code[0])
+        self.load(schedule, &code[0])
     }
 
-    fn load(&self, composition: &Composition, code: &[u8]) -> Result<Kernel, Trouble> {
-        let buffers = compose::buffers(composition).len();
+    fn load(&self, schedule: &Schedule, code: &[u8]) -> Result<Pipeline, Trouble> {
+        let buffers = glsl::buffers(schedule).len();
         Ok(self
             .device
-            .kernel(&compose::words(code), buffers, 0, compose::THREADS)?)
+            .pipeline(&glsl::words(code), buffers, 0, glsl::THREADS)?)
     }
 
-    /// Every way this backend knows to calculate a graph.
-    pub fn variants(&self, graph: &Graph) -> Vec<Variant> {
-        let works: Vec<_> = (0..graph.operations.len())
-            .map(|o| compose::works(graph, o))
-            .collect();
-        variants(graph, &works)
+    /// Reads what someone wants calculated.
+    pub fn program(&self, text: &str) -> Result<Program, Mistake> {
+        Program::parse(text, glsl::operations())
+    }
+
+    /// Every way this backend knows to calculate a program.
+    pub fn variants(&self, program: &Program) -> Vec<Variant> {
+        glsl::variants(program)
     }
 
     /// Finds the fastest variant on this card, by measuring them the first time only.
     pub fn choose(&self, variants: &[Variant]) -> Result<Choice, Trouble> {
         let sources: Vec<Vec<String>> = variants
             .iter()
-            .map(|v| v.iter().map(compose::glsl).collect())
+            .map(|v| v.iter().map(glsl::write).collect())
             .collect::<Result<_, _>>()?;
         let question = self.question(variants, &sources);
         if let Some(kept) = self.choices.find(&question)
@@ -160,11 +162,7 @@ impl Workshop {
 
         let limit = self.device.group_memory();
         let able: Vec<usize> = (0..variants.len())
-            .filter(|v| {
-                variants[*v]
-                    .iter()
-                    .all(|c| compose::group_memory(c) <= limit)
-            })
+            .filter(|v| variants[*v].iter().all(|c| glsl::group_memory(c) <= limit))
             .collect();
         let needed: Vec<&str> = able
             .iter()
@@ -176,14 +174,14 @@ impl Workshop {
         let mut plans = vec![];
         for v in &able {
             let mut chain = vec![];
-            for composition in &variants[*v] {
-                let kernel = Rc::new(self.load(composition, &codes.next().unwrap())?);
-                let names = compose::buffers(composition);
+            for schedule in &variants[*v] {
+                let pipeline = Rc::new(self.load(schedule, &codes.next().unwrap())?);
+                let names = glsl::buffers(schedule);
                 let buffers = names.iter().map(|n| memory[*n].clone()).collect();
                 chain.push(Ready {
-                    kernel,
+                    pipeline,
                     buffers,
-                    groups: compose::groups(composition),
+                    groups: glsl::groups(schedule),
                 });
             }
             // The first run also wakes the card up, so it only says how often to repeat.
@@ -221,11 +219,11 @@ impl Workshop {
         let mut question = self.device.identity().to_vec();
         for (variant, sources) in variants.iter().zip(sources) {
             question.extend(b"\nvariant");
-            for (composition, source) in variant.iter().zip(sources) {
-                question.extend(format!("\ngroups {:?}", compose::groups(composition)).bytes());
+            for (schedule, source) in variant.iter().zip(sources) {
+                question.extend(format!("\ngroups {:?}", glsl::groups(schedule)).bytes());
                 for Value {
                     name, place, row, ..
-                } in &composition.values
+                } in &schedule.values
                 {
                     if let Place::Memory { rows } = place {
                         question.extend(format!("\n{name} {row} x {rows}").bytes());
@@ -242,7 +240,7 @@ impl Workshop {
         let launches: Vec<Launch> = (0..repeats)
             .flat_map(|_| chain)
             .map(|r| Launch {
-                kernel: &r.kernel,
+                pipeline: &r.pipeline,
                 buffers: &r.buffers,
                 constants: &[],
                 groups: r.groups,
@@ -254,7 +252,7 @@ impl Workshop {
     /// One place for each name, filled with small ordinary numbers to calculate with.
     fn memory<'a>(
         &self,
-        compositions: impl Iterator<Item = &'a Composition>,
+        schedules: impl Iterator<Item = &'a Schedule>,
     ) -> Result<BTreeMap<&'a str, Rc<Buffer>>, Trouble> {
         let mut found: BTreeMap<&str, (u32, Kind)> = BTreeMap::new();
         for Value {
@@ -262,7 +260,7 @@ impl Workshop {
             place,
             kind,
             row,
-        } in compositions.flat_map(|c| &c.values)
+        } in schedules.flat_map(|c| &c.values)
         {
             if let Place::Memory { rows } = place {
                 let size = (row * rows, *kind);

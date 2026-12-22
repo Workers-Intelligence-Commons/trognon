@@ -33,9 +33,9 @@ fn main() {
     for _ in 0..2 {
         // Opened again, as another program would.
         let workshop = Workshop::open(Device::open().unwrap(), &folder).unwrap();
-        for (name, graph) in &calculations {
+        for (name, program) in &calculations {
             let start = Instant::now();
-            let variants = workshop.variants(graph);
+            let variants = workshop.variants(program);
             let choice = workshop.choose(&variants).unwrap();
             let took = start.elapsed();
             let kernels = variants[choice.best].len();
@@ -49,7 +49,7 @@ fn main() {
                 choice.times[choice.best].unwrap()
             );
             if !choice.remembered {
-                for kernels in 1..=graph.operations.len() {
+                for kernels in 1..=program.operations.len() {
                     let of_kind = variants
                         .iter()
                         .zip(&choice.times)

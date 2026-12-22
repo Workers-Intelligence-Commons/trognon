@@ -9,7 +9,7 @@ use trognon_spec::{
     rms_norm::rms_norm_reference,
     tolerance::{self, F16, F32},
 };
-use trognon_vulkan::{Device, compose};
+use trognon_vulkan::{Device, glsl};
 
 fn judge_product(what: &str, layer: &Layer, input: &[f32], weights: &[f32], results: &[f32]) {
     let rows = |x: &[f32]| -> Vec<_> { x.chunks(layer.terms as usize).map(wide).collect() };
@@ -39,16 +39,16 @@ fn matrix_product_follows_its_reference() {
             (tokens * terms) as usize,
             (layer.results() * terms) as usize,
         );
-        let graph = layer.product();
-        for way in ways(&graph) {
-            let kernel = ready(&device, &graph, &way);
+        let program = layer.product();
+        for way in ways(&program) {
+            let kernel = ready(&device, &program, &way);
             let check = |what: &str, input: Vec<f32>, weights: Vec<f32>| {
                 let results = kernel.run(
                     &device,
                     &[("input", &input), ("weights", &packed(&layer, &weights))],
                 );
                 judge_product(
-                    &format!("{layer:?} {:?} {what}", way[0].bricks),
+                    &format!("{layer:?} {:?} {what}", way[0].kernels),
                     &layer,
                     &input,
                     &weights,
@@ -147,9 +147,9 @@ fn mix_follows_its_reference() {
     let device = Device::open().unwrap();
     let mut random = Random(6);
     for sizes in STREAMS {
-        let graph = sizes.mix();
-        for way in ways(&graph) {
-            let kernel = ready(&device, &graph, &way);
+        let program = sizes.mix();
+        for way in ways(&program) {
+            let kernel = ready(&device, &program, &way);
             for kind in NUMBERS {
                 let mix = mix(&sizes, kind, &mut random);
                 let got = kernel.run(
@@ -171,9 +171,9 @@ fn rms_norm_follows_its_reference() {
     let device = Device::open().unwrap();
     let mut random = Random(7);
     for sizes in STREAMS {
-        let graph = sizes.norm();
-        for way in ways(&graph) {
-            let kernel = ready(&device, &graph, &way);
+        let program = sizes.norm();
+        for way in ways(&program) {
+            let kernel = ready(&device, &program, &way);
             for kind in NUMBERS {
                 let x = random.of_kind((sizes.rows * sizes.width) as usize, kind);
                 let scale = random.halves(sizes.width as usize, 1.0);
@@ -191,13 +191,13 @@ fn a_chain_follows_its_references_however_it_is_joined() {
     let device = Device::open().unwrap();
     let mut random = Random(8);
     for sizes in STREAMS {
-        let graph = sizes.three();
-        let ways = ways(&graph);
+        let program = sizes.three();
+        let ways = ways(&program);
         let mut kernels: Vec<_> = ways.iter().map(|w| w.len()).collect();
         kernels.sort();
         assert_eq!(kernels, [1, 2, 2, 3]);
         for way in ways {
-            let kernel = ready(&device, &graph, &way);
+            let kernel = ready(&device, &program, &way);
             for kind in NUMBERS {
                 let mix = mix(&sizes, kind, &mut random);
                 // A mix too large for 16 bits is infinite, and nothing can be asked of what follows.
@@ -305,8 +305,8 @@ fn linear_attention_follows_its_reference() {
             key,
             corrections,
         };
-        let graph = layer.attention();
-        let kernel = ready(&device, &graph, &ways(&graph)[0]);
+        let program = layer.attention();
+        let kernel = ready(&device, &program, &ways(&program)[0]);
         for kind in NUMBERS {
             let mixed = mixed(&layer, &mut random, kind);
             let rest = rest(&layer, &mut random);
@@ -366,32 +366,32 @@ fn joining_a_product_to_attention_changes_no_bit() {
         &[("input", &input[..]), ("weights", &weights[..])],
     ]
     .concat();
-    let graph = layer.both();
+    let program = layer.both();
     let (mut joined, mut apart) = (0, vec![]);
-    for way in ways(&graph) {
+    for way in ways(&program) {
         if way
             .iter()
-            .any(|c| compose::group_memory(c) > device.group_memory())
+            .any(|c| glsl::group_memory(c) > device.group_memory())
         {
             continue;
         }
-        let results = ready(&device, &graph, &way).run(&device, &given);
+        let results = ready(&device, &program, &way).run(&device, &given);
         assert!(results[0].iter().all(|x| x.is_finite()));
-        let product = |c: &trognon_gen::assembly::Composition| {
-            c.bricks
+        let product = |c: &trognon_gen::schedule::Schedule| {
+            c.kernels
                 .iter()
                 .find(|b| b.source.starts_with("matrix_product"))
                 .cloned()
         };
-        let brick = way.iter().find_map(product).unwrap();
+        let kernel = way.iter().find_map(product).unwrap();
         if way.len() == 2 {
-            apart.push((brick, results));
+            apart.push((kernel, results));
         } else {
             let same = apart
                 .iter()
-                .find(|a| a.0 == brick)
+                .find(|a| a.0 == kernel)
                 .expect("the same product, apart");
-            assert!(same.1 == results, "{brick:?}");
+            assert!(same.1 == results, "{kernel:?}");
             joined += 1;
         }
     }
@@ -414,8 +414,8 @@ fn the_card_and_the_processor_agree_on_time() {
         mixed(&layer, &mut random, Numbers::Ordinary),
         rest(&layer, &mut random),
     );
-    let graph = layer.attention();
-    let kernel = ready(&device, &graph, &ways(&graph)[0]);
+    let program = layer.attention();
+    let kernel = ready(&device, &program, &ways(&program)[0]);
     // Ten launches in a row, so that sending them takes little of the time.
     let plan = kernel.plan(&device, &given(&mixed, &rest), 10);
     // Other programs can only make the processor wait longer, so the closest run counts.

@@ -154,15 +154,15 @@ impl Device {
 
     /// Loads a kernel in SPIR-V that uses the first `buffers` bindings and
     /// `constants` numbers of 32 bits. Its threads run by full teams of `team`.
-    pub fn kernel(
+    pub fn pipeline(
         &self,
         code: &[u32],
         buffers: usize,
         constants: usize,
         team: u32,
-    ) -> Result<Kernel> {
+    ) -> Result<Pipeline> {
         let device = self.raw.device;
-        let mut kernel = Kernel {
+        let mut kernel = Pipeline {
             raw: self.raw.clone(),
             set_layout: 0,
             layout: 0,
@@ -243,7 +243,7 @@ impl Device {
             fence: 0,
             _kept: launches
                 .iter()
-                .map(|l| (l.kernel.clone(), l.buffers.to_vec()))
+                .map(|l| (l.pipeline.clone(), l.buffers.to_vec()))
                 .collect(),
         };
         let buffers: usize = launches.iter().map(|l| l.buffers.len()).sum();
@@ -424,7 +424,7 @@ impl Drop for Buffer {
     }
 }
 
-pub struct Kernel {
+pub struct Pipeline {
     raw: Rc<Raw>,
     set_layout: Handle,
     layout: Handle,
@@ -433,7 +433,7 @@ pub struct Kernel {
     constants: usize,
 }
 
-impl Drop for Kernel {
+impl Drop for Pipeline {
     fn drop(&mut self) {
         unsafe {
             vk::destroy_pipeline(self.raw.device, self.pipeline, null());
@@ -445,7 +445,7 @@ impl Drop for Kernel {
 
 #[derive(Clone, Copy)]
 pub struct Launch<'a> {
-    pub kernel: &'a Rc<Kernel>,
+    pub pipeline: &'a Rc<Pipeline>,
     pub buffers: &'a [Rc<Buffer>],
     pub constants: &'a [u32],
     pub groups: [u32; 3],
@@ -458,20 +458,20 @@ pub struct Plan {
     descriptor_pool: Handle,
     queries: Handle,
     fence: Handle,
-    _kept: Vec<(Rc<Kernel>, Vec<Rc<Buffer>>)>,
+    _kept: Vec<(Rc<Pipeline>, Vec<Rc<Buffer>>)>,
 }
 
 impl Plan {
     unsafe fn record(&self, launch: &Launch) -> Result<()> {
-        let (device, kernel) = (self.raw.device, launch.kernel);
+        let (device, pipeline) = (self.raw.device, launch.pipeline);
         assert_eq!(
             launch.buffers.len(),
-            kernel.buffers,
+            pipeline.buffers,
             "buffers of the launch"
         );
         assert_eq!(
             launch.constants.len(),
-            kernel.constants,
+            pipeline.constants,
             "constants of the launch"
         );
         let infos: Vec<_> = launch
@@ -486,7 +486,7 @@ impl Plan {
         let mut allocate = vk::DescriptorSetAllocateInfo::new();
         allocate.pool = self.descriptor_pool;
         allocate.count = 1;
-        allocate.layouts = &kernel.set_layout;
+        allocate.layouts = &pipeline.set_layout;
         let mut set = 0;
         let mut write = vk::WriteDescriptorSet::new();
         write.count = infos.len() as u32;
@@ -501,14 +501,14 @@ impl Plan {
             check(vk::allocate_sets(device, &allocate, &mut set))?;
             write.set = set;
             vk::update_sets(device, 1, &write, 0, null());
-            vk::bind_pipeline(self.commands, 1, kernel.pipeline);
-            vk::bind_sets(self.commands, 1, kernel.layout, 0, 1, &set, 0, null());
-            if kernel.constants > 0 {
-                let bytes = kernel.constants as u32 * 4;
+            vk::bind_pipeline(self.commands, 1, pipeline.pipeline);
+            vk::bind_sets(self.commands, 1, pipeline.layout, 0, 1, &set, 0, null());
+            if pipeline.constants > 0 {
+                let bytes = pipeline.constants as u32 * 4;
                 let constants = launch.constants.as_ptr().cast();
                 vk::push(
                     self.commands,
-                    kernel.layout,
+                    pipeline.layout,
                     vk::COMPUTE_STAGE,
                     0,
                     bytes,
