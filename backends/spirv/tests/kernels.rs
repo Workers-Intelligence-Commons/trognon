@@ -953,3 +953,26 @@ fn stores_change_only_their_rows() {
         }
     }
 }
+
+#[test]
+fn chosen_rows_are_the_ones_of_the_table() {
+    let device = Device::open().unwrap();
+    let mut random = Random(19);
+    for (width, given, rows) in [(256, 40, 1), (3072, 5, 9), (12, 300, 7)] {
+        let program = program(&format!(
+            "give table half {width} x {given}\ngive chosen whole 1 x {rows} below {given}\nwant y = chosen_rows(table, chosen)"
+        ));
+        let table = random.of_kind(width * given, Numbers::Spread);
+        let mut chosen = places(&mut random, rows, given);
+        chosen[rows - 1] = given as f32 - 1.0;
+        let wanted: Vec<f32> = chosen
+            .iter()
+            .flat_map(|p| table[*p as usize * width..][..width].to_vec())
+            .collect();
+        for way in ways(&program) {
+            let got = ready(&device, &program, &way)
+                .run(&device, &[("table", &table), ("chosen", &chosen)]);
+            assert!(got[0] == wanted, "{rows} rows of {width} among {given}");
+        }
+    }
+}

@@ -18,11 +18,12 @@ pub mod rms_norm;
 pub mod tolerance;
 
 /// What each operation takes and gives, in the language that `trognon-gen` reads.
-pub const OPERATIONS: [&str; 11] = [
+pub const OPERATIONS: [&str; 12] = [
     include_str!("../operations/choose.operation"),
     include_str!("../operations/choose_among.operation"),
     include_str!("../operations/chosen_attention.operation"),
     include_str!("../operations/chosen_product.operation"),
+    include_str!("../operations/chosen_rows.operation"),
     include_str!("../operations/linear_attention.operation"),
     include_str!("../operations/matrix_product.operation"),
     include_str!("../operations/mix.operation"),

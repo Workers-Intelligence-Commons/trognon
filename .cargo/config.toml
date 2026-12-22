@@ -1,0 +1,4 @@
+# The graphics card may also draw the screen. Several tests on it at once can make other programs
+# wait so long that the driver stops them.
+[env]
+RUST_TEST_THREADS = "1"

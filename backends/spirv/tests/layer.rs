@@ -1,7 +1,7 @@
 //! Three programs like the layers of Mistral 5 Nano, a recent model, with random numbers. One does
 //! linear attention then a dense block, one does attention on chosen tokens, and one does a block of
-//! experts. They are compared with the references of their operations, calculated one after the
-//! other in 64 bits.
+//! experts. A small model holds them all in one program. They are compared with the references of
+//! their operations, calculated one after the other in 64 bits.
 
 mod common;
 use common::*;
@@ -398,6 +398,132 @@ want stream_3 = kept_3 * stream_3 + written_3 * update
     }
 }
 
+/// A small model with every kind of layer, from the numbers of its tokens to the next token.
+struct Model {
+    tokens: usize,
+    width: usize,
+    vocabulary: usize,
+}
+
+impl Model {
+    /// The text of each layer, which reads the streams and gives them back, and its numbers.
+    fn layers(&self, random: &mut Random) -> Vec<(String, Vec<Vec<f32>>)> {
+        let (tokens, width) = (self.tokens, self.width);
+        let linear = Sizes {
+            tokens,
+            width,
+            heads: 4,
+            key: 64,
+            hidden: 1024,
+        };
+        let experts = Experts {
+            tokens,
+            width,
+            small: 256,
+            hidden: 512,
+            experts: 16,
+            count: 5,
+        };
+        let chosen = Chosen {
+            tokens,
+            width,
+            heads: 4,
+            key: 64,
+            places: 256,
+            count: 48,
+        };
+        let read = |text: &str| Known::own().read(text).unwrap();
+        let (l, e, c) = (linear.text(), experts.text(), chosen.text());
+        let numbers = [
+            linear.numbers(&read(&l), random),
+            experts.numbers(&read(&e), random),
+            chosen.numbers(&read(&c), random),
+            experts.numbers(&read(&e), random),
+        ];
+        [l, e.clone(), c, e].into_iter().zip(numbers).collect()
+    }
+
+    /// The layers one after the other in one program, with the numbers of each given value. The
+    /// names of a layer start with its place, and its streams come from the layer before.
+    fn text(&self, random: &mut Random) -> (String, BTreeMap<String, Vec<f32>>) {
+        let Model {
+            tokens,
+            width,
+            vocabulary,
+        } = *self;
+        let mut given = BTreeMap::new();
+        let mut text = format!(
+            "trognon program 1
+give table half {width} x {vocabulary}
+give tokens whole 1 x {tokens} below {vocabulary}
+"
+        );
+        let mut lines = String::from("start = chosen_rows(table, tokens)\n");
+        for (i, (layer, numbers)) in self.layers(random).into_iter().enumerate() {
+            let program = Known::own().read(&layer).unwrap();
+            for (id, numbers) in program.given.iter().zip(numbers) {
+                given.insert(format!("l{i}_{}", program.values[*id].name), numbers);
+            }
+            let named = |line: &str, streams: usize| -> String {
+                let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                let mut out = String::new();
+                for word in line.split_inclusive(|c| !is_name(c)) {
+                    let name = word.trim_end_matches(|c| !is_name(c));
+                    let layer = if name.starts_with("stream_") {
+                        streams
+                    } else {
+                        i
+                    };
+                    if program.named(name).is_some() && !name.is_empty() {
+                        out += &format!("l{layer}_");
+                    }
+                    out += word;
+                }
+                out
+            };
+            for line in layer.lines().skip(1) {
+                if line.is_empty() || line.starts_with("give stream_") {
+                    continue;
+                }
+                if let Some(rest) = line.strip_prefix("give ") {
+                    text += &format!("give {}\n", named(rest, i));
+                } else {
+                    let line = line.strip_prefix("want ").unwrap_or(line);
+                    let (made, from) = line.split_once(" = ").unwrap();
+                    lines += &format!("{} = {}\n", named(made, i + 1), named(from, i));
+                }
+            }
+        }
+        given.retain(|name, _| !name.contains("_stream_"));
+        given.insert("table".into(), random.halves(width * vocabulary, 1.0));
+        let any = |_| (random.share() * vocabulary as f32).floor();
+        given.insert("tokens".into(), (0..tokens).map(any).collect());
+        given.insert("scale".into(), vec![1.0; width]);
+        let to_scores = random.halves(width * vocabulary, (3.0 / width as f32).sqrt());
+        given.insert("to_scores".into(), to_scores);
+        given.insert("all".into(), vec![vocabulary as f32; tokens]);
+        text += &format!(
+            "give scale half {width} x 1
+give to_scores half 16 x {}
+give all whole 1 x {tokens} below {}
+",
+            width * vocabulary / 16,
+            vocabulary + 1
+        );
+        let last = "l4_stream_1 + l4_stream_2 + l4_stream_3";
+        lines += &format!(
+            "want scores = matrix_product(rms_norm({last}, scale, floor = 0.00001), to_scores)
+want next = choose_among(single(scores), all, count = 1)
+"
+        );
+        // Every stream starts as the row of its token.
+        for s in 1..=3 {
+            lines = lines.replace(&format!("l0_stream_{s}"), "start");
+        }
+        (text + &lines, given)
+    }
+}
+
 /// The program by the references. `stored` is what becomes of a number between two operations.
 fn reference(
     program: &Program,
@@ -529,6 +655,11 @@ fn reference(
                 }
                 vec![memory]
             }
+            "chosen_rows" => {
+                let table = rows(0);
+                let rows = value(1).iter().flat_map(|p| table[*p as usize].clone());
+                vec![rows.collect()]
+            }
             "chosen_product" => {
                 let (terms, columns) = (row(0), size("columns"));
                 let result = (0..size("results")).flat_map(|r| {
@@ -642,6 +773,12 @@ fn bytes(kind: Kind, numbers: &[f32]) -> Vec<u8> {
 
 fn numbers(kind: Kind, bytes: &[u8]) -> Vec<f64> {
     match kind {
+        Kind::Whole => bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b) as f64)
+            .collect(),
         Kind::Single => bytes
             .as_chunks::<4>()
             .0
@@ -664,6 +801,7 @@ fn follows_the_references(
     text: &str,
     given: impl Fn(&Program, &mut Random) -> Vec<Vec<f32>>,
     features: &[&str],
+    largest: f64,
 ) {
     let folder = std::env::temp_dir().join(format!(
         "trognon-test-{}-{}-{}",
@@ -705,13 +843,15 @@ fn follows_the_references(
             "{} {name}: {far:e} for {accepted:e}",
             value.name
         );
-        assert!(accepted < 0.01, "{}: {accepted}", value.name);
+        assert!(accepted < largest, "{}: {accepted}", value.name);
         told.insert(value.name.clone(), format!("{far:.1e} of {accepted:.1e}"));
     }
     eprintln!("{name} with {features:?}: {told:?}");
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// The most that rounding may move the result of a layer. With more, a test would accept anything.
+const LAYER: f64 = 0.01;
 const ALL: &[&str] = &["matrices", "clusters"];
 
 fn layer_follows(tokens: usize, features: &[&str]) {
@@ -724,7 +864,7 @@ fn layer_follows(tokens: usize, features: &[&str]) {
     };
     let given = |program: &Program, random: &mut Random| sizes.numbers(program, random);
     let name = format!("layer of {tokens}");
-    follows_the_references(&name, &sizes.text(), given, features);
+    follows_the_references(&name, &sizes.text(), given, features, LAYER);
 }
 
 fn experts_follow(tokens: usize, features: &[&str]) {
@@ -738,7 +878,7 @@ fn experts_follow(tokens: usize, features: &[&str]) {
     };
     let given = |program: &Program, random: &mut Random| sizes.numbers(program, random);
     let name = format!("experts of {tokens}");
-    follows_the_references(&name, &sizes.text(), given, features);
+    follows_the_references(&name, &sizes.text(), given, features, LAYER);
 }
 
 fn chosen_tokens_follow(tokens: usize, features: &[&str]) {
@@ -752,7 +892,7 @@ fn chosen_tokens_follow(tokens: usize, features: &[&str]) {
     };
     let given = |program: &Program, random: &mut Random| sizes.numbers(program, random);
     let name = format!("chosen tokens of {tokens}");
-    follows_the_references(&name, &sizes.text(), given, features);
+    follows_the_references(&name, &sizes.text(), given, features, LAYER);
 }
 
 #[test]
@@ -789,6 +929,36 @@ fn a_whole_layer_follows_the_references_for_several_tokens() {
 #[test]
 fn a_whole_layer_follows_the_references_without_matrix_instructions() {
     layer_follows(16, &["clusters"]);
+}
+
+fn model_follows(tokens: usize, features: &[&str]) {
+    let model = Model {
+        tokens,
+        width: 512,
+        vocabulary: 4800,
+    };
+    let (text, given) = model.text(&mut Random(20));
+    let given = |program: &Program, _: &mut Random| {
+        let named = |id: &usize| given[&program.values[*id].name].clone();
+        program.given.iter().map(named).collect()
+    };
+    follows_the_references(
+        &format!("model of {tokens}"),
+        &text,
+        given,
+        features,
+        4.0 * LAYER,
+    );
+}
+
+#[test]
+fn a_whole_model_follows_the_references() {
+    model_follows(1, ALL);
+}
+
+#[test]
+fn a_whole_model_follows_the_references_for_several_tokens() {
+    model_follows(16, ALL);
 }
 
 /// The time of the layer at its real size, or of another one with BLOCK=experts or BLOCK=chosen. It
