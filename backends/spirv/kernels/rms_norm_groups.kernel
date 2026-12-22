@@ -1,0 +1,33 @@
+trognon kernel 1
+# result(row, column) = input(row, column) * scale(column) / root mean square of its group
+#
+# `floor` is added to the mean of the squares before the root.
+#
+# One `piece` gives 256 numbers of a row, which hold whole groups. Each group is shared between
+# threads that follow one another.
+
+kernel rms_norm_groups group=group floor=floor
+does rms_norm
+by 4 input scale result
+only 256 % group = 0
+size parts = width / 256
+size sharing = group / 4
+
+rms_norm_groups.input(row, column) = input[row, column]
+rms_norm_groups.scale(column) = scale[0, column]
+rms_norm_groups.result(row, column) -> result[row, column]
+
+groups row rows part parts
+ask r = row
+ask c = part * 256
+needs input[r, c] 1 x 256 in turn
+rms_norm_groups.piece r, c
+gives result[r, c] 1 x 256 in turn
+
+code
+void $piece(uint row, uint column) {
+    vec4 x = vec4($input_array[$input_after(row, column, gl_LocalInvocationIndex)]);
+    float mean = subgroupClusteredAdd(dot(x, x), $group / 4) / float($group);
+    vec4 scale = vec4($scale_array[$scale_after(column, gl_LocalInvocationIndex)]);
+    $result_array[$result_after(row, column, gl_LocalInvocationIndex)] = f16vec4(x * inversesqrt(mean + $floor) * scale);
+}

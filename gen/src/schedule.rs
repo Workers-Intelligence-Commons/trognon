@@ -5,6 +5,7 @@
 //! ```text
 //! trognon schedule 1
 //! kernel product from matrix_product terms=64    a kernel, the name of its source, its settings
+//! formula gate gives in_0 * exp(in_1)       a kernel that Trognon writes from this formula
 //! memory input half4 64 x 256               a value in memory: type, numbers in a row, rows
 //! here mixed half4 64 x 16                  a value the group keeps: type, numbers in a row, rows
 //! own part half4 3072                       one row shared out between the threads, each keeps its part
@@ -31,6 +32,7 @@
 //! `in turn` means that each thread in turn has four numbers side by side.
 
 use crate::{
+    formula::{self, Written},
     mistake::{Mistake, MistakeKind, MistakeKind::*, Place as Where, close},
     operation::start,
     text::{Expression, Line, Wrong, lines},
@@ -60,6 +62,8 @@ pub struct Kernel {
     pub source: String,
     /// Each one is a whole or decimal number, kept as it is written.
     pub settings: BTreeMap<String, String>,
+    /// The names of the values it reads, then what it calculates, when no file holds its code.
+    pub formula: Option<(Vec<String>, Written)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,8 +180,9 @@ pub enum Step<N = u32> {
 }
 
 /// The words that start a line, besides the names of kernels.
-const WORDS: [&str; 11] = [
-    "kernel", "memory", "here", "own", "groups", "ask", "each", "end", "wait", "needs", "gives",
+const WORDS: [&str; 12] = [
+    "kernel", "formula", "memory", "here", "own", "groups", "ask", "each", "end", "wait", "needs",
+    "gives",
 ];
 
 /// What can be written where a size is expected.
@@ -335,7 +340,7 @@ impl<N, M> Change<'_, N, M> {
 /// Settings up to the end of the line.
 pub fn settings(line: &mut Line) -> Result<BTreeMap<String, String>, Wrong> {
     let mut read = BTreeMap::new();
-    while !line.is_done() {
+    while !line.is_done() && (line.then("=") || !line.then_formula()) {
         let key = line.name()?;
         line.expect("=")?;
         if read.contains_key(&key) {
@@ -518,8 +523,32 @@ impl<N: Size> Schedule<N> {
                 name,
                 source: line.name()?,
                 settings: settings(line)?,
+                formula: None,
             };
             self.kernels.push(kernel);
+            return Ok(None);
+        }
+        if line.is("formula") {
+            let name = line.name()?;
+            if self.known(&name).is_ok() {
+                return Err(NameTaken(name).into());
+            }
+            let settings = settings(line)?;
+            line.expect("gives")?;
+            let mut names: Vec<String> = vec![];
+            let written = formula::read(line, 0, &mut |line, _| {
+                let name = line.name()?;
+                Ok(names.iter().position(|n| *n == name).unwrap_or_else(|| {
+                    names.push(name);
+                    names.len() - 1
+                }))
+            })?;
+            self.kernels.push(Kernel {
+                name,
+                source: "formula".to_string(),
+                settings,
+                formula: Some((names, written)),
+            });
             return Ok(None);
         }
         let (own, here) = (line.is("own"), line.is("here"));
@@ -709,12 +738,19 @@ impl fmt::Display for Schedule {
             name,
             source,
             settings,
+            formula,
         } in &self.kernels
         {
-            write!(f, "kernel {name} from {source}")?;
+            match formula {
+                Some(_) => write!(f, "formula {name}")?,
+                None => write!(f, "kernel {name} from {source}")?,
+            }
             settings
                 .iter()
                 .try_for_each(|(key, value)| write!(f, " {key}={value}"))?;
+            if let Some((names, formula)) = formula {
+                write!(f, " gives {}", formula::write(formula, names))?;
+            }
             writeln!(f)?;
         }
         for Value {

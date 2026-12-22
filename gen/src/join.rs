@@ -255,16 +255,21 @@ fn cut(
     given: &Piece,
     make: &impl Fn(&Expression) -> Option<Vec<Step>>,
 ) -> Option<Expression> {
+    // A kernel says what it needs of each value before it does anything else.
+    let first = |steps: &[Step]| {
+        let mut needs = steps.iter().take_while(|s| matches!(s, Step::Needs { .. }));
+        needs.any(|s| needs_here(s, &needed.value))
+    };
     let at = work.steps.iter().position(|step| {
         matches!(step, Step::Each { index, by, steps, .. }
-            if Expression::name(index) == needed.row && *by == needed.rows && steps.first().is_some_and(|a| needs_here(a, &needed.value)))
+            if Expression::name(index) == needed.row && *by == needed.rows && first(steps))
     })?;
     let Step::Each {
         index,
         from,
         to,
         by,
-        steps,
+        mut steps,
     } = work.steps.remove(at)
     else {
         unreachable!()
@@ -283,7 +288,8 @@ fn cut(
         );
     }
     let mut block = make(&start)?;
-    let steps = put_in_steps(&steps[1..], &changes);
+    replace(&mut steps, &needed.value, &[]);
+    let steps = put_in_steps(&steps, &changes);
     block.push(Step::Each {
         index: next,
         from: 0,

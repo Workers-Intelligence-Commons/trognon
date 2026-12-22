@@ -61,7 +61,7 @@ fn code(kind: &MistakeKind) -> i32 {
         UnknownNumber { .. } | MissingNumber { .. } => 108,
         WrongResults { .. } | ChangedName { .. } => 109,
         WrongType { .. } => 110,
-        WrongSize { .. } => 111,
+        WrongSize { .. } | Uneven { .. } | WrongPart { .. } => 111,
         Replaced(_) => 112,
         Overwritten(_) => 113,
         NothingWanted => 114,

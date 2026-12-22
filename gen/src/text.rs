@@ -216,6 +216,41 @@ impl<'a> Line<'a> {
         matches!(self.tokens.get(self.at), Some((Token::Sign(_), _)))
     }
 
+    /// Whether the word before a formula comes next.
+    pub fn then_formula(&self) -> bool {
+        self.sees(0, "gives")
+    }
+
+    pub fn then_number(&self) -> bool {
+        matches!(self.tokens.get(self.at), Some((Token::Number(_), _)))
+    }
+
+    /// Whether an operation comes next, with its parentheses, and nothing goes on after them
+    /// but another part of the line. True as well when they never close.
+    pub fn then_whole_call(&self) -> bool {
+        let mut open = 0;
+        for (i, (token, _)) in self.tokens.iter().enumerate().skip(self.at) {
+            match token {
+                Token::Sign("(") => open += 1,
+                Token::Sign(")") if open <= 1 => return self.stops(i + 1),
+                Token::Sign(")") => open -= 1,
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// Whether the next word stands alone in its part of the line.
+    pub fn then_alone(&self) -> bool {
+        self.stops(self.at + 1)
+    }
+
+    fn stops(&self, at: usize) -> bool {
+        self.tokens
+            .get(at)
+            .is_none_or(|t| matches!(t.0, Token::Sign("," | ")")))
+    }
+
     pub fn is_done(&self) -> bool {
         self.at == self.tokens.len()
     }

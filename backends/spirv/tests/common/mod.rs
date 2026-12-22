@@ -167,7 +167,7 @@ pub fn program(lines: &str) -> Program {
         .unwrap_or_else(|mistake| panic!("{mistake:?}\n{text}"))
 }
 
-/// A program: a matrix product gives the queries, keys and values of linear attention.
+/// A program: a matrix product gives the values of linear attention.
 #[derive(Debug, Clone, Copy)]
 pub struct Layer {
     pub tokens: u32,
@@ -178,13 +178,9 @@ pub struct Layer {
 }
 
 impl Layer {
-    /// Numbers one head takes from the product: a query, then keys, then values.
-    pub fn per_head(&self) -> u32 {
-        self.key + self.corrections * (self.key + VALUES)
-    }
-
+    /// The values of a token, which are the columns of the product.
     pub fn results(&self) -> u32 {
-        self.heads * self.per_head()
+        self.heads * self.corrections * VALUES
     }
 
     fn program(&self, from: &str, lines: &str) -> Program {
@@ -200,10 +196,12 @@ impl Layer {
                 let packed = self.results() / 16 * terms;
                 format!("give input half {terms} x {tokens}\ngive weights half 16 x {packed}\n")
             }
-            _ => format!("give mixed half {} x {tokens}\n", self.results()),
+            _ => format!("give values half {} x {tokens}\n", self.results()),
         };
         let rest = format!(
-            "give keep single {heads} x {tokens}\ngive strength single {} x {tokens}\ngive state single {key} x {}\n",
+            "give queries half {} x {tokens}\ngive keys half {} x {tokens}\ngive keep single {heads} x {tokens}\ngive strength single {} x {tokens}\ngive state single {key} x {}\n",
+            heads * key,
+            heads * corrections * key,
             heads * corrections,
             heads * VALUES
         );
@@ -211,22 +209,22 @@ impl Layer {
     }
 
     pub fn product(&self) -> Program {
-        self.program("input", "want mixed = matrix_product(input, weights)")
+        self.program("input", "want values = matrix_product(input, weights)")
     }
 
     pub fn attention(&self) -> Program {
         self.program(
-            "mixed",
-            "want result, state = linear_attention(mixed, keep, strength, state)",
+            "values",
+            "want result, state = linear_attention(queries, keys, values, keep, strength, state)",
         )
     }
 
     pub fn both(&self) -> Program {
-        let product = "mixed = matrix_product(input, weights)";
+        let product = "values = matrix_product(input, weights)";
         self.program(
             "input",
             &format!(
-                "{product}\nwant result, state = linear_attention(mixed, keep, strength, state)"
+                "{product}\nwant result, state = linear_attention(queries, keys, values, keep, strength, state)"
             ),
         )
     }
@@ -371,8 +369,9 @@ pub fn read_halves(buffer: &Buffer) -> Vec<f32> {
 }
 
 /// `weights[column][term]`, packed as the product reads them.
-pub fn packed(layer: &Layer, weights: &[f32]) -> Vec<f32> {
-    let (terms, results) = (layer.terms as usize, layer.results() as usize);
+pub fn packed(terms: u32, weights: &[f32]) -> Vec<f32> {
+    let terms = terms as usize;
+    let results = weights.len() / terms;
     let mut packed = vec![0.0; weights.len()];
     for column in 0..results {
         for term in 0..terms {
@@ -383,8 +382,11 @@ pub fn packed(layer: &Layer, weights: &[f32]) -> Vec<f32> {
     packed
 }
 
-/// The numbers linear attention takes besides queries, keys and values.
+/// The numbers linear attention takes besides the values.
 pub struct Rest {
+    /// Each one of length one, as a model gives them. The keys too.
+    pub queries: Vec<f32>,
+    pub keys: Vec<f32>,
     pub keep: Vec<f32>,
     pub strength: Vec<f32>,
     pub state: Vec<f32>,
@@ -393,7 +395,18 @@ pub struct Rest {
 pub fn rest(layer: &Layer, random: &mut Random) -> Rest {
     let (tokens, heads) = (layer.tokens as usize, layer.heads as usize);
     let state = heads * (VALUES * layer.key) as usize;
+    let mut normal = |count: usize| {
+        let mut all = random.halves(tokens * heads * count * layer.key as usize, 1.0);
+        for key in all.chunks_mut(layer.key as usize) {
+            let length = key.iter().map(|x| x * x).sum::<f32>().sqrt();
+            key.iter_mut()
+                .for_each(|x| *x = half::to(half::from(*x / length)));
+        }
+        all
+    };
     Rest {
+        queries: normal(1),
+        keys: normal(layer.corrections as usize),
         keep: (0..tokens * heads)
             .map(|_| 0.8 + 0.2 * random.share())
             .collect(),

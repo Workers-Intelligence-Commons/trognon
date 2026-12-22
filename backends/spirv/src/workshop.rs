@@ -19,7 +19,7 @@ use trognon_gen::{
     schedule::{Kind, Place, Schedule},
 };
 use trognon_registry::{
-    race::{Witness, middle, race},
+    race::{Other, Rivals, Witness, middle, race},
     store::Store,
 };
 
@@ -248,7 +248,27 @@ impl Workshop {
                     rivals.entry(&part.operations).or_default().insert(at);
                 }
             }
-            let rivals: Vec<Vec<usize>> = rivals.into_values().map(Vec::from_iter).collect();
+            let groups: Vec<&[usize]> = rivals.keys().copied().collect();
+            // Joined operations are of no use when each one alone does better.
+            let alone = |operation: &usize| {
+                let single = |p: &&Part| p.operations == [*operation];
+                let times = parts.iter().zip(&same).filter(|(p, _)| single(p));
+                Other {
+                    group: groups.iter().position(|g| *g == [*operation]),
+                    known: times.filter_map(|(_, s)| known[(*s)?]).min(),
+                }
+            };
+            let instead = |operations: &[usize]| match operations {
+                [_] => vec![],
+                joined => joined.iter().map(alone).collect(),
+            };
+            let rivals: Vec<Rivals> = rivals
+                .iter()
+                .map(|(operations, runners)| Rivals {
+                    runners: runners.iter().copied().collect(),
+                    instead: instead(operations),
+                })
+                .collect();
             let missing_parts: Vec<&Same> = missing.iter().map(|s| &unique[*s]).collect();
             let measured =
                 self.measure(&parts, &missing_parts, &rivals, &mut memory, &mut witness)?;
@@ -347,7 +367,7 @@ impl Workshop {
         &self,
         parts: &[Part],
         some: &[&Same],
-        rivals: &[Vec<usize>],
+        rivals: &[Rivals],
         memory: &mut Memory,
         witness: &mut Witness,
     ) -> Result<Vec<Duration>, Trouble> {

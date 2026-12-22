@@ -4,7 +4,10 @@
 //! rounding errors usually do (ADR 0012).
 
 use crate::{
-    attention::attention_reference, dot::dot_reference, linear_attention::Token,
+    attention::attention_reference,
+    dot::dot_reference,
+    formula::{Formula, Function, Sign},
+    linear_attention::Token,
     rms_norm::rms_norm_reference,
 };
 
@@ -13,17 +16,21 @@ use crate::{
 pub struct Format {
     /// Largest relative error of one rounding.
     pub unit: f64,
+    /// Largest number. Anything larger becomes infinite.
+    pub largest: f64,
     /// Smallest number kept with full precision. Hardware may turn anything smaller into zero.
     pub smallest: f64,
 }
 
 pub const F32: Format = Format {
     unit: f32::EPSILON as f64 / 2.0,
+    largest: f32::MAX as f64,
     smallest: f32::MIN_POSITIVE as f64,
 };
 
 pub const F16: Format = Format {
     unit: 1.0 / 2048.0,
+    largest: 65504.0,
     smallest: 1.0 / 16384.0,
 };
 
@@ -128,4 +135,91 @@ pub fn linear_attention(format: Format, state: &[f64], tokens: &[Token<f64>]) ->
         tolerances.push(length(&token.query) * error + dot(format, &state, &token.query));
     }
     tolerances
+}
+
+/// The smallest and the largest number that a correct kernel can hold at some point.
+#[derive(Clone, Copy)]
+struct Span(f64, f64);
+
+impl Span {
+    fn around(numbers: [f64; 4]) -> Span {
+        // Zero times an infinite number, for example, can be anything.
+        if numbers.iter().any(|n| n.is_nan()) {
+            return Span(f64::NEG_INFINITY, f64::INFINITY);
+        }
+        let largest = numbers.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        Span(numbers.into_iter().fold(f64::INFINITY, f64::min), largest)
+    }
+
+    /// After a calculation that is right within this many roundings.
+    fn rounded(self, format: Format, roundings: f64) -> Span {
+        let far = |x: f64| x.abs() * roundings * format.unit + format.smallest;
+        let stored = |x: f64, edge: f64| if x.abs() > format.largest { edge } else { x };
+        let (low, high) = (self.0 - far(self.0), self.1 + far(self.1));
+        // A number too large is infinite, or the largest one when it was barely too large.
+        let low = stored(
+            low,
+            if low > 0.0 {
+                format.largest
+            } else {
+                f64::NEG_INFINITY
+            },
+        );
+        let high = stored(
+            high,
+            if high > 0.0 {
+                f64::INFINITY
+            } else {
+                -format.largest
+            },
+        );
+        Span(low, high)
+    }
+}
+
+/// How far a kernel may be from `result`, which the reference gives on these numbers. Each
+/// function may take more roundings than a sign, because hardware often calculates it with less
+/// precision. Even so, `tanh` has to stay precise near zero.
+pub fn formula(format: Format, formula: &Formula<f64>, values: &[f64], result: f64) -> f64 {
+    let Span(low, high) = span(format, formula, values);
+    (high - result).max(result - low)
+}
+
+fn span(format: Format, formula: &Formula<f64>, values: &[f64]) -> Span {
+    match formula {
+        Formula::Number(n) => Span(*n, *n).rounded(format, 1.0),
+        Formula::Value(i) => Span(values[*i], values[*i]),
+        Formula::Pair(a, sign, b) => {
+            let (a, b) = (span(format, a, values), span(format, b, values));
+            let corners = |by: fn(f64, f64) -> f64| {
+                Span::around([by(a.0, b.0), by(a.0, b.1), by(a.1, b.0), by(a.1, b.1)])
+            };
+            match sign {
+                Sign::Plus => corners(|a, b| a + b).rounded(format, 1.0),
+                Sign::Minus => corners(|a, b| a - b).rounded(format, 1.0),
+                Sign::Times => corners(|a, b| a * b).rounded(format, 1.0),
+                Sign::Over if b.0 <= 0.0 && b.1 >= 0.0 => Span(f64::NEG_INFINITY, f64::INFINITY),
+                Sign::Over => corners(|a, b| a / b).rounded(format, 5.0),
+                Sign::Largest => Span(a.0.max(b.0), a.1.max(b.1)),
+            }
+        }
+        Formula::Of(function, a) => {
+            let a = span(format, a, values);
+            let each = |by: fn(f64) -> f64| Span(by(a.0), by(a.1));
+            match function {
+                Function::Exp => {
+                    // Beyond this, the result is zero or infinite, whatever the rounding.
+                    let size = a.0.abs().max(a.1.abs()).min(200.0);
+                    each(f64::exp).rounded(format, 6.0 + 4.0 * size)
+                }
+                Function::Log if a.0 <= 0.0 => Span(f64::NEG_INFINITY, f64::INFINITY),
+                Function::Log => {
+                    let Span(low, high) = each(f64::ln).rounded(format, 6.0);
+                    Span(low - 8.0 * format.unit, high + 8.0 * format.unit)
+                }
+                Function::Sqrt => each(|x| x.max(0.0).sqrt()).rounded(format, ROOT_ROUNDINGS),
+                Function::Tanh => each(f64::tanh).rounded(format, 64.0),
+            }
+        }
+    }
 }

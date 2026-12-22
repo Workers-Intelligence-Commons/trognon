@@ -4,6 +4,7 @@
 use trognon_spec::{
     attention::attention_reference,
     dot::dot_reference,
+    formula::{Formula, Function, Sign, formula_reference},
     linear_attention::{Correction, Token, linear_attention_reference},
     mlp::mlp_reference,
     rms_norm::rms_norm_reference,
@@ -338,4 +339,66 @@ fn rms_norm_accepts_the_right_calculation_and_refuses_mistakes() {
             }
         }
     }
+}
+
+fn formula_f32(formula: &Formula<f64>, values: &[f64]) -> f32 {
+    match formula {
+        Formula::Number(n) => *n as f32,
+        Formula::Value(i) => values[*i] as f32,
+        Formula::Pair(a, sign, b) => {
+            let (a, b) = (formula_f32(a, values), formula_f32(b, values));
+            match sign {
+                Sign::Plus => a + b,
+                Sign::Minus => a - b,
+                Sign::Times => a * b,
+                Sign::Over => a / b,
+                Sign::Largest => a.max(b),
+            }
+        }
+        Formula::Of(function, a) => {
+            let a = formula_f32(a, values);
+            match function {
+                Function::Exp => a.exp(),
+                Function::Log => a.ln(),
+                Function::Sqrt => a.sqrt(),
+                Function::Tanh => a.tanh(),
+            }
+        }
+    }
+}
+
+/// `x / (y + exp(-x))`, which is the function silu when `y` is one.
+#[test]
+fn formula_accepts_the_right_calculation_and_refuses_mistakes() {
+    let value = |i| Box::new(Formula::Value(i));
+    let pair = |a, sign, b| Box::new(Formula::Pair(a, sign, b));
+    let formula = |function, sign| {
+        let minus = pair(Box::new(Formula::Number(0.0)), Sign::Minus, value(0));
+        let below = pair(value(1), sign, Box::new(Formula::Of(function, minus)));
+        Formula::Pair(value(0), Sign::Over, below)
+    };
+    let right = formula(Function::Exp, Sign::Plus);
+    for x in [
+        -300.0, -90.0, -20.0, -1.0, -1e-3, 0.0, 1e-30, 0.5, 3.0, 88.0, 6e4,
+    ] {
+        for y in [1.0, 1e-3, 7.0] {
+            let values = vec![x, y];
+            let wanted = formula_reference(&right, &values).unwrap();
+            let tolerance = tolerance::formula(F32, &right, &values, wanted);
+            let is_accepted = |got: f32| accepted(got, wanted, tolerance);
+            assert!(tolerance.is_finite(), "{values:?}");
+            assert!(is_accepted(formula_f32(&right, &values)), "{values:?}");
+            // Elsewhere, these mistakes change nothing that 32 bits can hold.
+            if x.abs() > 1e-4 && x.abs() < 10.0 {
+                let less = formula(Function::Exp, Sign::Minus);
+                assert!(!is_accepted(formula_f32(&less, &values)), "{values:?}");
+                let other = formula(Function::Tanh, Sign::Plus);
+                assert!(!is_accepted(formula_f32(&other, &values)), "{values:?}");
+                let near = formula_f32(&right, &values);
+                assert!(!is_accepted(near * 1.00001), "{values:?}");
+            }
+        }
+    }
+    let nothing = Formula::Pair(value(0), Sign::Over, value(1));
+    assert!(formula_reference(&nothing, &vec![1.0, 0.0]).is_none());
 }

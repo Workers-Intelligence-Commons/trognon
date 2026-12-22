@@ -49,11 +49,13 @@ fn an_operation_can_stand_in_place_of_a_value() {
 #[test]
 fn a_state_comes_back_under_its_name() {
     let text = "trognon program 1
-give x half 80 x 5
+give q half 8 x 5
+give k half 8 x 5
+give x half 64 x 5
 give keep single 1 x 5
 give strength single 1 x 5
 give state single 8 x 64
-OUT = linear_attention(x, keep, strength, state)
+OUT = linear_attention(q, k, x, keep, strength, state)
 ";
     let program = read(&text.replace("OUT", "want y, state")).unwrap();
     let names: Vec<_> = program
@@ -69,14 +71,14 @@ OUT = linear_attention(x, keep, strength, state)
     for (out, message) in [
         (
             "want y",
-            "line 6, column 6: `linear_attention` gives 2 results (`result` and `state`), but 1 is named here
-  want y = linear_attention(x, keep, strength, state)
+            "line 8, column 6: `linear_attention` gives 2 results (`result` and `state`), but 1 is named here
+  want y = linear_attention(q, k, x, keep, strength, state)
        ^",
         ),
         (
             "want y, after",
-            "line 6, column 9: this result has to be named `state`, because `linear_attention` changes the value `state`
-  want y, after = linear_attention(x, keep, strength, state)
+            "line 8, column 9: this result has to be named `state`, because `linear_attention` changes the value `state`
+  want y, after = linear_attention(q, k, x, keep, strength, state)
           ^^^^^",
         ),
     ] {
@@ -84,8 +86,8 @@ OUT = linear_attention(x, keep, strength, state)
         assert_eq!(mistake.to_string(), message);
     }
     let inside = text.replace(
-        "OUT = linear_attention(x, keep, strength, state)",
-        "want y = mix(linear_attention(x, keep, strength, state), keep)",
+        "OUT = linear_attention(q, k, x, keep, strength, state)",
+        "want y = mix(linear_attention(q, k, x, keep, strength, state), keep)",
     );
     let inside = read(&inside).unwrap_err();
     assert_eq!(inside.words(), "linear_attention");
@@ -234,7 +236,7 @@ fn each_mistake_says_where_it_is_and_what_is_wrong() {
             "roof = 0.1",
             5,
             "roof",
-            "`rms_norm` has no number named `roof`, its number is `floor`",
+            "`rms_norm` has no number named `roof`, its numbers are `floor` and `groups`",
         ),
         (
             "floor = 0.1",
@@ -363,6 +365,121 @@ fn a_mistake_shows_the_line_with_the_place_underlined() {
     );
 }
 
+const FORMULA: &str = "trognon program 1
+give x half 64 x 4
+give gate half 64 x 4
+give one single 1 x 1
+give row half 64 x 1
+want y = x * (gate / (1 + exp(-gate))) + one * row
+";
+
+#[test]
+fn a_formula_is_an_operation_like_the_others() {
+    let program = read(FORMULA).unwrap();
+    let [applied] = &program.operations[..] else {
+        panic!("{:?}", program.operations)
+    };
+    assert_eq!(applied.values, [0, 1, 2, 3, 4]);
+    let y = &program.values[4];
+    assert_eq!((y.kind, y.row, y.rows), (Kind::Half, 64, 4));
+
+    let single = read(
+        &FORMULA
+            .replace("= x * (", "= single(x * (")
+            .replace("row\n", "row)\n"),
+    );
+    let single = single.unwrap();
+    assert_eq!(single.values[4].kind, Kind::Single);
+    assert_eq!(
+        single.operations[0].operation.ports[..4],
+        applied.operation.ports[..4]
+    );
+
+    // Inside an operation, and around one.
+    let nested = FORMULA.replace("x * (", "rms_norm(x * gate, row, floor = 0.1) * (");
+    let nested = read(&nested).unwrap();
+    let names: Vec<_> = nested
+        .operations
+        .iter()
+        .map(|o| &o.operation.name[..])
+        .collect();
+    assert_eq!(names, ["formula", "rms_norm", "formula"]);
+}
+
+#[test]
+fn a_mistake_in_a_formula_says_what_is_wrong() {
+    for (from, to, words, message) in [
+        (
+            "exp(-gate)",
+            "expp(-gate)",
+            "expp",
+            "no operation is named `expp`. Did you mean `exp`?",
+        ),
+        (
+            "-gate)",
+            "-gat)",
+            "gat",
+            "no value is named `gat`. Did you mean `gate`?",
+        ),
+        (
+            "+ one",
+            "+ x[60 to 65]",
+            "x[60 to 65]",
+            "`x` has 64 numbers in a row, so a part of it is for example `x[0 to 64]`",
+        ),
+        (
+            "+ one",
+            "+ x[0 to 32]",
+            "x[0 to 32]",
+            "`x[0 to 32]` is 32 x 4 and `x` is 64 x 4. The values of a formula need the same size, or 1 in its place",
+        ),
+        ("+ one", "+ + one", "+", "a name is expected here"),
+        ("exp(-gate)))", "exp(-gate))", "", "`)` is expected here"),
+        (
+            "give gate half 64 x 4",
+            "give gate half 32 x 4",
+            "gate",
+            "`gate` is 32 x 4 and `x` is 64 x 4. The values of a formula need the same size, or 1 in its place",
+        ),
+        (
+            "x * (gate / (1 + exp(-gate))) + one * row",
+            "1 + 2",
+            "1 + 2",
+            "a value, or a formula that holds one, is expected here",
+        ),
+        (
+            "x * (",
+            "2 * single(",
+            "single",
+            "the whole formula inside `single( )` is expected here",
+        ),
+        (
+            "want y =",
+            "want y, z =",
+            "y, z",
+            "`formula` gives 1 result (`result`), but 2 are named here",
+        ),
+    ] {
+        let mistake = read(&FORMULA.replace(from, to)).unwrap_err();
+        assert_eq!(
+            (mistake.words(), mistake.kind.to_string().as_str()),
+            (words.to_string(), message)
+        );
+    }
+    let shifted = "trognon program 1\ngive x half 8 x 2\nwant x = x[0 to 1] + x";
+    let mistake = read(shifted).unwrap_err();
+    assert_eq!(mistake.kind, Overwritten("x".to_string()));
+    // A text from outside must never end the program that reads it.
+    for deep in [
+        "(".repeat(100_000),
+        "-".repeat(100_000),
+        "x + ".repeat(100_000),
+    ] {
+        let mistake = read(&FORMULA.replace("x * (", &format!("{deep}x * ("))).unwrap_err();
+        assert_eq!(mistake.kind, TooDeep);
+    }
+}
+
 /// Whatever comes after it, and even on the same line.
 #[test]
 fn the_first_mistake_is_the_one_told() {
@@ -403,6 +520,14 @@ fn operations_inside_one_another_have_a_limit() {
     };
     assert!(nested(60).is_ok());
     assert_eq!(nested(100_000).unwrap_err().kind, TooDeep);
+    let sum = |n: usize| {
+        let more = " + x".repeat(n);
+        read(&format!(
+            "trognon program 1\ngive x half 8 x 4\nwant y = x{more}\n"
+        ))
+    };
+    assert!(sum(60).is_ok());
+    assert_eq!(sum(100_000).unwrap_err().kind, TooDeep);
 }
 
 /// Each name of a value that comes from outside stands for one thing only: what was given.

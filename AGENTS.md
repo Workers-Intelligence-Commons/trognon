@@ -8,7 +8,7 @@ Use these three words in the code and in the texts ([ADR 0036](docs/adr/0036-a-p
 
 - A **program** says which values it gives, which operations it applies and which results it wants. It says nothing of kernels, of order or of memory.
 - A **schedule** says which parts of the kernels run, in which order, and where each value sits. Trognon writes it, and a person can write one too.
-- A **kernel** does the calculation. A person writes it by hand for one kind of hardware or several.
+- A **kernel** does the calculation. A person writes it by hand for one kind of hardware or several, except the kernel of a formula, which Trognon writes ([ADR 0040](docs/adr/0040-a-program-writes-calculations-on-each-number-as-formulas.md)).
 
 The records written before ADR 0036 use older words. There, a graph of operations is a program, a composition is a schedule, the assembly language is the language of schedules, and a program can also be the software that uses Trognon.
 
@@ -38,7 +38,7 @@ Test the accepted error itself. It has to accept a correct calculation that adds
 
 A new operation also needs its text in `spec/operations` and a line in `OPERATIONS`, in `spec/src/lib.rs`.
 
-Before writing a kernel, check that a schedule of the existing ones cannot give the operation. Trognon keeps as few kernels as it can ([ADR 0030](docs/adr/0030-more-ceremony-is-accepted-for-fewer-kernels-and-more-speed.md)).
+Before writing a kernel, check that neither a formula ([ADR 0040](docs/adr/0040-a-program-writes-calculations-on-each-number-as-formulas.md)) nor a schedule of the existing kernels can give the operation. Trognon keeps as few kernels as it can ([ADR 0030](docs/adr/0030-more-ceremony-is-accepted-for-fewer-kernels-and-more-speed.md)).
 
 Then write the kernel and declare its pieces, so that Trognon can join it to others. A false declaration can give wrong results without any warning.
 

@@ -1,6 +1,6 @@
 # 0036. A program says what it wants and a schedule says how
 
-Status: not yet followed, 2026-12-22.
+Status: not yet followed, 2026-12-22. Its rule that a kernel is written by hand is replaced, for formulas, by [ADR 0040](0040-a-program-writes-calculations-on-each-number-as-formulas.md).
 
 ## Context
 

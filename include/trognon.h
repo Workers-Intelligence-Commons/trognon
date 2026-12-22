@@ -11,6 +11,12 @@
  * `half` numbers have 16 bits and `single` numbers 32, in the format of IEEE 754 and in the
  * byte order of the machine. A value of `512 x 4` holds 4 rows of 512 numbers, one row after
  * the other, with nothing between them.
+ *
+ * A calculation on each number of a value is written as a formula, for example
+ * `y = x / (1 + exp(-x))`. Its result has as many rows, and as many numbers in a row, as the
+ * largest value, or part of a value, that it reads. It holds `half` numbers, or `single` numbers
+ * when `single( )` stands around the whole formula. A division by zero, the logarithm of a
+ * number that is not above zero and the root of a negative number can give anything.
  */
 #ifndef TROGNON_H
 #define TROGNON_H
@@ -99,7 +105,7 @@ enum {
     TROGNON_DIFFERENT_BESIDE = 116,
     /* A result takes the place of a value of another type or size. */
     TROGNON_OTHER_PLACE = 117,
-    /* Too many operations stand inside one another. */
+    /* Too many operations or signs depend on one another on one line. */
     TROGNON_TOO_DEEP = 118,
 
     /* A value is left out, and it never received any numbers. */

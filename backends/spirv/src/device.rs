@@ -331,6 +331,17 @@ fn open_card(instance: Pointer, card: Pointer) -> Result<Device> {
     if properties.kind() == 4 {
         return Err(Failure::NoDevice);
     }
+    let mut together = vk::SubgroupProperties::new();
+    let mut more = vk::MoreDeviceProperties {
+        sType: vk::MORE_DEVICE_PROPERTIES,
+        pNext: &mut together as *mut _ as *mut c_void,
+        properties: vk::DeviceProperties([0; 824]),
+    };
+    unsafe { vk::more_device_properties(card, &mut more) };
+    let needed = vk::SUBGROUP_ARITHMETIC | vk::SUBGROUP_CLUSTERED;
+    if together.stages & vk::COMPUTE_STAGE == 0 || together.operations & needed != needed {
+        return Err(Failure::Unsupported);
+    }
     // A queue without graphics does not wait for what draws the screen.
     let usable =
         |i: &usize| families[*i].flags & vk::QUEUE_COMPUTE != 0 && families[*i].timestampBits != 0;

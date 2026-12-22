@@ -1,5 +1,6 @@
 trognon kernel 1
-# result(row, column) = input(row, column) * scale(column) / root mean square of the row
+# result(row, column) = input(row, column) * scale(column) / root mean square of the row,
+# when the whole row is one group.
 #
 # `begin`, then `add` for each piece of 256 numbers of the row, then `finish`,
 # then `piece` for each piece. `width` is the length of the row and `floor` the
@@ -8,6 +9,7 @@ trognon kernel 1
 kernel rms_norm width=width floor=floor
 does rms_norm
 by 4 input scale result
+only groups = 1
 size parts = width / 256
 
 rms_norm.input(row, column) = input[row, column]

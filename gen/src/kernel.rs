@@ -63,6 +63,7 @@ impl Head {
                 source: name.clone(),
                 name,
                 settings,
+                formula: None,
             });
         } else if line.is("does") {
             let from = line.at();

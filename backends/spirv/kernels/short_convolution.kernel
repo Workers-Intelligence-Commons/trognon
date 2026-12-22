@@ -1,0 +1,53 @@
+trognon kernel 1
+# result(row, column) = sum over `taps` of weight(tap, column) * input(row - taps + 1 + tap, column)
+#
+# Each group does 256 columns, four for each thread. A thread keeps the last rows that it read of
+# its columns.
+#
+# `begin` takes the weights and the rows that came before. `next` then has to be called for each
+# row in order, and `finish` puts back the last rows.
+
+kernel short_convolution taps=taps
+does short_convolution
+by 4 input weights before result
+size parts = width / 256
+size kept = taps - 1
+
+short_convolution.input(row, column) = input[row, column]
+short_convolution.weight(tap, column) = weights[tap, column]
+short_convolution.before(row, column) -> before[row, column]
+short_convolution.result(row, column) -> result[row, column]
+
+groups part parts
+short_convolution.begin part * 256
+each row 0 rows 1
+    needs input[row, part * 256] 1 x 256 in turn
+    short_convolution.next row, part * 256
+    gives result[row, part * 256] 1 x 256 in turn
+end
+short_convolution.finish part * 256
+
+code
+// The last place is for the row that is read.
+vec4 $last[$taps];
+vec4 $weights[$taps];
+
+void $begin(uint column) {
+    [[unroll]] for (uint i = 0; i < $taps; i++)
+        $weights[i] = vec4($weight_array[$weight_after(i, column, gl_LocalInvocationIndex)]);
+    [[unroll]] for (uint i = 0; i < $taps - 1; i++)
+        $last[i] = vec4($before_array[$before_after(i, column, gl_LocalInvocationIndex)]);
+}
+
+void $next(uint row, uint column) {
+    $last[$taps - 1] = vec4($input_array[$input_after(row, column, gl_LocalInvocationIndex)]);
+    vec4 sum = vec4(0.0);
+    [[unroll]] for (uint i = 0; i < $taps; i++) sum += $weights[i] * $last[i];
+    [[unroll]] for (uint i = 0; i < $taps - 1; i++) $last[i] = $last[i + 1];
+    $result_array[$result_after(row, column, gl_LocalInvocationIndex)] = f16vec4(sum);
+}
+
+void $finish(uint column) {
+    [[unroll]] for (uint i = 0; i < $taps - 1; i++)
+        $before_array[$before_after(i, column, gl_LocalInvocationIndex)] = f16vec4($last[i]);
+}

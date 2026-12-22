@@ -7,6 +7,7 @@
 
 pub mod attention;
 pub mod dot;
+pub mod formula;
 pub mod linear_attention;
 pub mod mlp;
 pub mod numbers;
@@ -16,9 +17,10 @@ pub mod rms_norm;
 pub mod tolerance;
 
 /// What each operation takes and gives, in the language that `trognon-gen` reads.
-pub const OPERATIONS: [&str; 4] = [
+pub const OPERATIONS: [&str; 5] = [
     include_str!("../operations/linear_attention.operation"),
     include_str!("../operations/matrix_product.operation"),
     include_str!("../operations/mix.operation"),
     include_str!("../operations/rms_norm.operation"),
+    include_str!("../operations/short_convolution.operation"),
 ];

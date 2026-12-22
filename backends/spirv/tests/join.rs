@@ -10,14 +10,14 @@ use trognon_gen::{
 };
 use trognon_vulkan::glsl;
 
-/// A program on these values, each of 4 rows of 256 numbers.
+/// A program on these values, each of 4 rows of 512 numbers.
 fn rows(given: &[&str], lines: &str) -> Program {
     let given: String = given
         .iter()
-        .map(|name| format!("give {name} half 256 x 4\n"))
+        .map(|name| format!("give {name} half 512 x 4\n"))
         .collect();
     program(&format!(
-        "{given}give weight single 1 x 4\ngive scale half 256 x 1\n{lines}"
+        "{given}give weight single 1 x 4\ngive scale half 512 x 1\ngive single_row half 512 x 1\n{lines}"
     ))
 }
 
@@ -37,6 +37,23 @@ fn a_value_that_only_passes_can_be_joined() {
         )),
         [1, 2]
     );
+}
+
+/// What a model writes around its heavy operations goes in their kernel.
+#[test]
+fn formulas_are_joined_like_kernels() {
+    let program = rows(
+        &["x", "gate"],
+        "opened = x * (gate / (1 + exp(-gate)))\nwant y = rms_norm(opened, scale, floor = 0.1) * 2 + x",
+    );
+    assert_eq!(kernels(&program), [1, 2, 2, 3]);
+}
+
+/// One row serves for all the others, so no group could have it from the kernel before.
+#[test]
+fn a_value_that_serves_for_every_row_goes_to_memory() {
+    let lines = "one = scale * 2\nwant y = x * one";
+    assert_eq!(kernels(&rows(&["x"], lines)), [2]);
 }
 
 #[test]
@@ -139,7 +156,11 @@ fn a_written_schedule_reads_back_the_same() {
         width: 512,
         streams: 3,
     };
-    for program in [layer.both(), streams.three()] {
+    let formulas = rows(
+        &["x"],
+        "want y = -(x - 1) / (2 / x) - (3 - x * (1 + x)) * max(x, -max(x, -single_row))",
+    );
+    for program in [layer.both(), streams.three(), formulas] {
         for schedule in ways(&program).iter().flatten() {
             let text = schedule.to_string();
             assert_eq!(Schedule::parse(&text).as_ref(), Ok(schedule), "{text}");

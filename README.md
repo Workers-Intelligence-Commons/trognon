@@ -20,6 +20,8 @@ want result = rms_norm(mix(streams, weights), scale, floor = 0.000001)
 
 Here, `half` and `single` stand for numbers of 16 and 32 bits. A size such as `3072 x 768` gives how many numbers a row holds, then how many rows there are.
 
+A program can also apply a calculation to each number of a value, such as an activation function. It writes this calculation as a formula, for example `y = x / (1 + exp(-x))`, and Trognon makes the kernel by itself.
+
 The generator writes the parts that a program can be made of, each one a kernel alone or several kernels joined. Before the program first runs, Trognon compiles the parts that the machine can run and measures them there. It remembers their times, so that the same part is not measured again. Then it chooses the parts that calculate the whole program with the smallest sum of times.
 
 ## Using it from C

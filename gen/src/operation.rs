@@ -7,6 +7,7 @@
 //! takes input half width x rows             a value it reads: type, numbers in a row, rows
 //! takes scale half width x 1                `width` has to be the same everywhere
 //! number floor                              a decimal number it needs besides its values
+//! number groups = 1                         the same, with the one it has when nobody gives it
 //! gives result half width x rows            a value it makes
 //! ```
 //!
@@ -14,6 +15,7 @@
 //! `size corrections = strengths / heads` is a size calculated from others.
 
 use crate::{
+    formula::Written,
     mistake::{Misfit, Mistake, MistakeKind::*, Place, Side},
     schedule::Kind,
     text::{Expression, Line, Sizes, Wrong, lines},
@@ -43,9 +45,13 @@ pub struct Port {
 pub struct Operation {
     pub name: String,
     pub ports: Vec<Port>,
-    pub numbers: Vec<String>,
+    /// Each with the one it has when a program does not give it.
+    pub numbers: Vec<(String, Option<String>)>,
     /// In the order they are calculated.
     pub sizes: Vec<(String, Expression)>,
+    /// What it calculates, when a program writes it instead of naming an operation, and the
+    /// first number of a row that it reads in each value.
+    pub formula: Option<(Written, Vec<u32>)>,
 }
 
 /// The operations that programs can name.
@@ -89,6 +95,7 @@ impl Operation {
             ports: vec![],
             numbers: vec![],
             sizes: vec![],
+            formula: None,
         };
         for mut line in lines(text, "operation", READ)? {
             operation
@@ -107,7 +114,9 @@ impl Operation {
             self.name = line.operation()?;
             return Ok(());
         } else if line.is("number") {
-            self.numbers.push(line.name()?);
+            let name = line.name()?;
+            let usual = line.is("=").then(|| line.number()).transpose()?;
+            self.numbers.push((name, usual));
             return Ok(());
         } else if line.is("size") {
             let name = line.name()?;
@@ -147,7 +156,7 @@ impl Operation {
     /// The names of all the sizes, its numbers included.
     pub fn size_names(&self) -> Vec<&str> {
         let mut found: Vec<&str> = self.sizes.iter().map(|s| s.0.as_str()).collect();
-        found.extend(self.numbers.iter().map(String::as_str));
+        found.extend(self.numbers.iter().map(|n| n.0.as_str()));
         for port in &self.ports {
             port.row.names(&mut found);
             port.rows.names(&mut found);
@@ -155,8 +164,13 @@ impl Operation {
         found
     }
 
-    /// The sizes for these values, which are those it reads: name, type, numbers in a row, rows.
-    pub fn fit(&self, given: &[(&Port, (&str, Kind, u32, u32))]) -> Result<Sizes, Unfit> {
+    /// The sizes for these numbers and for these values, which are those it reads: name, type,
+    /// numbers in a row, rows.
+    pub fn fit(
+        &self,
+        given: &[(&Port, (&str, Kind, u32, u32))],
+        numbers: &Sizes,
+    ) -> Result<Sizes, Unfit> {
         // Each size with the port that says it first.
         let mut said: BTreeMap<&str, (usize, Side, u32)> = BTreeMap::new();
         for (i, (port, (_, kind, row, rows))) in given.iter().enumerate() {
@@ -183,6 +197,7 @@ impl Operation {
         };
         let known = said.iter().map(|(n, s)| (n.to_string(), s.2.to_string()));
         let mut sizes: Sizes = known.collect();
+        sizes.extend(numbers.clone());
         let all = sizes.clone();
         // The numbers behind a formula. The mistake is told where the values stop agreeing.
         let explain = |formula: &Expression, value: &str, inside, side, found, mut last: usize| {

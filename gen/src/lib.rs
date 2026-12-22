@@ -4,6 +4,7 @@
 // Outside Verus the proofs are erased, and what they import looks unused.
 #![cfg_attr(not(verus_only), allow(unused_imports))]
 
+pub mod formula;
 pub mod join;
 pub mod kernel;
 pub mod mistake;

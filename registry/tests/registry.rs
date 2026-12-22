@@ -1,7 +1,7 @@
 use std::{fs, path::PathBuf, time::Duration};
 use trognon_registry::{
     hash::sha256,
-    race::{Witness, race},
+    race::{Other, Rivals, Witness, race},
     store::Store,
 };
 
@@ -42,6 +42,11 @@ fn the_race_finds_the_fastest_and_leaves_the_slow_ones_early() {
             (vec![vec![0, 1, 2, 3, 4]], 1),
             (vec![vec![0, 1, 2, 4], vec![3]], 15),
         ] {
+            let alone = |runners| Rivals {
+                runners,
+                instead: vec![],
+            };
+            let groups: Vec<Rivals> = groups.into_iter().map(alone).collect();
             let mut runs = [0; 5];
             let times = race(5, &groups, |v| {
                 runs[v] += 1;
@@ -58,6 +63,45 @@ fn the_race_finds_the_fastest_and_leaves_the_slow_ones_early() {
             assert_eq!(best, 2, "{times:?}");
             assert_eq!((runs[0], runs[3]), (1, slowest));
         }
+    }
+}
+
+/// Two operations joined are only worth measuring while they can beat the two apart.
+#[test]
+fn joined_work_leaves_the_race_when_the_same_work_apart_is_faster() {
+    let group = |runners: &[usize], instead: Vec<Other>| Rivals {
+        runners: runners.to_vec(),
+        instead,
+    };
+    let racing = |group| Other {
+        group: Some(group),
+        known: None,
+    };
+    let known = |micros| Other {
+        group: None,
+        known: Some(Duration::from_micros(micros)),
+    };
+    for (second, joined, rounds) in [
+        (racing(1), 170, 3),
+        (racing(1), 140, 15),
+        (racing(1), 460, 1),
+        (known(50), 170, 3),
+        (known(80), 170, 15),
+    ] {
+        let speeds = [100, 50, joined];
+        let groups = [
+            group(&[0], vec![]),
+            group(&[1], vec![]),
+            group(&[2], vec![racing(0), second]),
+        ];
+        let mut runs = [0; 3];
+        let run = |r: usize| {
+            runs[r] += 1;
+            Ok::<_, ()>(Duration::from_micros(speeds[r]))
+        };
+        let times = race(3, &groups, run).unwrap();
+        assert_eq!(times, speeds.map(Duration::from_micros));
+        assert_eq!(runs, [15, 15, rounds]);
     }
 }
 

@@ -1,0 +1,11 @@
+trognon operation 1
+# Each column of the input is a signal, and its rows follow one another in time. A number of the
+# result is the sum of the last `taps` numbers of its column up to its own row, each multiplied by
+# its own weight. The first weight is the one of the oldest number. `before` holds the rows that
+# came before the first one, and receives the last rows for the next run.
+# Each number is a dot product, so its specification is the one of `dot`.
+operation short_convolution
+takes input half width x rows
+takes weights half width x taps
+changes before half width x taps - 1
+gives result half width x rows

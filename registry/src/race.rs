@@ -8,17 +8,50 @@ const SURE: usize = 3;
 /// After one run, a rival this many times slower than the best is put aside.
 const HOPELESS: u32 = 3;
 
+/// Runners that do the same work.
+#[derive(Debug, Clone, Default)]
+pub struct Rivals {
+    pub runners: Vec<usize>,
+    /// Others that do this work together, each a part of it. When their sum is faster, none of
+    /// these runners can be of use. Empty when nobody does it that way.
+    pub instead: Vec<Other>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Other {
+    /// The number of the group whose best runner does this part, when one races.
+    pub group: Option<usize>,
+    /// The best time that was already known for it.
+    pub known: Option<Duration>,
+}
+
+/// The time of the others together, where `of` gives the one of a runner that races.
+fn together(
+    instead: &[Other],
+    best: &[Option<usize>],
+    of: impl Fn(usize) -> Duration,
+) -> Option<Duration> {
+    if instead.is_empty() {
+        return None;
+    }
+    let time = |other: &Other| {
+        let racing = other.group.and_then(|g| best[g]).map(&of);
+        racing.into_iter().chain(other.known).min()
+    };
+    instead.iter().map(time).sum()
+}
+
 /// Runs everyone one after the other, round after round, so that what disturbs the machine
-/// disturbs them all. Each group holds rivals, by their number, and a runner can be in several.
+/// disturbs them all. Each group holds its runners by their number, and a runner can be in several.
 /// It is put aside when it has no more chance in any of its groups. Gives the middle time of
 /// each. The time of a runner put aside early rests on fewer runs.
 pub fn race<E>(
     runners: usize,
-    groups: &[Vec<usize>],
+    groups: &[Rivals],
     mut run: impl FnMut(usize) -> Result<Duration, E>,
 ) -> Result<Vec<Duration>, E> {
     let mut times: Vec<Vec<Duration>> = vec![vec![]; runners];
-    let mut racing = groups.to_vec();
+    let mut racing: Vec<Vec<usize>> = groups.iter().map(|g| g.runners.clone()).collect();
     for round in 0..ROUNDS {
         for runner in 0..runners {
             if racing.iter().any(|g| g.contains(&runner)) {
@@ -28,15 +61,28 @@ pub fn race<E>(
                 times[runner].insert(at, time);
             }
         }
-        for group in &mut racing {
-            let Some(&best) = group.iter().min_by_key(|r| middle(&times[**r])) else {
-                continue;
+        // Those put aside count too: their group can have left the race with its best one.
+        let best = |g: &Rivals| {
+            g.runners
+                .iter()
+                .min_by_key(|r| middle(&times[**r]))
+                .copied()
+        };
+        let best: Vec<Option<usize>> = groups.iter().map(best).collect();
+        for (g, group) in racing.iter_mut().enumerate() {
+            let Some(own) = best[g] else { continue };
+            let slowest = |r: usize| *times[r].last().unwrap();
+            let has_lost = |r: usize, slowest: Duration, middle: Duration| {
+                let fastest = times[r][0];
+                fastest > middle * HOPELESS || round + 1 >= SURE && fastest > slowest
             };
-            let slowest = *times[best].last().unwrap();
-            let limit = middle(&times[best]) * HOPELESS;
+            let instead = &groups[g].instead;
+            let others = together(instead, &best, slowest)
+                .zip(together(instead, &best, |r| middle(&times[r])));
             group.retain(|r| {
-                let fastest = times[*r][0];
-                *r == best || !(fastest > limit || round + 1 >= SURE && fastest > slowest)
+                let by_others =
+                    others.is_some_and(|(slowest, middle)| has_lost(*r, slowest, middle));
+                !by_others && (*r == own || !has_lost(*r, slowest(own), middle(&times[own])))
             });
         }
     }

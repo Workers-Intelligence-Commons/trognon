@@ -167,6 +167,16 @@ pub enum MistakeKind {
         found: (Kind, u32, u32),
         needed: (Kind, u32, u32),
     },
+    /// A formula takes values of different sizes: name, numbers in a row, rows.
+    Uneven {
+        first: (String, u32, u32),
+        other: (String, u32, u32),
+    },
+    /// A part that is empty, or that goes past the end of a row.
+    WrongPart {
+        name: String,
+        row: u32,
+    },
     /// The program beside gives another type or size to the same name: type, row, rows.
     OtherBeside {
         name: String,
@@ -458,9 +468,18 @@ impl fmt::Display for MistakeKind {
                 f,
                 "the program wants no result, a line has to start with `want`"
             ),
+            Uneven { first, other } => write!(
+                f,
+                "`{}` is {} x {} and `{}` is {} x {}. The values of a formula need the same size, or 1 in its place",
+                other.0, other.1, other.2, first.0, first.1, first.2
+            ),
+            WrongPart { name, row } => write!(
+                f,
+                "`{name}` has {row} numbers in a row, so a part of it is for example `{name}[0 to {row}]`"
+            ),
             TooDeep => write!(
                 f,
-                "too many operations stand inside one another. Name some results on lines before"
+                "too many operations or signs depend on one another here. Name some results on lines before"
             ),
             EndlessEach => write!(f, "this `each` never ends"),
             LooseEnd => write!(f, "this `end` closes nothing"),

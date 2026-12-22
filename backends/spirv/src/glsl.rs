@@ -2,11 +2,12 @@
 
 use std::{fmt::Write, io, process::Command, sync::OnceLock};
 use trognon_gen::{
+    formula::{self, Formula, Function, Sign, Written},
     kernel::Kernel,
     operation::{self, Operations},
     parts::{self, Part},
     program::Program,
-    schedule::{Kind, Place, Schedule, Step, Value},
+    schedule::{self, Kind, Place, Schedule, Step, Value},
     text::Expression,
 };
 
@@ -17,9 +18,11 @@ pub const THREADS: u32 = 64;
 const WRITTEN_OUT: u32 = 16;
 
 /// The kernels of this backend. Each file says what its kernel does, then holds its code.
-const KERNELS: [&str; 5] = [
+const KERNELS: [&str; 7] = [
     include_str!("../kernels/mix.kernel"),
     include_str!("../kernels/rms_norm.kernel"),
+    include_str!("../kernels/rms_norm_groups.kernel"),
+    include_str!("../kernels/short_convolution.kernel"),
     include_str!("../kernels/matrix_product.kernel"),
     include_str!("../kernels/matrix_product_plain.kernel"),
     include_str!("../kernels/linear_attention.kernel"),
@@ -44,7 +47,10 @@ pub fn kernels() -> &'static [Kernel] {
 
 /// Everything this backend can do in a program, by one kernel or by a few joined.
 pub fn parts(program: &Program) -> Vec<Part> {
-    let works = |o| kernels().iter().flat_map(|k| k.works(program, o)).collect();
+    let works = |o| {
+        let written = kernels().iter().flat_map(|k| k.works(program, o));
+        written.chain(formula::work(program, o)).collect()
+    };
     let works: Vec<_> = (0..program.operations.len()).map(works).collect();
     parts::parts(program, &works)
 }
@@ -136,6 +142,136 @@ pub fn buffers(schedule: &Schedule) -> Vec<&str> {
     memory.map(|v| v.name.as_str()).collect()
 }
 
+/// The hyperbolic tangent of the card loses its precision near zero, where a few terms of its
+/// series are enough.
+const TANH: &str = "float precise_tanh(float x) {
+    float s = x * x;
+    float near = x * (1.0 + s * (-1.0 / 3.0 + s * (2.0 / 15.0 + s * (-17.0 / 315.0 + s * (62.0 / 2835.0)))));
+    return abs(x) < 0.25 ? near : tanh(clamp(x, -20.0, 20.0));
+}
+vec4 precise_tanh(vec4 x) {
+    return vec4(precise_tanh(x.x), precise_tanh(x.y), precise_tanh(x.z), precise_tanh(x.w));
+}
+";
+
+/// The formula in the language of the card, where `kind` is one number or four.
+fn formula_code(formula: &Written, kind: &str) -> String {
+    let of = |f: &Written| formula_code(f, kind);
+    match formula {
+        // Every number of the language of formulas is also one of this language, with a point.
+        Formula::Number(n) if n.contains('.') => format!("{kind}({n})"),
+        Formula::Number(n) => format!("{kind}({n}.0)"),
+        Formula::Value(i) => format!("in_{i}"),
+        Formula::Pair(a, sign, b) => {
+            let (a, b) = (of(a), of(b));
+            match sign {
+                Sign::Plus => format!("({a} + {b})"),
+                Sign::Minus => format!("({a} - {b})"),
+                Sign::Times => format!("({a} * {b})"),
+                Sign::Over => format!("({a} / {b})"),
+                Sign::Largest => format!("max({a}, {b})"),
+            }
+        }
+        Formula::Of(function, a) => {
+            let word = match function {
+                Function::Exp => "exp",
+                Function::Log => "log",
+                Function::Sqrt => "sqrt",
+                Function::Tanh => "precise_tanh",
+            };
+            format!("{word}({})", of(a))
+        }
+    }
+}
+
+/// The code of a kernel that no file holds. `piece` does 256 numbers of a row, four for each
+/// thread. `each` does one for each thread, counted from the first of the value.
+fn code_of(
+    schedule: &Schedule,
+    kernel: &schedule::Kernel,
+    ports: &[String],
+    formula: &Written,
+) -> String {
+    let find = |port: &str| {
+        let mut links = schedule.links.iter();
+        let link = links.find(|l| l.kernel == kernel.name && l.port == port);
+        let link = link.expect("each value of a formula has its place");
+        let value = schedule.values.iter().find(|v| v.name == link.value);
+        // The same number of the row serves for all the threads.
+        let one = match link.at_column {
+            Expression::Number(column) => Some(column),
+            _ => None,
+        };
+        (value.unwrap(), one)
+    };
+    let mut code = String::new();
+    let mut each = String::new();
+    for (i, port) in ports.iter().enumerate() {
+        let (value, one) = find(port);
+        let array = format!("${port}_array");
+        writeln!(
+            each,
+            "    float in_{i} = float({array}[${port}_at(row, column)]);"
+        )
+        .unwrap();
+        let four = match (value.kind, one) {
+            (Kind::Half4, Some(column)) => {
+                format!(
+                    "vec4(float({array}[${port}_at(row, column)][{}]))",
+                    column % 4
+                )
+            }
+            (Kind::Half4, None) => {
+                format!("vec4({array}[${port}_after(row, column, gl_LocalInvocationIndex)])")
+            }
+            (_, Some(_)) => format!("vec4(float({array}[${port}_at(row, column)]))"),
+            _ => {
+                let at = first_of_four(value, port);
+                format!(
+                    "vec4({array}[{at}], {array}[{at} + 1], {array}[{at} + 2], {array}[{at} + 3])"
+                )
+            }
+        };
+        writeln!(code, "    vec4 in_{i} = {four};").unwrap();
+    }
+    let (result, _) = find("result");
+    let kind = number_type(result.kind);
+    if kernel.settings.contains_key("count") {
+        let made = formula_code(formula, "float");
+        return format!(
+            "void $each(uint part) {{
+    uint number = part * {THREADS} + gl_LocalInvocationIndex;
+    if (number >= $count) return;
+    uint row = number / $width, column = number % $width;
+{each}    $result_array[$result_at(row, column)] = {kind}({made});
+}}
+"
+        );
+    }
+    let made = formula_code(formula, "vec4");
+    let store = if result.kind == Kind::Half4 {
+        "$result_array[$result_after(row, column, gl_LocalInvocationIndex)] = f16vec4(made);"
+            .to_string()
+    } else {
+        let at = first_of_four(result, "result");
+        format!(
+            "[[unroll]] for (uint e = 0; e < 4; e++) $result_array[{at} + e] = {kind}(made[e]);"
+        )
+    };
+    format!(
+        "void $piece(uint row, uint column) {{\n{code}    vec4 made = {made};\n    {store}\n}}\n"
+    )
+}
+
+/// Where a thread finds its four numbers, in a value whose numbers are read one by one.
+fn first_of_four(value: &Value, port: &str) -> String {
+    if value.place == Place::Own {
+        "0".to_string()
+    } else {
+        format!("(${port}_at(row, column) + 4 * gl_LocalInvocationIndex)")
+    }
+}
+
 pub fn write(schedule: &Schedule) -> Result<String, Refusal> {
     let schedule = &schedule.alone();
     let mut code = String::from(
@@ -146,6 +282,7 @@ pub fn write(schedule: &Schedule) -> Result<String, Refusal> {
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_clustered : require
 ",
     );
     writeln!(code, "layout(local_size_x = {THREADS}) in;").unwrap();
@@ -232,11 +369,18 @@ pub fn write(schedule: &Schedule) -> Result<String, Refusal> {
         )
         .unwrap();
     }
+    if schedule.kernels.iter().any(|k| k.formula.is_some()) {
+        code.push_str(TANH);
+    }
     for kernel in &schedule.kernels {
         let known = kernels().iter().find(|k| k.name == kernel.source);
-        let code_of_kernel = &known
-            .ok_or_else(|| Refusal::UnknownSource(kernel.source.clone()))?
-            .code;
+        let code_of_kernel = match &kernel.formula {
+            Some((ports, formula)) => code_of(schedule, kernel, ports, formula),
+            None => known
+                .ok_or_else(|| Refusal::UnknownSource(kernel.source.clone()))?
+                .code
+                .clone(),
+        };
         for (setting, value) in &kernel.settings {
             writeln!(code, "#define {}_{setting} {value}", kernel.name).unwrap();
         }

@@ -11,6 +11,8 @@ pub axiom fn exp_pos(a: real) ensures exp(a) > 0real;
 
 pub open spec fn is_root(root: real, of: real) -> bool { root > 0real && root * root == of }
 
+pub open spec fn is_tanh(r: real, x: real) -> bool { r == (exp(x) - exp(-x)) / (exp(x) + exp(-x)) }
+
 /// A type of exact numbers. The proofs hold for any type that keeps this contract.
 pub trait Num: Sized + Copy {
     spec fn val(self) -> real;
@@ -21,6 +23,8 @@ pub trait Num: Sized + Copy {
     fn mul(self, o: Self) -> (r: Self) ensures r.val() == self.val() * o.val();
     fn div(self, o: Self) -> (r: Self) requires o.val() != 0real ensures r.val() == self.val() / o.val();
     fn exp(self) -> (r: Self) ensures r.val() == exp(self.val());
+    fn log(self) -> (r: Self) requires self.val() > 0real ensures exp(r.val()) == self.val();
+    fn tanh(self) -> (r: Self) ensures is_tanh(r.val(), self.val());
     fn sqrt(self) -> (r: Self) requires self.val() > 0real ensures is_root(r.val(), self.val());
     fn gt(self, o: Self) -> (r: bool) ensures r == (self.val() > o.val());
 }
@@ -54,6 +58,12 @@ impl Num for f64 {
     }
     fn exp(self) -> f64 {
         f64::exp(self)
+    }
+    fn log(self) -> f64 {
+        self.ln()
+    }
+    fn tanh(self) -> f64 {
+        f64::tanh(self)
     }
     fn sqrt(self) -> f64 {
         f64::sqrt(self)

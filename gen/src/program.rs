@@ -9,24 +9,29 @@
 //! want result = rms_norm(mixed, scale, floor = 0.000001)
 //! ```
 //!
-//! An operation can also stand in place of a value, as in `rms_norm(mix(streams, weights), scale, ...)`,
-//! and `want mixed` asks for a value that already has a name.
+//! `y = x / (1 + exp(-x))` is a formula, calculated on each number. Its values have the same size,
+//! except that a single row serves for every row, and a single number in a row for the whole row.
+//! In a formula, `x[8 to 24]` is the part of each row that holds the numbers 8 to 23, counted
+//! from 0. A formula gives `half` numbers, or `single` ones with `single( )` around it.
+//!
+//! An operation or a formula can also stand in place of a value that an operation only reads, as
+//! in `rms_norm(mix(streams, weights), scale, ...)`. `want mixed` asks for a value that already
+//! has a name.
 //!
 //! A result can take the name, and the place, of a value that comes from outside. No line
 //! after it can use the value that was there. An operation that changes a value gives the new
 //! one under the same name, after its other results: `want y, state = linear_attention(..., state)`.
 
 use crate::{
+    formula::{self, DEEPEST},
     mistake::{Mistake, MistakeKind, MistakeKind::*, Place, close},
     operation::{Operation, Operations, Port, Role, Unfit, kind},
     schedule::Kind,
-    text::{Line, Sizes, Wrong, lines},
+    text::{Expression, Line, Sizes, Wrong, lines},
 };
 use std::{ops::Range, sync::Arc};
 
 const READ: &[u32] = &[1];
-/// Operations that can stand inside one another.
-const DEEPEST: usize = 64;
 
 /// A value of a program, by its number.
 pub type Id = usize;
@@ -208,7 +213,7 @@ impl Reader<'_> {
             return Err(line.wrong(start..start + 1, kind));
         }
         line.expect("=")?;
-        let (made, changed) = self.call(line, &names, wanted, 0)?;
+        let (made, changed) = self.right(line, &names, wanted, 0)?;
         // What was changed is in memory whatever happens, so it is always a result.
         for id in made.into_iter().filter(|_| wanted).chain(changed) {
             self.want(id);
@@ -242,6 +247,117 @@ impl Reader<'_> {
         }
     }
 
+    /// Reads an operation or a formula, up to the end of its part of the line. What it takes
+    /// and gives is said at `call`.
+    fn right(
+        &mut self,
+        line: &mut Line,
+        names: &[(String, Range<usize>)],
+        wanted: bool,
+        depth: usize,
+    ) -> Result<(Vec<Id>, Vec<Id>), Wrong> {
+        let calls = line.then("(") || line.then(".");
+        let word = |line: &Line| formula::WORDS.contains(&line.words(line.at()..line.at() + 1));
+        if calls && !line.then_sign() && !word(line) && line.then_whole_call() {
+            return self.call(line, names, wanted, depth);
+        }
+        let start = line.at();
+        let single = line.then("(") && line.is("single");
+        if single {
+            line.expect("(")?;
+        }
+        let mut taken: Vec<(Id, Range<usize>)> = vec![];
+        // Of each value, the first number of a row that is read, and how many.
+        let mut parts: Vec<(u32, u32)> = vec![];
+        let formula = formula::read(line, depth, &mut |line, depth| {
+            let at = line.at();
+            let id = if line.then("(") || line.then(".") {
+                self.call(line, &[], false, depth + 1)?.0[0]
+            } else {
+                let value = line.name()?;
+                self.value(&value)?
+            };
+            let row = self.program.values[id].row;
+            let mut part = (0, row);
+            let named = line.words(at..line.at()).to_string();
+            if line.is("[") {
+                let from = line.whole()?;
+                line.expect("to")?;
+                let to = line.whole()?;
+                line.expect("]")?;
+                if from >= to || to > row {
+                    let words = at..line.at();
+                    return Err(line.wrong(words, WrongPart { name: named, row }));
+                }
+                part = (from, to - from);
+            }
+            let same = |i: &usize| (taken[*i].0, parts[*i]) == (id, part);
+            Ok((0..taken.len()).find(same).unwrap_or_else(|| {
+                taken.push((id, at..line.at()));
+                parts.push(part);
+                taken.len() - 1
+            }))
+        })?;
+        if single {
+            line.expect(")")?;
+        }
+        let all = start..line.at();
+        if taken.is_empty() {
+            let kind = Expected("a value, or a formula that holds one,".to_string());
+            return Err(line.wrong(all, kind));
+        }
+        // The first value that has more than one number in a row, or more than one row.
+        let size = |i: usize, rows: bool| {
+            if rows {
+                self.program.values[taken[i].0].rows
+            } else {
+                parts[i].1
+            }
+        };
+        let mut result = [1, 1];
+        for (rows, result) in [false, true].into_iter().zip(&mut result) {
+            let Some(first) = (0..taken.len()).find(|i| size(*i, rows) > 1) else {
+                continue;
+            };
+            *result = size(first, rows);
+            let other = (0..taken.len()).find(|i| ![1, *result].contains(&size(*i, rows)));
+            if let Some(other) = other {
+                let whole = |i: usize| {
+                    let name = line.words(taken[i].1.clone()).to_string();
+                    (name, size(i, false), size(i, true))
+                };
+                let (first, other) = (whole(first), whole(other));
+                let words = taken.iter().find(|t| line.words(t.1.clone()) == other.0);
+                return Err(line.wrong(words.unwrap().1.clone(), Uneven { first, other }));
+            }
+        }
+        let port = |name: String, role, kind, [row, rows]: [u32; 2]| Port {
+            name,
+            role,
+            kind,
+            row: Expression::Number(row),
+            rows: Expression::Number(rows),
+        };
+        let values = taken.iter().enumerate().map(|(i, (id, _))| {
+            let size = [size(i, false), size(i, true)];
+            let kind = self.program.values[*id].kind;
+            port(format!("in_{i}"), Role::Takes, kind, size)
+        });
+        let mut ports: Vec<Port> = values.collect();
+        let kind = if single { Kind::Single } else { Kind::Half };
+        ports.push(port("result".to_string(), Role::Gives, kind, result));
+        let operation = Operation {
+            name: "formula".to_string(),
+            ports,
+            numbers: vec![],
+            sizes: vec![],
+            formula: Some((formula, parts.iter().map(|p| p.0).collect())),
+        };
+        let words = [all.clone(), all];
+        let operation = Arc::new(operation);
+        self.apply(line, operation, Sizes::new(), &taken, words, names, wanted)
+    }
+
     /// Reads an operation and what it takes. Its results get these names, or none when it
     /// stands in place of a value. Gives what it made, then what it changed.
     fn call(
@@ -257,7 +373,8 @@ impl Reader<'_> {
         let operation = match self.operations.get(&name) {
             Some(operation) => operation.clone(),
             None => {
-                let close = close(&name, self.operations.keys().map(String::as_str));
+                let known = self.operations.keys().map(String::as_str);
+                let close = close(&name, known.chain(formula::WORDS));
                 return Err(line.wrong(title, UnknownOperation { name, close }));
             }
         };
@@ -275,8 +392,8 @@ impl Reader<'_> {
             let at = line.at();
             if line.then("=") {
                 let number = line.name()?;
-                if !operation.numbers.contains(&number) {
-                    let numbers = operation.numbers.clone();
+                if !operation.numbers.iter().any(|n| n.0 == number) {
+                    let numbers = operation.numbers.iter().map(|n| n.0.clone()).collect();
                     return Err(UnknownNumber {
                         operation: name,
                         name: number,
@@ -290,11 +407,11 @@ impl Reader<'_> {
                 line.expect("=")?;
                 numbers.insert(number, line.number()?);
             } else {
-                let id = if line.then("(") || line.then(".") {
-                    self.call(line, &[], false, depth + 1)?.0[0]
-                } else {
+                let id = if line.then_alone() && !line.then_number() {
                     let value = line.name()?;
                     self.value(&value)?
+                } else {
+                    self.right(line, &[], false, depth + 1)?.0[0]
                 };
                 taken.push((id, at..line.at()));
             }
@@ -313,15 +430,43 @@ impl Reader<'_> {
             };
             return Err(line.wrong(all, kind));
         }
-        if let Some(missing) = operation.numbers.iter().find(|n| !numbers.contains_key(*n)) {
-            let kind = MissingNumber {
-                operation: name,
-                name: missing.clone(),
+        for (number, usual) in &operation.numbers {
+            if numbers.contains_key(number) {
+                continue;
+            }
+            let Some(usual) = usual else {
+                let kind = MissingNumber {
+                    operation: name,
+                    name: number.clone(),
+                };
+                return Err(line.wrong(all, kind));
             };
-            return Err(line.wrong(all, kind));
+            numbers.insert(number.clone(), usual.clone());
         }
-        let mut sizes = self.fit(line, &operation, &takes, &taken)?;
+        let sizes = self.fit(line, &operation, &takes, &taken, &numbers)?;
+        drop(takes);
+        self.apply(line, operation, sizes, &taken, [title, all], names, wanted)
+    }
 
+    /// Adds an operation that suits these values, and its results. `words` are its name, then
+    /// all of it.
+    #[allow(clippy::too_many_arguments)]
+    fn apply(
+        &mut self,
+        line: &Line,
+        operation: Arc<Operation>,
+        sizes: Sizes,
+        taken: &[(Id, Range<usize>)],
+        [title, all]: [Range<usize>; 2],
+        names: &[(String, Range<usize>)],
+        wanted: bool,
+    ) -> Result<(Vec<Id>, Vec<Id>), Wrong> {
+        let name = operation.name.clone();
+        let takes: Vec<&Port> = operation
+            .ports
+            .iter()
+            .filter(|p| p.role != Role::Gives)
+            .collect();
         let gives: Vec<&Port> = operation.with(Role::Gives).map(|p| p.1).collect();
         let changes: Vec<usize> = (0..takes.len())
             .filter(|t| takes[*t].role == Role::Changes)
@@ -376,7 +521,7 @@ impl Reader<'_> {
                 .get(i)
                 .cloned()
                 .unwrap_or((String::new(), all.clone()));
-            let size = |size: &crate::text::Expression| {
+            let size = |size: &Expression| {
                 let large = || TooLarge(format!("the size of `{}`", port.name));
                 size.size(&sizes)
                     .ok_or_else(|| line.wrong(all.clone(), large()))
@@ -388,7 +533,16 @@ impl Reader<'_> {
                 rows: size(&port.rows)?,
             };
             let place = line.place(words.clone());
-            let result = self.result(value, place, &ids, wanted);
+            // A formula reads each number before it writes it, unless it reads other numbers of
+            // the same row too.
+            let in_place = |i: &usize| {
+                let size = &self.program.values[ids[*i]];
+                let whole = [&size.row, &size.rows].map(|n| Expression::Number(*n));
+                operation.formula.is_some() && [&takes[*i].row, &takes[*i].rows] == whole.each_ref()
+            };
+            let read = (0..ids.len()).filter(|i| !in_place(i)).map(|i| ids[i]);
+            let read: Vec<Id> = read.collect();
+            let result = self.result(value, place, &read, wanted);
             results.push(result.map_err(|kind| line.wrong(words, kind))?);
         }
         let changed: Vec<Id> = changes.iter().map(|t| ids[*t]).collect();
@@ -405,7 +559,6 @@ impl Reader<'_> {
                 .unwrap()
             })
             .collect();
-        sizes.extend(numbers);
         self.program.operations.push(Applied {
             operation,
             values,
@@ -421,6 +574,7 @@ impl Reader<'_> {
         operation: &Operation,
         takes: &[&Port],
         taken: &[(Id, Range<usize>)],
+        numbers: &Sizes,
     ) -> Result<Sizes, Wrong> {
         let given: Vec<_> = takes
             .iter()
@@ -431,7 +585,7 @@ impl Reader<'_> {
                 (*port, (name, value.kind, value.row, value.rows))
             })
             .collect();
-        operation.fit(&given).map_err(|unfit| {
+        operation.fit(&given, numbers).map_err(|unfit| {
             let operation = operation.name.clone();
             let (port, kind) = match unfit {
                 Unfit::Size { port, size } => (port, WrongSize { operation, size }),
