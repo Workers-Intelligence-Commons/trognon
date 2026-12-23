@@ -5,7 +5,7 @@
 mod common;
 use common::{
     draw::{draw, of_kinds, with_views},
-    reference::expected,
+    reference::{code_of, expected, number_of},
     *,
 };
 use std::collections::BTreeSet;
@@ -39,7 +39,10 @@ fn check(device: &Device, program: &Program, ways: &[Ready], what: &str, given: 
                 assert_eq!(wide(got), wanted, "{what}");
                 continue;
             }
-            let format = if value.kind == Kind::Single { F32 } else { F16 };
+            let format = match value.kind {
+                Kind::Single | Kind::Power => F32,
+                _ => F16,
+            };
             judge_as(format, &what, got, wanted[*id].iter().copied());
         }
     }
@@ -501,6 +504,72 @@ fn formulas_follow_their_reference() {
     }
 }
 
+/// Results of 8 and 4 bits. Some rows are short or have an odd length, so that several threads write
+/// in the same word.
+#[test]
+fn stored_codes_follow_their_reference() {
+    let device = card();
+    let mut random = Random(47);
+    for word in ["quarter", "eighth", "power"] {
+        for (width, rows) in [
+            (512, 3),
+            (256, 1),
+            (260, 3),
+            (24, 5),
+            (3, 70),
+            (1, 9),
+            (301, 2),
+        ] {
+            let give = format!(
+                "give x half {width} x {rows}\ngive s single 1 x {rows}\ngive places whole 1 x {rows} below 80\ngive memory {word} {width} x 80\ngive old {word} {width} x {rows}\n"
+            );
+            for lines in [
+                format!("want y = {word}(x)"),
+                format!("want y = {word}(x * s * 7)"),
+                format!("memory[rows places] = {word}(x / s)"),
+                format!("small = {word}(x * 5)\nwant y = small * s"),
+                // The result takes the place of a value that the same formula reads.
+                format!("want old = {word}(old * 3 + x)"),
+                format!("small = {word}(x * 5)\nwant small\nwant y = single(small + s)"),
+            ] {
+                follows_its_reference(&device, &format!("{give}{lines}"), &mut random);
+            }
+        }
+    }
+}
+
+/// 16 bits hold these numbers exactly, so only the nearest code is accepted. Some of them are in the
+/// middle between two numbers of a format.
+#[test]
+fn the_nearest_code_is_stored() {
+    let device = card();
+    let x: Vec<f32> = (0..=u16::MAX)
+        .step_by(32)
+        .map(trognon_vulkan::half::to)
+        .filter(|x| x.is_finite())
+        .collect();
+    for kind in [Kind::Quarter, Kind::Eighth, Kind::Power] {
+        let program = program(&format!(
+            "give x half {} x 1\nwant y = {}(x)",
+            x.len(),
+            kind.name()
+        ));
+        let wanted = |x: &f32| number_of(kind, code_of(kind, *x as f64)).unwrap() as f32;
+        let wanted: Vec<f32> = x.iter().map(wanted).collect();
+        for way in all_ways(&device, &program) {
+            let got = &way.run(&device, &[("x", &x)])[0];
+            for ((x, got), wanted) in x.iter().zip(got).zip(&wanted) {
+                // Hardware can turn the smallest power into zero.
+                let small = kind == Kind::Power && *wanted < f32::MIN_POSITIVE;
+                assert!(
+                    got == wanted || small && *got <= *wanted,
+                    "{x}: {got} for {wanted}"
+                );
+            }
+        }
+    }
+}
+
 /// A formula can write over a value that it reads.
 #[test]
 fn a_formula_can_take_the_place_of_what_it_reads() {
@@ -563,10 +632,10 @@ fn a_chain_follows_its_references_however_it_is_joined() {
                 .map(|(i, (tolerance, x))| {
                     let gain = gains[i / width];
                     let own = trognon_spec::tolerance::dot(F32, &[gain], &[x.result]);
-                    Expected {
-                        result: gain * x.result,
-                        tolerance: gain.abs() * (tolerance + stored(F16, x.result)) + own,
-                    }
+                    Expected::new(
+                        gain * x.result,
+                        gain.abs() * (tolerance + stored(F16, x.result)) + own,
+                    )
                 })
                 .collect();
             let names = program

@@ -694,9 +694,35 @@ fn an_operation_reads_small_numbers_like_the_others() {
 }
 
 #[test]
+fn a_formula_says_how_its_result_is_stored() {
+    let program = read(
+        "trognon program 1
+give x half 5 x 4
+give memory eighth 5 x 8
+give places whole 1 x 4 below 8
+large = single(max(x, -x))
+want shared = power(large)
+want small = quarter(x / shared)
+memory[rows places] = eighth(small * shared)
+want y = memory[rows places] * shared
+",
+    )
+    .unwrap();
+    let kind = |name: &str| program.values[program.named(name).unwrap()].kind;
+    let kinds = ["large", "shared", "small", "memory", "y"].map(kind);
+    let wanted = [
+        Kind::Single,
+        Kind::Power,
+        Kind::Quarter,
+        Kind::Eighth,
+        Kind::Half,
+    ];
+    assert_eq!(kinds, wanted);
+}
+
+#[test]
 fn a_mistake_in_small_numbers_says_what_is_wrong() {
     for (from, to, line, words, message) in [
-        (" scaled by powers", "", 4, "", "`scaled` is expected here"),
         (
             "scaled by powers",
             "scaled by x",
@@ -733,11 +759,46 @@ fn a_mistake_in_small_numbers_says_what_is_wrong() {
             "`matrix_product` needs `powers` to be `half`, but it is `power`",
         ),
         (
+            "want z = right[0 to 8] * 2",
+            "give places whole 1 x 2 below 1024\nright[rows places] = eighth(x[rows repeated 1][0 to 512])",
+            7,
+            "right[rows places]",
+            "a value without `scaled by` in the place of `right` is expected here",
+        ),
+        (
             "right[0 to 8] * 2",
-            "powers * 2",
+            "2 * eighth(right)",
+            6,
+            "eighth",
+            "the whole formula inside `eighth( )` is expected here",
+        ),
+        (
+            "want z = right[0 to 8] * 2",
+            "want powers = power(x[rows repeated 256][0 to 16])",
             6,
             "powers",
-            "`powers` holds powers of two, which can only scale another value, with `scaled by powers`",
+            "a value that does not scale `right` in the place of `powers` is expected here",
+        ),
+        (
+            "want z = right[0 to 8] * 2",
+            "give places whole 1 x 4 below 1024\npowers[rows places] = power(x[0 to 16])",
+            7,
+            "powers[rows places]",
+            "a value that does not scale `right` in the place of `powers` is expected here",
+        ),
+        (
+            "give powers power 16 x 1024",
+            "powers = power(x[rows repeated 256][0 to 16])",
+            4,
+            "powers",
+            "a value that comes from outside and that no line changes is expected here",
+        ),
+        (
+            "give right",
+            "give places whole 1 x 4 below 1024\npowers[rows places] = power(x[0 to 16])\ngive right",
+            6,
+            "powers",
+            "a value that comes from outside and that no line changes is expected here",
         ),
     ] {
         assert!(SCALED.contains(from), "{from}");

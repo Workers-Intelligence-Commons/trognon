@@ -5,7 +5,7 @@ use crate::{
     mistake::MistakeKind::*,
     operation::{Own, Port},
     program::{Id, Program},
-    schedule::{Kept, Kernel, Link, Piece, Schedule, Spread, Step},
+    schedule::{Kept, Kernel, Kind, Link, Piece, Schedule, Spread, Step},
     text::{Expression, Line, Sign as SizeSign, Wrong},
 };
 use std::collections::BTreeMap;
@@ -19,7 +19,12 @@ pub type Written = Formula<String>;
 pub const DEEPEST: usize = 64;
 
 /// The words of formulas, before a parenthesis.
-pub const WORDS: [&str; 7] = ["exp", "log", "sqrt", "tanh", "max", "single", "sum"];
+pub const WORDS: [&str; 10] = [
+    "exp", "log", "sqrt", "tanh", "max", "sum", "single", "quarter", "eighth", "power",
+];
+
+/// The words that stand around a whole formula to say how its result is stored.
+pub const KINDS: [Kind; 4] = [Kind::Single, Kind::Quarter, Kind::Eighth, Kind::Power];
 
 fn one(word: &str) -> Option<Function> {
     Some(match word {
@@ -97,9 +102,9 @@ fn single(line: &mut Line, depth: usize, atom: &mut Atom) -> Result<Written, Wro
                 .expect(")")
                 .map(|_| Formula::Pair(left, Sign::Largest, right));
         }
-        if line.is("single") {
-            let what = "the whole formula inside `single( )`";
-            return Err(Expected(what.to_string()).into());
+        if let Some(kind) = KINDS.into_iter().find(|k| line.is(k.name())) {
+            let what = format!("the whole formula inside `{}( )`", kind.name());
+            return Err(Expected(what).into());
         }
     }
     atom(line, depth).map(Formula::Value)

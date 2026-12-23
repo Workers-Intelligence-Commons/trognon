@@ -19,20 +19,33 @@
  * number that is not above zero and the root of a negative number can give anything.
  *
  * `quarter` numbers have 8 bits and `eighth` numbers 4, in the formats E4M3 and E2M1 of the Open
- * Compute Project. They serve for the weights of a model. An operation can read them where it
- * takes `half` numbers, when a kernel suits them, but it cannot change them. For example:
+ * Compute Project. `power` numbers are powers of two in 8 bits, in the format E8M0. An operation
+ * can read `quarter` and `eighth` numbers where it takes `half` numbers, and `power` numbers where
+ * it takes `single` numbers, when a kernel suits them.
+ *
+ * With `quarter( )`, `eighth( )` or `power( )` around the whole formula, the result holds numbers of
+ * this format instead. Each one is the nearest number of the format. When two are as near,
+ * `quarter( )` and `eighth( )` take the one whose last bit is 0, and `power( )` takes the smaller
+ * one. A number that is too large becomes the largest one of the format, with the same sign.
+ * `power( )` of a number that is not above zero gives the smallest power. The lines that follow
+ * read the stored numbers.
+ *
+ * `quarter` and `eighth` numbers can be multiplied by powers when they are read. For example:
  *
  *     give powers power 16 x 1024
  *     give right eighth 512 x 1024 scaled by powers
  *
- * `power` numbers are powers of two in 8 bits, in the format E8M0. Each one multiplies 32 numbers
- * that follow one another in a row. So they have as many rows, and 32 times fewer numbers in a row.
- * The value that they scale comes on a later line, and has a multiple of 32 numbers in a row.
+ * Each power multiplies 32 numbers that follow one another in a row. So the powers have as many
+ * rows, and 32 times fewer numbers in a row. The value that they scale comes on a later line, and
+ * has a multiple of 32 numbers in a row. The powers come from
+ * outside. The program can change neither them nor the value that they scale.
  *
  * Each product becomes a `half` number. It stays exact, unless it is too large or too small for a
  * `half` number. A code that the format keeps for an invalid number can give anything.
  *
- * Two `eighth` numbers share a byte, and the first one is in its low bits.
+ * Two `eighth` numbers share a byte, and the first one is in its low bits. Rows follow one another
+ * without a gap, so a byte can hold the end of a row and the start of the next one. When a value
+ * has an odd count of numbers, its last byte holds one number.
  *
  * `whole` numbers say places in other values, counted from 0. They have 32 bits, without a sign.
  * `give chosen whole 10 x 4 below 512` promises that they are all below 512. Trognon does not

@@ -62,7 +62,7 @@ fn code(kind: &MistakeKind) -> i32 {
         WrongCount { .. } | ChangedTwice { .. } => 107,
         UnknownNumber { .. } | MissingNumber { .. } => 108,
         WrongResults { .. } | ChangedName { .. } => 109,
-        WrongType { .. } | WholeNumbers(_) | Powers(_) => 110,
+        WrongType { .. } | WholeNumbers(_) => 110,
         WrongSize { .. } | Uneven { .. } | WrongPart { .. } | Empty(_) => 111,
         Replaced(_) => 112,
         Overwritten(_) => 113,

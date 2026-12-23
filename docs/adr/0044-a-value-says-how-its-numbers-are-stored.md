@@ -1,6 +1,6 @@
 # 0044. A value says how its numbers are stored
 
-Status: followed, 2026-12-22.
+Status: followed, 2026-12-22. Its rule that a result is never in 8 or 4 bits is replaced by [ADR 0047](0047-a-result-can-be-stored-in-8-or-4-bits.md).
 
 ## Decision
 

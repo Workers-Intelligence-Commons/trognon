@@ -23,6 +23,38 @@ give row_sines_2 single 32 x 1
 give complete_2 whole 1 x 1 below 33
 give member_2_0 whole 1 x 1 below 64
 give member_2_1 whole 1 x 1 below 64
+give eight_32_0 whole 4 x 1 below 32
+give eight_32_1 whole 4 x 1 below 32
+give eight_32_2 whole 4 x 1 below 32
+give eight_32_3 whole 4 x 1 below 32
+give eight_32_4 whole 4 x 1 below 32
+give eight_32_5 whole 4 x 1 below 32
+give eight_32_6 whole 4 x 1 below 32
+give eight_32_7 whole 4 x 1 below 32
+give then_32_16_0 whole 2 x 1 below 4
+give then_32_16_1 whole 2 x 1 below 4
+give shared_32_16 whole 32 x 1 below 2
+give then_32_32_0 whole 1 x 1 below 4
+give then_32_32_1 whole 1 x 1 below 4
+give then_32_32_2 whole 1 x 1 below 4
+give then_32_32_3 whole 1 x 1 below 4
+give shared_32_32 whole 32 x 1 below 1
+give eight_128_0 whole 16 x 1 below 128
+give eight_128_1 whole 16 x 1 below 128
+give eight_128_2 whole 16 x 1 below 128
+give eight_128_3 whole 16 x 1 below 128
+give eight_128_4 whole 16 x 1 below 128
+give eight_128_5 whole 16 x 1 below 128
+give eight_128_6 whole 16 x 1 below 128
+give eight_128_7 whole 16 x 1 below 128
+give then_128_32_0 whole 4 x 1 below 16
+give then_128_32_1 whole 4 x 1 below 16
+give then_128_32_2 whole 4 x 1 below 16
+give then_128_32_3 whole 4 x 1 below 16
+give shared_128_32 whole 128 x 1 below 4
+give spread_shared whole 36 x 1 below 2
+give chosen_expert whole 1 x 2 below 2
+give ones single 2 x 1
 give token_rows whole 1 x 1 below 64
 give search_heads whole 4 x 1 below 4
 give first_0 whole 16 x 1 below 24
@@ -77,10 +109,10 @@ give a0_fn_3 half 32 x 24
 give a0_scale single 24 x 1
 give a0_base single 24 x 1
 give a0_norm half 32 x 1
-give part_0_0 half 64 x 16
-give to_width_0_0 half 16 x 32
-give part_0_1 half 64 x 16
-give to_width_0_1 half 16 x 32
+give part_0_0 half 64 x 32
+give to_width_0_0 half 32 x 32
+give part_0_1 half 64 x 32
+give to_width_0_1 half 32 x 32
 give to_notes_0 half 32 x 8
 give notes_base_0 single 8 x 1
 give first_0_of_experts half 32 x 512
@@ -119,14 +151,15 @@ give raw_1 half 32 x 64
 give shares_1 half 32 x 64
 give to_found_1 half 32 x 32
 give found_scale_1 half 32 x 1
-give memory_1 half 36 x 32
+give memory_1 eighth 32 x 32
+give memory_shared_1 quarter 2 x 32
 give found_1 half 32 x 32
 give to_search_1 half 32 x 128
 give to_weights_1 half 32 x 4
-give part_1_0 half 64 x 16
-give to_width_1_0 half 16 x 32
-give part_1_1 half 64 x 16
-give to_width_1_1 half 16 x 32
+give part_1_0 half 64 x 32
+give to_width_1_0 half 32 x 32
+give part_1_1 half 64 x 32
+give to_width_1_1 half 32 x 32
 give to_notes_1 half 32 x 8
 give notes_base_1 single 8 x 1
 give first_1_of_experts half 32 x 512
@@ -156,10 +189,10 @@ give a2_fn_3 half 32 x 24
 give a2_scale single 24 x 1
 give a2_base single 24 x 1
 give a2_norm half 32 x 1
-give part_2_0 half 64 x 16
-give to_width_2_0 half 16 x 32
-give part_2_1 half 64 x 16
-give to_width_2_1 half 16 x 32
+give part_2_0 half 64 x 32
+give to_width_2_0 half 32 x 32
+give part_2_1 half 64 x 32
+give to_width_2_1 half 32 x 32
 give to_notes_2 half 32 x 8
 give notes_base_2 single 8 x 1
 give first_2_of_experts half 32 x 512
@@ -195,14 +228,15 @@ give to_row_3 half 32 x 32
 give row_scale_3 half 32 x 1
 give to_found_3 half 32 x 32
 give found_scale_3 half 32 x 1
-give memory_3 half 36 x 64
+give memory_3 eighth 32 x 64
+give memory_shared_3 quarter 2 x 64
 give found_3 half 32 x 64
 give to_search_3 half 32 x 128
 give to_weights_3 half 32 x 4
-give part_3_0 half 64 x 16
-give to_width_3_0 half 16 x 32
-give part_3_1 half 64 x 16
-give to_width_3_1 half 16 x 32
+give part_3_0 half 64 x 32
+give to_width_3_0 half 32 x 32
+give part_3_1 half 64 x 32
+give to_width_3_1 half 32 x 32
 give to_notes_3 half 32 x 8
 give notes_base_3 single 8 x 1
 give first_3_of_experts half 32 x 512
@@ -236,10 +270,10 @@ give a4_base single 24 x 1
 give a4_norm half 32 x 1
 give to_search_4 half 32 x 128
 give to_weights_4 half 32 x 4
-give part_4_0 half 64 x 16
-give to_width_4_0 half 16 x 32
-give part_4_1 half 64 x 16
-give to_width_4_1 half 16 x 32
+give part_4_0 half 64 x 32
+give to_width_4_0 half 32 x 32
+give part_4_1 half 64 x 32
+give to_width_4_1 half 32 x 32
 give to_notes_4 half 32 x 8
 give notes_base_4 single 8 x 1
 give first_4_of_experts half 32 x 512
@@ -259,17 +293,21 @@ start_0 = table[rows tokens]
 start_1 = table[rows tokens]
 start_2 = table[rows tokens]
 start_3 = table[rows tokens]
-value = matrix_product(features, to_value)
-match_0 = single(sum(rms_norm(matrix_product(features, to_key_0), key_scale_0, floor = 0.00000000000000000001) * rms_norm(start_0, query_scale_0, floor = 0.00000000000000000001)) / 5.656854249492381)
+features_eight = single(max(features[eight_32_0], max(-features[eight_32_0], max(features[eight_32_1], max(-features[eight_32_1], max(features[eight_32_2], max(-features[eight_32_2], max(features[eight_32_3], max(-features[eight_32_3], max(features[eight_32_4], max(-features[eight_32_4], max(features[eight_32_5], max(-features[eight_32_5], max(features[eight_32_6], max(-features[eight_32_6], max(features[eight_32_7], -features[eight_32_7]))))))))))))))))
+want features_shared = power(max(max(features_eight[then_32_32_0], max(features_eight[then_32_32_1], max(features_eight[then_32_32_2], features_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want features_codes = quarter(features / features_shared[shared_32_32])
+features_rounded = features_codes * features_shared[shared_32_32]
+value = matrix_product(features_rounded, to_value)
+match_0 = single(sum(rms_norm(matrix_product(features_rounded, to_key_0), key_scale_0, floor = 0.00000000000000000001) * rms_norm(start_0, query_scale_0, floor = 0.00000000000000000001)) / 5.656854249492381)
 root_0 = single(match_0 / max(max(match_0, -match_0), 0.000000000000000000000000000001) * sqrt(max(max(match_0, -match_0), 0.000001)))
 fed_0 = start_0 + value / (1 + exp(-root_0))
-match_1 = single(sum(rms_norm(matrix_product(features, to_key_1), key_scale_1, floor = 0.00000000000000000001) * rms_norm(start_1, query_scale_1, floor = 0.00000000000000000001)) / 5.656854249492381)
+match_1 = single(sum(rms_norm(matrix_product(features_rounded, to_key_1), key_scale_1, floor = 0.00000000000000000001) * rms_norm(start_1, query_scale_1, floor = 0.00000000000000000001)) / 5.656854249492381)
 root_1 = single(match_1 / max(max(match_1, -match_1), 0.000000000000000000000000000001) * sqrt(max(max(match_1, -match_1), 0.000001)))
 fed_1 = start_1 + value / (1 + exp(-root_1))
-match_2 = single(sum(rms_norm(matrix_product(features, to_key_2), key_scale_2, floor = 0.00000000000000000001) * rms_norm(start_2, query_scale_2, floor = 0.00000000000000000001)) / 5.656854249492381)
+match_2 = single(sum(rms_norm(matrix_product(features_rounded, to_key_2), key_scale_2, floor = 0.00000000000000000001) * rms_norm(start_2, query_scale_2, floor = 0.00000000000000000001)) / 5.656854249492381)
 root_2 = single(match_2 / max(max(match_2, -match_2), 0.000000000000000000000000000001) * sqrt(max(max(match_2, -match_2), 0.000001)))
 fed_2 = start_2 + value / (1 + exp(-root_2))
-match_3 = single(sum(rms_norm(matrix_product(features, to_key_3), key_scale_3, floor = 0.00000000000000000001) * rms_norm(start_3, query_scale_3, floor = 0.00000000000000000001)) / 5.656854249492381)
+match_3 = single(sum(rms_norm(matrix_product(features_rounded, to_key_3), key_scale_3, floor = 0.00000000000000000001) * rms_norm(start_3, query_scale_3, floor = 0.00000000000000000001)) / 5.656854249492381)
 root_3 = single(match_3 / max(max(match_3, -match_3), 0.000000000000000000000000000001) * sqrt(max(max(match_3, -match_3), 0.000001)))
 fed_3 = start_3 + value / (1 + exp(-root_3))
 a0_all = single((matrix_product(fed_0, a0_fn_0) + matrix_product(fed_1, a0_fn_1) + matrix_product(fed_2, a0_fn_2) + matrix_product(fed_3, a0_fn_3)) / sqrt((sum(fed_0 * fed_0) + sum(fed_1 * fed_1) + sum(fed_2 * fed_2) + sum(fed_3 * fed_3)) / 128 + 0.00000000000000000001) * a0_scale + a0_base)
@@ -283,15 +321,41 @@ a0_table_4 = single(a0_table_3 / (a0_table_3[across_0] + a0_table_3[across_1] + 
 a0_table_5 = single(a0_table_4 / (a0_table_4[down_0] + a0_table_4[down_1] + a0_table_4[down_2] + a0_table_4[down_3] + 0.000001))
 a0_mixed = fed_0
 a0_in = rms_norm(a0_mixed, a0_norm, floor = 0.00000000000000000001)
-a0_low = rms_norm(matrix_product(a0_in, to_low_0), low_scale_0, floor = 0.00000000000000000001)
-queries_0 = matrix_product(a0_low, to_queries_0)
+a0_in_eight = single(max(a0_in[eight_32_0], max(-a0_in[eight_32_0], max(a0_in[eight_32_1], max(-a0_in[eight_32_1], max(a0_in[eight_32_2], max(-a0_in[eight_32_2], max(a0_in[eight_32_3], max(-a0_in[eight_32_3], max(a0_in[eight_32_4], max(-a0_in[eight_32_4], max(a0_in[eight_32_5], max(-a0_in[eight_32_5], max(a0_in[eight_32_6], max(-a0_in[eight_32_6], max(a0_in[eight_32_7], -a0_in[eight_32_7]))))))))))))))))
+want a0_in_shared = power(max(max(a0_in_eight[then_32_32_0], max(a0_in_eight[then_32_32_1], max(a0_in_eight[then_32_32_2], a0_in_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want a0_in_codes = quarter(a0_in / a0_in_shared[shared_32_32])
+a0_in_rounded = a0_in_codes * a0_in_shared[shared_32_32]
+a0_low = rms_norm(matrix_product(a0_in_rounded, to_low_0), low_scale_0, floor = 0.00000000000000000001)
+a0_low_eight = single(max(a0_low[eight_32_0], max(-a0_low[eight_32_0], max(a0_low[eight_32_1], max(-a0_low[eight_32_1], max(a0_low[eight_32_2], max(-a0_low[eight_32_2], max(a0_low[eight_32_3], max(-a0_low[eight_32_3], max(a0_low[eight_32_4], max(-a0_low[eight_32_4], max(a0_low[eight_32_5], max(-a0_low[eight_32_5], max(a0_low[eight_32_6], max(-a0_low[eight_32_6], max(a0_low[eight_32_7], -a0_low[eight_32_7]))))))))))))))))
+want a0_low_shared = power(max(max(a0_low_eight[then_32_32_0], max(a0_low_eight[then_32_32_1], max(a0_low_eight[then_32_32_2], a0_low_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want a0_low_codes = quarter(a0_low / a0_low_shared[shared_32_32])
+a0_low_rounded = a0_low_codes * a0_low_shared[shared_32_32]
+queries_0 = matrix_product(a0_low_rounded, to_queries_0)
 turned_0 = (queries_0 * cosines_near[in_head] + queries_0[other_heads] * sines_near[in_head]) / 5.656854249492381
-keys_0 = rms_norm(matrix_product(a0_in, to_keys_0), key_scale_of_0, floor = 0.00000000000000000001)
+keys_0 = rms_norm(matrix_product(a0_in_rounded, to_keys_0), key_scale_of_0, floor = 0.00000000000000000001)
 turned_keys_0 = keys_0 * cosines_near + keys_0[other] * sines_near
-near_0[rows window_0] = turned_keys_0[spread] * open
+turned_keys_0_eight = single(max(turned_keys_0[eight_32_0], max(-turned_keys_0[eight_32_0], max(turned_keys_0[eight_32_1], max(-turned_keys_0[eight_32_1], max(turned_keys_0[eight_32_2], max(-turned_keys_0[eight_32_2], max(turned_keys_0[eight_32_3], max(-turned_keys_0[eight_32_3], max(turned_keys_0[eight_32_4], max(-turned_keys_0[eight_32_4], max(turned_keys_0[eight_32_5], max(-turned_keys_0[eight_32_5], max(turned_keys_0[eight_32_6], max(-turned_keys_0[eight_32_6], max(turned_keys_0[eight_32_7], -turned_keys_0[eight_32_7]))))))))))))))))
+want turned_keys_0_shared = power(max(max(turned_keys_0_eight[then_32_32_0], max(turned_keys_0_eight[then_32_32_1], max(turned_keys_0_eight[then_32_32_2], turned_keys_0_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want turned_keys_0_codes = quarter(turned_keys_0 / turned_keys_0_shared[shared_32_32])
+turned_keys_0_rounded = turned_keys_0_codes * turned_keys_0_shared[shared_32_32]
+near_0[rows window_0] = turned_keys_0_rounded[spread] * open
 attended_0 = attention(turned_0[spread_heads] * open_heads + sinks_0, near_0[rows read_0], near_0[rows read_0][0 to 32], filled_0, sets = 1)
 back_0 = attended_0 * cosines_near[in_head] - attended_0[other_heads] * sines_near[in_head]
-a0_out = matrix_product(matrix_product(back_0[0 to 64], part_0_0), to_width_0_0) + matrix_product(matrix_product(back_0[64 to 128], part_0_1), to_width_0_1)
+back_0_eight = single(max(back_0[eight_128_0], max(-back_0[eight_128_0], max(back_0[eight_128_1], max(-back_0[eight_128_1], max(back_0[eight_128_2], max(-back_0[eight_128_2], max(back_0[eight_128_3], max(-back_0[eight_128_3], max(back_0[eight_128_4], max(-back_0[eight_128_4], max(back_0[eight_128_5], max(-back_0[eight_128_5], max(back_0[eight_128_6], max(-back_0[eight_128_6], max(back_0[eight_128_7], -back_0[eight_128_7]))))))))))))))))
+want back_0_shared = power(max(max(back_0_eight[then_128_32_0], max(back_0_eight[then_128_32_1], max(back_0_eight[then_128_32_2], back_0_eight[then_128_32_3]))), 0.0001) * 1.5 / 448)
+want back_0_codes = quarter(back_0 / back_0_shared[shared_128_32])
+back_0_rounded = back_0_codes * back_0_shared[shared_128_32]
+parted_0_0 = matrix_product(back_0_rounded[0 to 64], part_0_0)
+parted_0_0_eight = single(max(parted_0_0[eight_32_0], max(-parted_0_0[eight_32_0], max(parted_0_0[eight_32_1], max(-parted_0_0[eight_32_1], max(parted_0_0[eight_32_2], max(-parted_0_0[eight_32_2], max(parted_0_0[eight_32_3], max(-parted_0_0[eight_32_3], max(parted_0_0[eight_32_4], max(-parted_0_0[eight_32_4], max(parted_0_0[eight_32_5], max(-parted_0_0[eight_32_5], max(parted_0_0[eight_32_6], max(-parted_0_0[eight_32_6], max(parted_0_0[eight_32_7], -parted_0_0[eight_32_7]))))))))))))))))
+want parted_0_0_shared = power(max(max(parted_0_0_eight[then_32_32_0], max(parted_0_0_eight[then_32_32_1], max(parted_0_0_eight[then_32_32_2], parted_0_0_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want parted_0_0_codes = quarter(parted_0_0 / parted_0_0_shared[shared_32_32])
+parted_0_0_rounded = parted_0_0_codes * parted_0_0_shared[shared_32_32]
+parted_0_1 = matrix_product(back_0_rounded[64 to 128], part_0_1)
+parted_0_1_eight = single(max(parted_0_1[eight_32_0], max(-parted_0_1[eight_32_0], max(parted_0_1[eight_32_1], max(-parted_0_1[eight_32_1], max(parted_0_1[eight_32_2], max(-parted_0_1[eight_32_2], max(parted_0_1[eight_32_3], max(-parted_0_1[eight_32_3], max(parted_0_1[eight_32_4], max(-parted_0_1[eight_32_4], max(parted_0_1[eight_32_5], max(-parted_0_1[eight_32_5], max(parted_0_1[eight_32_6], max(-parted_0_1[eight_32_6], max(parted_0_1[eight_32_7], -parted_0_1[eight_32_7]))))))))))))))))
+want parted_0_1_shared = power(max(max(parted_0_1_eight[then_32_32_0], max(parted_0_1_eight[then_32_32_1], max(parted_0_1_eight[then_32_32_2], parted_0_1_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want parted_0_1_codes = quarter(parted_0_1 / parted_0_1_shared[shared_32_32])
+parted_0_1_rounded = parted_0_1_codes * parted_0_1_shared[shared_32_32]
+a0_out = matrix_product(parted_0_0_rounded, to_width_0_0) + matrix_product(parted_0_1_rounded, to_width_0_1)
 a0_0 = a0_takes[0 to 1] * a0_out + a0_table_5[0 to 1] * fed_0 + a0_table_5[4 to 5] * fed_1 + a0_table_5[8 to 9] * fed_2 + a0_table_5[12 to 13] * fed_3
 a0_1 = a0_takes[1 to 2] * a0_out + a0_table_5[1 to 2] * fed_0 + a0_table_5[5 to 6] * fed_1 + a0_table_5[9 to 10] * fed_2 + a0_table_5[13 to 14] * fed_3
 a0_2 = a0_takes[2 to 3] * a0_out + a0_table_5[2 to 3] * fed_0 + a0_table_5[6 to 7] * fed_1 + a0_table_5[10 to 11] * fed_2 + a0_table_5[14 to 15] * fed_3
@@ -307,14 +371,28 @@ e0_table_4 = single(e0_table_3 / (e0_table_3[across_0] + e0_table_3[across_1] + 
 e0_table_5 = single(e0_table_4 / (e0_table_4[down_0] + e0_table_4[down_1] + e0_table_4[down_2] + e0_table_4[down_3] + 0.000001))
 e0_mixed = a0_reads[0 to 1] * a0_0 + a0_reads[1 to 2] * a0_1 + a0_reads[2 to 3] * a0_2 + a0_reads[3 to 4] * a0_3
 e0_in = rms_norm(e0_mixed, e0_norm, floor = 0.00000000000000000001)
+e0_in_eight = single(max(e0_in[eight_32_0], max(-e0_in[eight_32_0], max(e0_in[eight_32_1], max(-e0_in[eight_32_1], max(e0_in[eight_32_2], max(-e0_in[eight_32_2], max(e0_in[eight_32_3], max(-e0_in[eight_32_3], max(e0_in[eight_32_4], max(-e0_in[eight_32_4], max(e0_in[eight_32_5], max(-e0_in[eight_32_5], max(e0_in[eight_32_6], max(-e0_in[eight_32_6], max(e0_in[eight_32_7], -e0_in[eight_32_7]))))))))))))))))
+want e0_in_shared = power(max(max(e0_in_eight[then_32_32_0], max(e0_in_eight[then_32_32_1], max(e0_in_eight[then_32_32_2], e0_in_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want e0_in_codes = quarter(e0_in / e0_in_shared[shared_32_32])
+e0_in_rounded = e0_in_codes * e0_in_shared[shared_32_32]
 raw_notes_0 = matrix_product(e0_in, to_notes_0)
 notes_0 = single(sqrt(max(raw_notes_0, 0) + log(1 + exp(-max(raw_notes_0, -raw_notes_0)))))
-experts_0 = choose(single(notes_0 + notes_base_0), all_experts, count = 2)
+want experts_0 = choose(single(notes_0 + notes_base_0), all_experts, count = 2)
 share_0 = single(notes_0[experts_0] / sum(notes_0[experts_0]) * 1.5)
-inside_0 = matrix_product(e0_in[rows repeated 2], first_0_of_experts[rows experts_0 by 64], matrices = 2)
-from_experts_0 = mix(matrix_product((-max(-inside_0[0 to 32], -0.5)) / (1 + exp(-(-max(-inside_0[0 to 32], -0.5)))) * max(-0.5, -max(-inside_0[32 to 64], -0.5)), second_0_of_experts[rows experts_0 by 32], matrices = 2), share_0)
-shared_0 = matrix_product(e0_in, first_0_of_all)
-e0_out = from_experts_0 + matrix_product((-max(-shared_0[0 to 32], -0.5)) / (1 + exp(-(-max(-shared_0[0 to 32], -0.5)))) * max(-0.5, -max(-shared_0[32 to 64], -0.5)), second_0_of_all)
+inside_0 = matrix_product(e0_in_rounded[rows repeated 2], first_0_of_experts[rows experts_0 by 64], matrices = 2)
+bent_0 = (-max(-inside_0[0 to 32], -0.5)) / (1 + exp(-(-max(-inside_0[0 to 32], -0.5)))) * max(-0.5, -max(-inside_0[32 to 64], -0.5)) * share_0[rows repeated 2][chosen_expert]
+shared_0 = matrix_product(e0_in_rounded, first_0_of_all)
+shared_bent_0 = (-max(-shared_0[0 to 32], -0.5)) / (1 + exp(-(-max(-shared_0[0 to 32], -0.5)))) * max(-0.5, -max(-shared_0[32 to 64], -0.5))
+bent_0_eight = single(max(bent_0[eight_32_0], max(-bent_0[eight_32_0], max(bent_0[eight_32_1], max(-bent_0[eight_32_1], max(bent_0[eight_32_2], max(-bent_0[eight_32_2], max(bent_0[eight_32_3], max(-bent_0[eight_32_3], max(bent_0[eight_32_4], max(-bent_0[eight_32_4], max(bent_0[eight_32_5], max(-bent_0[eight_32_5], max(bent_0[eight_32_6], max(-bent_0[eight_32_6], max(bent_0[eight_32_7], -bent_0[eight_32_7]))))))))))))))))
+want bent_0_shared = power(max(max(bent_0_eight[then_32_32_0], max(bent_0_eight[then_32_32_1], max(bent_0_eight[then_32_32_2], bent_0_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want bent_0_codes = quarter(bent_0 / bent_0_shared[shared_32_32])
+bent_0_rounded = bent_0_codes * bent_0_shared[shared_32_32]
+shared_bent_0_eight = single(max(shared_bent_0[eight_32_0], max(-shared_bent_0[eight_32_0], max(shared_bent_0[eight_32_1], max(-shared_bent_0[eight_32_1], max(shared_bent_0[eight_32_2], max(-shared_bent_0[eight_32_2], max(shared_bent_0[eight_32_3], max(-shared_bent_0[eight_32_3], max(shared_bent_0[eight_32_4], max(-shared_bent_0[eight_32_4], max(shared_bent_0[eight_32_5], max(-shared_bent_0[eight_32_5], max(shared_bent_0[eight_32_6], max(-shared_bent_0[eight_32_6], max(shared_bent_0[eight_32_7], -shared_bent_0[eight_32_7]))))))))))))))))
+want shared_bent_0_shared = power(max(max(shared_bent_0_eight[then_32_32_0], max(shared_bent_0_eight[then_32_32_1], max(shared_bent_0_eight[then_32_32_2], shared_bent_0_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want shared_bent_0_codes = quarter(shared_bent_0 / shared_bent_0_shared[shared_32_32])
+shared_bent_0_rounded = shared_bent_0_codes * shared_bent_0_shared[shared_32_32]
+from_experts_0 = mix(matrix_product(bent_0_rounded, second_0_of_experts[rows experts_0 by 32], matrices = 2), ones)
+e0_out = from_experts_0 + matrix_product(shared_bent_0_rounded, second_0_of_all)
 e0_0 = e0_takes[0 to 1] * e0_out + e0_table_5[0 to 1] * a0_0 + e0_table_5[4 to 5] * a0_1 + e0_table_5[8 to 9] * a0_2 + e0_table_5[12 to 13] * a0_3
 e0_1 = e0_takes[1 to 2] * e0_out + e0_table_5[1 to 2] * a0_0 + e0_table_5[5 to 6] * a0_1 + e0_table_5[9 to 10] * a0_2 + e0_table_5[13 to 14] * a0_3
 e0_2 = e0_takes[2 to 3] * e0_out + e0_table_5[2 to 3] * a0_0 + e0_table_5[6 to 7] * a0_1 + e0_table_5[10 to 11] * a0_2 + e0_table_5[14 to 15] * a0_3
@@ -330,29 +408,68 @@ a1_table_4 = single(a1_table_3 / (a1_table_3[across_0] + a1_table_3[across_1] + 
 a1_table_5 = single(a1_table_4 / (a1_table_4[down_0] + a1_table_4[down_1] + a1_table_4[down_2] + a1_table_4[down_3] + 0.000001))
 a1_mixed = e0_reads[0 to 1] * e0_0 + e0_reads[1 to 2] * e0_1 + e0_reads[2 to 3] * e0_2 + e0_reads[3 to 4] * e0_3
 a1_in = rms_norm(a1_mixed, a1_norm, floor = 0.00000000000000000001)
-a1_low = rms_norm(matrix_product(a1_in, to_low_1), low_scale_1, floor = 0.00000000000000000001)
+a1_in_eight = single(max(a1_in[eight_32_0], max(-a1_in[eight_32_0], max(a1_in[eight_32_1], max(-a1_in[eight_32_1], max(a1_in[eight_32_2], max(-a1_in[eight_32_2], max(a1_in[eight_32_3], max(-a1_in[eight_32_3], max(a1_in[eight_32_4], max(-a1_in[eight_32_4], max(a1_in[eight_32_5], max(-a1_in[eight_32_5], max(a1_in[eight_32_6], max(-a1_in[eight_32_6], max(a1_in[eight_32_7], -a1_in[eight_32_7]))))))))))))))))
+want a1_in_shared = power(max(max(a1_in_eight[then_32_32_0], max(a1_in_eight[then_32_32_1], max(a1_in_eight[then_32_32_2], a1_in_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want a1_in_codes = quarter(a1_in / a1_in_shared[shared_32_32])
+a1_in_rounded = a1_in_codes * a1_in_shared[shared_32_32]
+a1_low = rms_norm(matrix_product(a1_in_rounded, to_low_1), low_scale_1, floor = 0.00000000000000000001)
+a1_low_eight = single(max(a1_low[eight_32_0], max(-a1_low[eight_32_0], max(a1_low[eight_32_1], max(-a1_low[eight_32_1], max(a1_low[eight_32_2], max(-a1_low[eight_32_2], max(a1_low[eight_32_3], max(-a1_low[eight_32_3], max(a1_low[eight_32_4], max(-a1_low[eight_32_4], max(a1_low[eight_32_5], max(-a1_low[eight_32_5], max(a1_low[eight_32_6], max(-a1_low[eight_32_6], max(a1_low[eight_32_7], -a1_low[eight_32_7]))))))))))))))))
+want a1_low_shared = power(max(max(a1_low_eight[then_32_32_0], max(a1_low_eight[then_32_32_1], max(a1_low_eight[then_32_32_2], a1_low_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want a1_low_codes = quarter(a1_low / a1_low_shared[shared_32_32])
+a1_low_rounded = a1_low_codes * a1_low_shared[shared_32_32]
 raw_1[rows token_rows] = matrix_product(a1_in, to_row_1)
 shares_1[rows token_rows] = matrix_product(a1_in, to_share_1)
 together_1 = raw_1[rows member_2_0] / (exp(shares_1[rows member_2_0] - shares_1[rows member_2_0]) + exp(shares_1[rows member_2_1] - shares_1[rows member_2_0])) + raw_1[rows member_2_1] / (exp(shares_1[rows member_2_0] - shares_1[rows member_2_1]) + exp(shares_1[rows member_2_1] - shares_1[rows member_2_1]))
 row_1 = rms_norm(together_1, row_scale_1, floor = 0.00000000000000000001)
 new_found_1 = rms_norm(matrix_product(row_1, to_found_1), found_scale_1, floor = 0.00000000000000000001)
-found_1[rows new_rows_2] = new_found_1 * row_cosines_2 + new_found_1[other] * row_sines_2
+turned_found_1 = new_found_1 * row_cosines_2 + new_found_1[other] * row_sines_2
 turned_row_1 = row_1 * row_cosines_2 + row_1[other] * row_sines_2
-memory_1[rows new_rows_2] = turned_row_1[spread] * open
-search_1 = matrix_product(a1_low[rows repeated 4], to_search_1[rows search_heads by 32], matrices = 4)
+turned_found_1_eight = single(max(turned_found_1[eight_32_0], max(-turned_found_1[eight_32_0], max(turned_found_1[eight_32_1], max(-turned_found_1[eight_32_1], max(turned_found_1[eight_32_2], max(-turned_found_1[eight_32_2], max(turned_found_1[eight_32_3], max(-turned_found_1[eight_32_3], max(turned_found_1[eight_32_4], max(-turned_found_1[eight_32_4], max(turned_found_1[eight_32_5], max(-turned_found_1[eight_32_5], max(turned_found_1[eight_32_6], max(-turned_found_1[eight_32_6], max(turned_found_1[eight_32_7], -turned_found_1[eight_32_7]))))))))))))))))
+want turned_found_1_shared = power(max(turned_found_1_eight[then_32_32_0], max(turned_found_1_eight[then_32_32_1], max(turned_found_1_eight[then_32_32_2], turned_found_1_eight[then_32_32_3]))) * 1.5 / 6)
+want turned_found_1_codes = eighth(turned_found_1 / turned_found_1_shared[shared_32_32])
+turned_found_1_rounded = turned_found_1_codes * turned_found_1_shared[shared_32_32]
+turned_row_1_eight = single(max(turned_row_1[eight_32_0], max(-turned_row_1[eight_32_0], max(turned_row_1[eight_32_1], max(-turned_row_1[eight_32_1], max(turned_row_1[eight_32_2], max(-turned_row_1[eight_32_2], max(turned_row_1[eight_32_3], max(-turned_row_1[eight_32_3], max(turned_row_1[eight_32_4], max(-turned_row_1[eight_32_4], max(turned_row_1[eight_32_5], max(-turned_row_1[eight_32_5], max(turned_row_1[eight_32_6], max(-turned_row_1[eight_32_6], max(turned_row_1[eight_32_7], -turned_row_1[eight_32_7]))))))))))))))))
+want turned_row_1_shared = quarter(max(max(turned_row_1_eight[then_32_16_0], turned_row_1_eight[then_32_16_1]), 0.01171875) / 6)
+want turned_row_1_codes = eighth(turned_row_1 / turned_row_1_shared[shared_32_16])
+found_1[rows new_rows_2] = turned_found_1_rounded * 1
+memory_1[rows new_rows_2] = eighth(turned_row_1_codes)
+memory_shared_1[rows new_rows_2] = quarter(turned_row_1_shared)
+search_1 = matrix_product(a1_low_rounded[rows repeated 4], to_search_1[rows search_heads by 32], matrices = 4)
 turned_search_1 = search_1 * cosines_far[rows repeated 4] + search_1[other] * sines_far[rows repeated 4]
+turned_search_1_eight = single(max(turned_search_1[eight_32_0], max(-turned_search_1[eight_32_0], max(turned_search_1[eight_32_1], max(-turned_search_1[eight_32_1], max(turned_search_1[eight_32_2], max(-turned_search_1[eight_32_2], max(turned_search_1[eight_32_3], max(-turned_search_1[eight_32_3], max(turned_search_1[eight_32_4], max(-turned_search_1[eight_32_4], max(turned_search_1[eight_32_5], max(-turned_search_1[eight_32_5], max(turned_search_1[eight_32_6], max(-turned_search_1[eight_32_6], max(turned_search_1[eight_32_7], -turned_search_1[eight_32_7]))))))))))))))))
+want turned_search_1_shared = power(max(turned_search_1_eight[then_32_32_0], max(turned_search_1_eight[then_32_32_1], max(turned_search_1_eight[then_32_32_2], turned_search_1_eight[then_32_32_3]))) * 1.5 / 6)
+want turned_search_1_codes = eighth(turned_search_1 / turned_search_1_shared[shared_32_32])
+turned_search_1_rounded = turned_search_1_codes * turned_search_1_shared[shared_32_32]
 weights_1 = single(matrix_product(a1_in, to_weights_1) / 11.313708498984761)
-scores_1 = mix(max(0, matrix_product(turned_search_1, found_1)), weights_1)
-best_1 = choose(single(scores_1), complete_2, count = 4)
-near_1[rows chosen_rows_1] = memory_1[rows best_1]
-queries_1 = matrix_product(a1_low, to_queries_1)
+scores_1 = mix(max(0, matrix_product(turned_search_1_rounded, found_1)), weights_1)
+want best_1 = choose(single(scores_1), complete_2, count = 4)
+near_1[rows chosen_rows_1] = memory_1[rows best_1][spread] * memory_shared_1[rows best_1][spread_shared] * open
+queries_1 = matrix_product(a1_low_rounded, to_queries_1)
 turned_1 = (queries_1 * cosines_far[in_head] + queries_1[other_heads] * sines_far[in_head]) / 5.656854249492381
-keys_1 = rms_norm(matrix_product(a1_in, to_keys_1), key_scale_of_1, floor = 0.00000000000000000001)
+keys_1 = rms_norm(matrix_product(a1_in_rounded, to_keys_1), key_scale_of_1, floor = 0.00000000000000000001)
 turned_keys_1 = keys_1 * cosines_far + keys_1[other] * sines_far
-near_1[rows window_1] = turned_keys_1[spread] * open
+turned_keys_1_eight = single(max(turned_keys_1[eight_32_0], max(-turned_keys_1[eight_32_0], max(turned_keys_1[eight_32_1], max(-turned_keys_1[eight_32_1], max(turned_keys_1[eight_32_2], max(-turned_keys_1[eight_32_2], max(turned_keys_1[eight_32_3], max(-turned_keys_1[eight_32_3], max(turned_keys_1[eight_32_4], max(-turned_keys_1[eight_32_4], max(turned_keys_1[eight_32_5], max(-turned_keys_1[eight_32_5], max(turned_keys_1[eight_32_6], max(-turned_keys_1[eight_32_6], max(turned_keys_1[eight_32_7], -turned_keys_1[eight_32_7]))))))))))))))))
+want turned_keys_1_shared = power(max(max(turned_keys_1_eight[then_32_32_0], max(turned_keys_1_eight[then_32_32_1], max(turned_keys_1_eight[then_32_32_2], turned_keys_1_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want turned_keys_1_codes = quarter(turned_keys_1 / turned_keys_1_shared[shared_32_32])
+turned_keys_1_rounded = turned_keys_1_codes * turned_keys_1_shared[shared_32_32]
+near_1[rows window_1] = turned_keys_1_rounded[spread] * open
 attended_1 = attention(turned_1[spread_heads] * open_heads + sinks_1, near_1[rows read_1], near_1[rows read_1][0 to 32], filled_1, sets = 1)
 back_1 = attended_1 * cosines_far[in_head] - attended_1[other_heads] * sines_far[in_head]
-a1_out = matrix_product(matrix_product(back_1[0 to 64], part_1_0), to_width_1_0) + matrix_product(matrix_product(back_1[64 to 128], part_1_1), to_width_1_1)
+back_1_eight = single(max(back_1[eight_128_0], max(-back_1[eight_128_0], max(back_1[eight_128_1], max(-back_1[eight_128_1], max(back_1[eight_128_2], max(-back_1[eight_128_2], max(back_1[eight_128_3], max(-back_1[eight_128_3], max(back_1[eight_128_4], max(-back_1[eight_128_4], max(back_1[eight_128_5], max(-back_1[eight_128_5], max(back_1[eight_128_6], max(-back_1[eight_128_6], max(back_1[eight_128_7], -back_1[eight_128_7]))))))))))))))))
+want back_1_shared = power(max(max(back_1_eight[then_128_32_0], max(back_1_eight[then_128_32_1], max(back_1_eight[then_128_32_2], back_1_eight[then_128_32_3]))), 0.0001) * 1.5 / 448)
+want back_1_codes = quarter(back_1 / back_1_shared[shared_128_32])
+back_1_rounded = back_1_codes * back_1_shared[shared_128_32]
+parted_1_0 = matrix_product(back_1_rounded[0 to 64], part_1_0)
+parted_1_0_eight = single(max(parted_1_0[eight_32_0], max(-parted_1_0[eight_32_0], max(parted_1_0[eight_32_1], max(-parted_1_0[eight_32_1], max(parted_1_0[eight_32_2], max(-parted_1_0[eight_32_2], max(parted_1_0[eight_32_3], max(-parted_1_0[eight_32_3], max(parted_1_0[eight_32_4], max(-parted_1_0[eight_32_4], max(parted_1_0[eight_32_5], max(-parted_1_0[eight_32_5], max(parted_1_0[eight_32_6], max(-parted_1_0[eight_32_6], max(parted_1_0[eight_32_7], -parted_1_0[eight_32_7]))))))))))))))))
+want parted_1_0_shared = power(max(max(parted_1_0_eight[then_32_32_0], max(parted_1_0_eight[then_32_32_1], max(parted_1_0_eight[then_32_32_2], parted_1_0_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want parted_1_0_codes = quarter(parted_1_0 / parted_1_0_shared[shared_32_32])
+parted_1_0_rounded = parted_1_0_codes * parted_1_0_shared[shared_32_32]
+parted_1_1 = matrix_product(back_1_rounded[64 to 128], part_1_1)
+parted_1_1_eight = single(max(parted_1_1[eight_32_0], max(-parted_1_1[eight_32_0], max(parted_1_1[eight_32_1], max(-parted_1_1[eight_32_1], max(parted_1_1[eight_32_2], max(-parted_1_1[eight_32_2], max(parted_1_1[eight_32_3], max(-parted_1_1[eight_32_3], max(parted_1_1[eight_32_4], max(-parted_1_1[eight_32_4], max(parted_1_1[eight_32_5], max(-parted_1_1[eight_32_5], max(parted_1_1[eight_32_6], max(-parted_1_1[eight_32_6], max(parted_1_1[eight_32_7], -parted_1_1[eight_32_7]))))))))))))))))
+want parted_1_1_shared = power(max(max(parted_1_1_eight[then_32_32_0], max(parted_1_1_eight[then_32_32_1], max(parted_1_1_eight[then_32_32_2], parted_1_1_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want parted_1_1_codes = quarter(parted_1_1 / parted_1_1_shared[shared_32_32])
+parted_1_1_rounded = parted_1_1_codes * parted_1_1_shared[shared_32_32]
+a1_out = matrix_product(parted_1_0_rounded, to_width_1_0) + matrix_product(parted_1_1_rounded, to_width_1_1)
 a1_0 = a1_takes[0 to 1] * a1_out + a1_table_5[0 to 1] * e0_0 + a1_table_5[4 to 5] * e0_1 + a1_table_5[8 to 9] * e0_2 + a1_table_5[12 to 13] * e0_3
 a1_1 = a1_takes[1 to 2] * a1_out + a1_table_5[1 to 2] * e0_0 + a1_table_5[5 to 6] * e0_1 + a1_table_5[9 to 10] * e0_2 + a1_table_5[13 to 14] * e0_3
 a1_2 = a1_takes[2 to 3] * a1_out + a1_table_5[2 to 3] * e0_0 + a1_table_5[6 to 7] * e0_1 + a1_table_5[10 to 11] * e0_2 + a1_table_5[14 to 15] * e0_3
@@ -368,14 +485,28 @@ e1_table_4 = single(e1_table_3 / (e1_table_3[across_0] + e1_table_3[across_1] + 
 e1_table_5 = single(e1_table_4 / (e1_table_4[down_0] + e1_table_4[down_1] + e1_table_4[down_2] + e1_table_4[down_3] + 0.000001))
 e1_mixed = a1_reads[0 to 1] * a1_0 + a1_reads[1 to 2] * a1_1 + a1_reads[2 to 3] * a1_2 + a1_reads[3 to 4] * a1_3
 e1_in = rms_norm(e1_mixed, e1_norm, floor = 0.00000000000000000001)
+e1_in_eight = single(max(e1_in[eight_32_0], max(-e1_in[eight_32_0], max(e1_in[eight_32_1], max(-e1_in[eight_32_1], max(e1_in[eight_32_2], max(-e1_in[eight_32_2], max(e1_in[eight_32_3], max(-e1_in[eight_32_3], max(e1_in[eight_32_4], max(-e1_in[eight_32_4], max(e1_in[eight_32_5], max(-e1_in[eight_32_5], max(e1_in[eight_32_6], max(-e1_in[eight_32_6], max(e1_in[eight_32_7], -e1_in[eight_32_7]))))))))))))))))
+want e1_in_shared = power(max(max(e1_in_eight[then_32_32_0], max(e1_in_eight[then_32_32_1], max(e1_in_eight[then_32_32_2], e1_in_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want e1_in_codes = quarter(e1_in / e1_in_shared[shared_32_32])
+e1_in_rounded = e1_in_codes * e1_in_shared[shared_32_32]
 raw_notes_1 = matrix_product(e1_in, to_notes_1)
 notes_1 = single(sqrt(max(raw_notes_1, 0) + log(1 + exp(-max(raw_notes_1, -raw_notes_1)))))
-experts_1 = choose(single(notes_1 + notes_base_1), all_experts, count = 2)
+want experts_1 = choose(single(notes_1 + notes_base_1), all_experts, count = 2)
 share_1 = single(notes_1[experts_1] / sum(notes_1[experts_1]) * 1.5)
-inside_1 = matrix_product(e1_in[rows repeated 2], first_1_of_experts[rows experts_1 by 64], matrices = 2)
-from_experts_1 = mix(matrix_product((-max(-inside_1[0 to 32], -0.5)) / (1 + exp(-(-max(-inside_1[0 to 32], -0.5)))) * max(-0.5, -max(-inside_1[32 to 64], -0.5)), second_1_of_experts[rows experts_1 by 32], matrices = 2), share_1)
-shared_1 = matrix_product(e1_in, first_1_of_all)
-e1_out = from_experts_1 + matrix_product((-max(-shared_1[0 to 32], -0.5)) / (1 + exp(-(-max(-shared_1[0 to 32], -0.5)))) * max(-0.5, -max(-shared_1[32 to 64], -0.5)), second_1_of_all)
+inside_1 = matrix_product(e1_in_rounded[rows repeated 2], first_1_of_experts[rows experts_1 by 64], matrices = 2)
+bent_1 = (-max(-inside_1[0 to 32], -0.5)) / (1 + exp(-(-max(-inside_1[0 to 32], -0.5)))) * max(-0.5, -max(-inside_1[32 to 64], -0.5)) * share_1[rows repeated 2][chosen_expert]
+shared_1 = matrix_product(e1_in_rounded, first_1_of_all)
+shared_bent_1 = (-max(-shared_1[0 to 32], -0.5)) / (1 + exp(-(-max(-shared_1[0 to 32], -0.5)))) * max(-0.5, -max(-shared_1[32 to 64], -0.5))
+bent_1_eight = single(max(bent_1[eight_32_0], max(-bent_1[eight_32_0], max(bent_1[eight_32_1], max(-bent_1[eight_32_1], max(bent_1[eight_32_2], max(-bent_1[eight_32_2], max(bent_1[eight_32_3], max(-bent_1[eight_32_3], max(bent_1[eight_32_4], max(-bent_1[eight_32_4], max(bent_1[eight_32_5], max(-bent_1[eight_32_5], max(bent_1[eight_32_6], max(-bent_1[eight_32_6], max(bent_1[eight_32_7], -bent_1[eight_32_7]))))))))))))))))
+want bent_1_shared = power(max(max(bent_1_eight[then_32_32_0], max(bent_1_eight[then_32_32_1], max(bent_1_eight[then_32_32_2], bent_1_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want bent_1_codes = quarter(bent_1 / bent_1_shared[shared_32_32])
+bent_1_rounded = bent_1_codes * bent_1_shared[shared_32_32]
+shared_bent_1_eight = single(max(shared_bent_1[eight_32_0], max(-shared_bent_1[eight_32_0], max(shared_bent_1[eight_32_1], max(-shared_bent_1[eight_32_1], max(shared_bent_1[eight_32_2], max(-shared_bent_1[eight_32_2], max(shared_bent_1[eight_32_3], max(-shared_bent_1[eight_32_3], max(shared_bent_1[eight_32_4], max(-shared_bent_1[eight_32_4], max(shared_bent_1[eight_32_5], max(-shared_bent_1[eight_32_5], max(shared_bent_1[eight_32_6], max(-shared_bent_1[eight_32_6], max(shared_bent_1[eight_32_7], -shared_bent_1[eight_32_7]))))))))))))))))
+want shared_bent_1_shared = power(max(max(shared_bent_1_eight[then_32_32_0], max(shared_bent_1_eight[then_32_32_1], max(shared_bent_1_eight[then_32_32_2], shared_bent_1_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want shared_bent_1_codes = quarter(shared_bent_1 / shared_bent_1_shared[shared_32_32])
+shared_bent_1_rounded = shared_bent_1_codes * shared_bent_1_shared[shared_32_32]
+from_experts_1 = mix(matrix_product(bent_1_rounded, second_1_of_experts[rows experts_1 by 32], matrices = 2), ones)
+e1_out = from_experts_1 + matrix_product(shared_bent_1_rounded, second_1_of_all)
 e1_0 = e1_takes[0 to 1] * e1_out + e1_table_5[0 to 1] * a1_0 + e1_table_5[4 to 5] * a1_1 + e1_table_5[8 to 9] * a1_2 + e1_table_5[12 to 13] * a1_3
 e1_1 = e1_takes[1 to 2] * e1_out + e1_table_5[1 to 2] * a1_0 + e1_table_5[5 to 6] * a1_1 + e1_table_5[9 to 10] * a1_2 + e1_table_5[13 to 14] * a1_3
 e1_2 = e1_takes[2 to 3] * e1_out + e1_table_5[2 to 3] * a1_0 + e1_table_5[6 to 7] * a1_1 + e1_table_5[10 to 11] * a1_2 + e1_table_5[14 to 15] * a1_3
@@ -391,15 +522,41 @@ a2_table_4 = single(a2_table_3 / (a2_table_3[across_0] + a2_table_3[across_1] + 
 a2_table_5 = single(a2_table_4 / (a2_table_4[down_0] + a2_table_4[down_1] + a2_table_4[down_2] + a2_table_4[down_3] + 0.000001))
 a2_mixed = e1_reads[0 to 1] * e1_0 + e1_reads[1 to 2] * e1_1 + e1_reads[2 to 3] * e1_2 + e1_reads[3 to 4] * e1_3
 a2_in = rms_norm(a2_mixed, a2_norm, floor = 0.00000000000000000001)
-a2_low = rms_norm(matrix_product(a2_in, to_low_2), low_scale_2, floor = 0.00000000000000000001)
-queries_2 = matrix_product(a2_low, to_queries_2)
+a2_in_eight = single(max(a2_in[eight_32_0], max(-a2_in[eight_32_0], max(a2_in[eight_32_1], max(-a2_in[eight_32_1], max(a2_in[eight_32_2], max(-a2_in[eight_32_2], max(a2_in[eight_32_3], max(-a2_in[eight_32_3], max(a2_in[eight_32_4], max(-a2_in[eight_32_4], max(a2_in[eight_32_5], max(-a2_in[eight_32_5], max(a2_in[eight_32_6], max(-a2_in[eight_32_6], max(a2_in[eight_32_7], -a2_in[eight_32_7]))))))))))))))))
+want a2_in_shared = power(max(max(a2_in_eight[then_32_32_0], max(a2_in_eight[then_32_32_1], max(a2_in_eight[then_32_32_2], a2_in_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want a2_in_codes = quarter(a2_in / a2_in_shared[shared_32_32])
+a2_in_rounded = a2_in_codes * a2_in_shared[shared_32_32]
+a2_low = rms_norm(matrix_product(a2_in_rounded, to_low_2), low_scale_2, floor = 0.00000000000000000001)
+a2_low_eight = single(max(a2_low[eight_32_0], max(-a2_low[eight_32_0], max(a2_low[eight_32_1], max(-a2_low[eight_32_1], max(a2_low[eight_32_2], max(-a2_low[eight_32_2], max(a2_low[eight_32_3], max(-a2_low[eight_32_3], max(a2_low[eight_32_4], max(-a2_low[eight_32_4], max(a2_low[eight_32_5], max(-a2_low[eight_32_5], max(a2_low[eight_32_6], max(-a2_low[eight_32_6], max(a2_low[eight_32_7], -a2_low[eight_32_7]))))))))))))))))
+want a2_low_shared = power(max(max(a2_low_eight[then_32_32_0], max(a2_low_eight[then_32_32_1], max(a2_low_eight[then_32_32_2], a2_low_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want a2_low_codes = quarter(a2_low / a2_low_shared[shared_32_32])
+a2_low_rounded = a2_low_codes * a2_low_shared[shared_32_32]
+queries_2 = matrix_product(a2_low_rounded, to_queries_2)
 turned_2 = (queries_2 * cosines_far[in_head] + queries_2[other_heads] * sines_far[in_head]) / 5.656854249492381
-keys_2 = rms_norm(matrix_product(a2_in, to_keys_2), key_scale_of_2, floor = 0.00000000000000000001)
+keys_2 = rms_norm(matrix_product(a2_in_rounded, to_keys_2), key_scale_of_2, floor = 0.00000000000000000001)
 turned_keys_2 = keys_2 * cosines_far + keys_2[other] * sines_far
-near_1[rows window_2] = turned_keys_2[spread] * open
+turned_keys_2_eight = single(max(turned_keys_2[eight_32_0], max(-turned_keys_2[eight_32_0], max(turned_keys_2[eight_32_1], max(-turned_keys_2[eight_32_1], max(turned_keys_2[eight_32_2], max(-turned_keys_2[eight_32_2], max(turned_keys_2[eight_32_3], max(-turned_keys_2[eight_32_3], max(turned_keys_2[eight_32_4], max(-turned_keys_2[eight_32_4], max(turned_keys_2[eight_32_5], max(-turned_keys_2[eight_32_5], max(turned_keys_2[eight_32_6], max(-turned_keys_2[eight_32_6], max(turned_keys_2[eight_32_7], -turned_keys_2[eight_32_7]))))))))))))))))
+want turned_keys_2_shared = power(max(max(turned_keys_2_eight[then_32_32_0], max(turned_keys_2_eight[then_32_32_1], max(turned_keys_2_eight[then_32_32_2], turned_keys_2_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want turned_keys_2_codes = quarter(turned_keys_2 / turned_keys_2_shared[shared_32_32])
+turned_keys_2_rounded = turned_keys_2_codes * turned_keys_2_shared[shared_32_32]
+near_1[rows window_2] = turned_keys_2_rounded[spread] * open
 attended_2 = attention(turned_2[spread_heads] * open_heads + sinks_2, near_1[rows read_2], near_1[rows read_2][0 to 32], filled_2, sets = 1)
 back_2 = attended_2 * cosines_far[in_head] - attended_2[other_heads] * sines_far[in_head]
-a2_out = matrix_product(matrix_product(back_2[0 to 64], part_2_0), to_width_2_0) + matrix_product(matrix_product(back_2[64 to 128], part_2_1), to_width_2_1)
+back_2_eight = single(max(back_2[eight_128_0], max(-back_2[eight_128_0], max(back_2[eight_128_1], max(-back_2[eight_128_1], max(back_2[eight_128_2], max(-back_2[eight_128_2], max(back_2[eight_128_3], max(-back_2[eight_128_3], max(back_2[eight_128_4], max(-back_2[eight_128_4], max(back_2[eight_128_5], max(-back_2[eight_128_5], max(back_2[eight_128_6], max(-back_2[eight_128_6], max(back_2[eight_128_7], -back_2[eight_128_7]))))))))))))))))
+want back_2_shared = power(max(max(back_2_eight[then_128_32_0], max(back_2_eight[then_128_32_1], max(back_2_eight[then_128_32_2], back_2_eight[then_128_32_3]))), 0.0001) * 1.5 / 448)
+want back_2_codes = quarter(back_2 / back_2_shared[shared_128_32])
+back_2_rounded = back_2_codes * back_2_shared[shared_128_32]
+parted_2_0 = matrix_product(back_2_rounded[0 to 64], part_2_0)
+parted_2_0_eight = single(max(parted_2_0[eight_32_0], max(-parted_2_0[eight_32_0], max(parted_2_0[eight_32_1], max(-parted_2_0[eight_32_1], max(parted_2_0[eight_32_2], max(-parted_2_0[eight_32_2], max(parted_2_0[eight_32_3], max(-parted_2_0[eight_32_3], max(parted_2_0[eight_32_4], max(-parted_2_0[eight_32_4], max(parted_2_0[eight_32_5], max(-parted_2_0[eight_32_5], max(parted_2_0[eight_32_6], max(-parted_2_0[eight_32_6], max(parted_2_0[eight_32_7], -parted_2_0[eight_32_7]))))))))))))))))
+want parted_2_0_shared = power(max(max(parted_2_0_eight[then_32_32_0], max(parted_2_0_eight[then_32_32_1], max(parted_2_0_eight[then_32_32_2], parted_2_0_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want parted_2_0_codes = quarter(parted_2_0 / parted_2_0_shared[shared_32_32])
+parted_2_0_rounded = parted_2_0_codes * parted_2_0_shared[shared_32_32]
+parted_2_1 = matrix_product(back_2_rounded[64 to 128], part_2_1)
+parted_2_1_eight = single(max(parted_2_1[eight_32_0], max(-parted_2_1[eight_32_0], max(parted_2_1[eight_32_1], max(-parted_2_1[eight_32_1], max(parted_2_1[eight_32_2], max(-parted_2_1[eight_32_2], max(parted_2_1[eight_32_3], max(-parted_2_1[eight_32_3], max(parted_2_1[eight_32_4], max(-parted_2_1[eight_32_4], max(parted_2_1[eight_32_5], max(-parted_2_1[eight_32_5], max(parted_2_1[eight_32_6], max(-parted_2_1[eight_32_6], max(parted_2_1[eight_32_7], -parted_2_1[eight_32_7]))))))))))))))))
+want parted_2_1_shared = power(max(max(parted_2_1_eight[then_32_32_0], max(parted_2_1_eight[then_32_32_1], max(parted_2_1_eight[then_32_32_2], parted_2_1_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want parted_2_1_codes = quarter(parted_2_1 / parted_2_1_shared[shared_32_32])
+parted_2_1_rounded = parted_2_1_codes * parted_2_1_shared[shared_32_32]
+a2_out = matrix_product(parted_2_0_rounded, to_width_2_0) + matrix_product(parted_2_1_rounded, to_width_2_1)
 a2_0 = a2_takes[0 to 1] * a2_out + a2_table_5[0 to 1] * e1_0 + a2_table_5[4 to 5] * e1_1 + a2_table_5[8 to 9] * e1_2 + a2_table_5[12 to 13] * e1_3
 a2_1 = a2_takes[1 to 2] * a2_out + a2_table_5[1 to 2] * e1_0 + a2_table_5[5 to 6] * e1_1 + a2_table_5[9 to 10] * e1_2 + a2_table_5[13 to 14] * e1_3
 a2_2 = a2_takes[2 to 3] * a2_out + a2_table_5[2 to 3] * e1_0 + a2_table_5[6 to 7] * e1_1 + a2_table_5[10 to 11] * e1_2 + a2_table_5[14 to 15] * e1_3
@@ -415,14 +572,28 @@ e2_table_4 = single(e2_table_3 / (e2_table_3[across_0] + e2_table_3[across_1] + 
 e2_table_5 = single(e2_table_4 / (e2_table_4[down_0] + e2_table_4[down_1] + e2_table_4[down_2] + e2_table_4[down_3] + 0.000001))
 e2_mixed = a2_reads[0 to 1] * a2_0 + a2_reads[1 to 2] * a2_1 + a2_reads[2 to 3] * a2_2 + a2_reads[3 to 4] * a2_3
 e2_in = rms_norm(e2_mixed, e2_norm, floor = 0.00000000000000000001)
+e2_in_eight = single(max(e2_in[eight_32_0], max(-e2_in[eight_32_0], max(e2_in[eight_32_1], max(-e2_in[eight_32_1], max(e2_in[eight_32_2], max(-e2_in[eight_32_2], max(e2_in[eight_32_3], max(-e2_in[eight_32_3], max(e2_in[eight_32_4], max(-e2_in[eight_32_4], max(e2_in[eight_32_5], max(-e2_in[eight_32_5], max(e2_in[eight_32_6], max(-e2_in[eight_32_6], max(e2_in[eight_32_7], -e2_in[eight_32_7]))))))))))))))))
+want e2_in_shared = power(max(max(e2_in_eight[then_32_32_0], max(e2_in_eight[then_32_32_1], max(e2_in_eight[then_32_32_2], e2_in_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want e2_in_codes = quarter(e2_in / e2_in_shared[shared_32_32])
+e2_in_rounded = e2_in_codes * e2_in_shared[shared_32_32]
 raw_notes_2 = matrix_product(e2_in, to_notes_2)
 notes_2 = single(sqrt(max(raw_notes_2, 0) + log(1 + exp(-max(raw_notes_2, -raw_notes_2)))))
-experts_2 = choose(single(notes_2 + notes_base_2), all_experts, count = 2)
+want experts_2 = choose(single(notes_2 + notes_base_2), all_experts, count = 2)
 share_2 = single(notes_2[experts_2] / sum(notes_2[experts_2]) * 1.5)
-inside_2 = matrix_product(e2_in[rows repeated 2], first_2_of_experts[rows experts_2 by 64], matrices = 2)
-from_experts_2 = mix(matrix_product((-max(-inside_2[0 to 32], -0.5)) / (1 + exp(-(-max(-inside_2[0 to 32], -0.5)))) * max(-0.5, -max(-inside_2[32 to 64], -0.5)), second_2_of_experts[rows experts_2 by 32], matrices = 2), share_2)
-shared_2 = matrix_product(e2_in, first_2_of_all)
-e2_out = from_experts_2 + matrix_product((-max(-shared_2[0 to 32], -0.5)) / (1 + exp(-(-max(-shared_2[0 to 32], -0.5)))) * max(-0.5, -max(-shared_2[32 to 64], -0.5)), second_2_of_all)
+inside_2 = matrix_product(e2_in_rounded[rows repeated 2], first_2_of_experts[rows experts_2 by 64], matrices = 2)
+bent_2 = (-max(-inside_2[0 to 32], -0.5)) / (1 + exp(-(-max(-inside_2[0 to 32], -0.5)))) * max(-0.5, -max(-inside_2[32 to 64], -0.5)) * share_2[rows repeated 2][chosen_expert]
+shared_2 = matrix_product(e2_in_rounded, first_2_of_all)
+shared_bent_2 = (-max(-shared_2[0 to 32], -0.5)) / (1 + exp(-(-max(-shared_2[0 to 32], -0.5)))) * max(-0.5, -max(-shared_2[32 to 64], -0.5))
+bent_2_eight = single(max(bent_2[eight_32_0], max(-bent_2[eight_32_0], max(bent_2[eight_32_1], max(-bent_2[eight_32_1], max(bent_2[eight_32_2], max(-bent_2[eight_32_2], max(bent_2[eight_32_3], max(-bent_2[eight_32_3], max(bent_2[eight_32_4], max(-bent_2[eight_32_4], max(bent_2[eight_32_5], max(-bent_2[eight_32_5], max(bent_2[eight_32_6], max(-bent_2[eight_32_6], max(bent_2[eight_32_7], -bent_2[eight_32_7]))))))))))))))))
+want bent_2_shared = power(max(max(bent_2_eight[then_32_32_0], max(bent_2_eight[then_32_32_1], max(bent_2_eight[then_32_32_2], bent_2_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want bent_2_codes = quarter(bent_2 / bent_2_shared[shared_32_32])
+bent_2_rounded = bent_2_codes * bent_2_shared[shared_32_32]
+shared_bent_2_eight = single(max(shared_bent_2[eight_32_0], max(-shared_bent_2[eight_32_0], max(shared_bent_2[eight_32_1], max(-shared_bent_2[eight_32_1], max(shared_bent_2[eight_32_2], max(-shared_bent_2[eight_32_2], max(shared_bent_2[eight_32_3], max(-shared_bent_2[eight_32_3], max(shared_bent_2[eight_32_4], max(-shared_bent_2[eight_32_4], max(shared_bent_2[eight_32_5], max(-shared_bent_2[eight_32_5], max(shared_bent_2[eight_32_6], max(-shared_bent_2[eight_32_6], max(shared_bent_2[eight_32_7], -shared_bent_2[eight_32_7]))))))))))))))))
+want shared_bent_2_shared = power(max(max(shared_bent_2_eight[then_32_32_0], max(shared_bent_2_eight[then_32_32_1], max(shared_bent_2_eight[then_32_32_2], shared_bent_2_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want shared_bent_2_codes = quarter(shared_bent_2 / shared_bent_2_shared[shared_32_32])
+shared_bent_2_rounded = shared_bent_2_codes * shared_bent_2_shared[shared_32_32]
+from_experts_2 = mix(matrix_product(bent_2_rounded, second_2_of_experts[rows experts_2 by 32], matrices = 2), ones)
+e2_out = from_experts_2 + matrix_product(shared_bent_2_rounded, second_2_of_all)
 e2_0 = e2_takes[0 to 1] * e2_out + e2_table_5[0 to 1] * a2_0 + e2_table_5[4 to 5] * a2_1 + e2_table_5[8 to 9] * a2_2 + e2_table_5[12 to 13] * a2_3
 e2_1 = e2_takes[1 to 2] * e2_out + e2_table_5[1 to 2] * a2_0 + e2_table_5[5 to 6] * a2_1 + e2_table_5[9 to 10] * a2_2 + e2_table_5[13 to 14] * a2_3
 e2_2 = e2_takes[2 to 3] * e2_out + e2_table_5[2 to 3] * a2_0 + e2_table_5[6 to 7] * a2_1 + e2_table_5[10 to 11] * a2_2 + e2_table_5[14 to 15] * a2_3
@@ -438,31 +609,70 @@ a3_table_4 = single(a3_table_3 / (a3_table_3[across_0] + a3_table_3[across_1] + 
 a3_table_5 = single(a3_table_4 / (a3_table_4[down_0] + a3_table_4[down_1] + a3_table_4[down_2] + a3_table_4[down_3] + 0.000001))
 a3_mixed = e2_reads[0 to 1] * e2_0 + e2_reads[1 to 2] * e2_1 + e2_reads[2 to 3] * e2_2 + e2_reads[3 to 4] * e2_3
 a3_in = rms_norm(a3_mixed, a3_norm, floor = 0.00000000000000000001)
-a3_low = rms_norm(matrix_product(a3_in, to_low_3), low_scale_3, floor = 0.00000000000000000001)
+a3_in_eight = single(max(a3_in[eight_32_0], max(-a3_in[eight_32_0], max(a3_in[eight_32_1], max(-a3_in[eight_32_1], max(a3_in[eight_32_2], max(-a3_in[eight_32_2], max(a3_in[eight_32_3], max(-a3_in[eight_32_3], max(a3_in[eight_32_4], max(-a3_in[eight_32_4], max(a3_in[eight_32_5], max(-a3_in[eight_32_5], max(a3_in[eight_32_6], max(-a3_in[eight_32_6], max(a3_in[eight_32_7], -a3_in[eight_32_7]))))))))))))))))
+want a3_in_shared = power(max(max(a3_in_eight[then_32_32_0], max(a3_in_eight[then_32_32_1], max(a3_in_eight[then_32_32_2], a3_in_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want a3_in_codes = quarter(a3_in / a3_in_shared[shared_32_32])
+a3_in_rounded = a3_in_codes * a3_in_shared[shared_32_32]
+a3_low = rms_norm(matrix_product(a3_in_rounded, to_low_3), low_scale_3, floor = 0.00000000000000000001)
+a3_low_eight = single(max(a3_low[eight_32_0], max(-a3_low[eight_32_0], max(a3_low[eight_32_1], max(-a3_low[eight_32_1], max(a3_low[eight_32_2], max(-a3_low[eight_32_2], max(a3_low[eight_32_3], max(-a3_low[eight_32_3], max(a3_low[eight_32_4], max(-a3_low[eight_32_4], max(a3_low[eight_32_5], max(-a3_low[eight_32_5], max(a3_low[eight_32_6], max(-a3_low[eight_32_6], max(a3_low[eight_32_7], -a3_low[eight_32_7]))))))))))))))))
+want a3_low_shared = power(max(max(a3_low_eight[then_32_32_0], max(a3_low_eight[then_32_32_1], max(a3_low_eight[then_32_32_2], a3_low_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want a3_low_codes = quarter(a3_low / a3_low_shared[shared_32_32])
+a3_low_rounded = a3_low_codes * a3_low_shared[shared_32_32]
 row_3 = rms_norm(matrix_product(a3_in, to_row_3), row_scale_3, floor = 0.00000000000000000001)
 new_found_3 = rms_norm(matrix_product(row_3, to_found_3), found_scale_3, floor = 0.00000000000000000001)
-found_3[rows new_rows_1] = new_found_3 * row_cosines_1 + new_found_3[other] * row_sines_1
+turned_found_3 = new_found_3 * row_cosines_1 + new_found_3[other] * row_sines_1
 turned_row_3 = row_3 * row_cosines_1 + row_3[other] * row_sines_1
-memory_3[rows new_rows_1] = turned_row_3[spread] * open
-search_3 = matrix_product(a3_low[rows repeated 4], to_search_3[rows search_heads by 32], matrices = 4)
+turned_found_3_eight = single(max(turned_found_3[eight_32_0], max(-turned_found_3[eight_32_0], max(turned_found_3[eight_32_1], max(-turned_found_3[eight_32_1], max(turned_found_3[eight_32_2], max(-turned_found_3[eight_32_2], max(turned_found_3[eight_32_3], max(-turned_found_3[eight_32_3], max(turned_found_3[eight_32_4], max(-turned_found_3[eight_32_4], max(turned_found_3[eight_32_5], max(-turned_found_3[eight_32_5], max(turned_found_3[eight_32_6], max(-turned_found_3[eight_32_6], max(turned_found_3[eight_32_7], -turned_found_3[eight_32_7]))))))))))))))))
+want turned_found_3_shared = power(max(turned_found_3_eight[then_32_32_0], max(turned_found_3_eight[then_32_32_1], max(turned_found_3_eight[then_32_32_2], turned_found_3_eight[then_32_32_3]))) * 1.5 / 6)
+want turned_found_3_codes = eighth(turned_found_3 / turned_found_3_shared[shared_32_32])
+turned_found_3_rounded = turned_found_3_codes * turned_found_3_shared[shared_32_32]
+turned_row_3_eight = single(max(turned_row_3[eight_32_0], max(-turned_row_3[eight_32_0], max(turned_row_3[eight_32_1], max(-turned_row_3[eight_32_1], max(turned_row_3[eight_32_2], max(-turned_row_3[eight_32_2], max(turned_row_3[eight_32_3], max(-turned_row_3[eight_32_3], max(turned_row_3[eight_32_4], max(-turned_row_3[eight_32_4], max(turned_row_3[eight_32_5], max(-turned_row_3[eight_32_5], max(turned_row_3[eight_32_6], max(-turned_row_3[eight_32_6], max(turned_row_3[eight_32_7], -turned_row_3[eight_32_7]))))))))))))))))
+want turned_row_3_shared = quarter(max(max(turned_row_3_eight[then_32_16_0], turned_row_3_eight[then_32_16_1]), 0.01171875) / 6)
+want turned_row_3_codes = eighth(turned_row_3 / turned_row_3_shared[shared_32_16])
+found_3[rows new_rows_1] = turned_found_3_rounded * 1
+memory_3[rows new_rows_1] = eighth(turned_row_3_codes)
+memory_shared_3[rows new_rows_1] = quarter(turned_row_3_shared)
+search_3 = matrix_product(a3_low_rounded[rows repeated 4], to_search_3[rows search_heads by 32], matrices = 4)
 turned_search_3 = search_3 * cosines_far[rows repeated 4] + search_3[other] * sines_far[rows repeated 4]
+turned_search_3_eight = single(max(turned_search_3[eight_32_0], max(-turned_search_3[eight_32_0], max(turned_search_3[eight_32_1], max(-turned_search_3[eight_32_1], max(turned_search_3[eight_32_2], max(-turned_search_3[eight_32_2], max(turned_search_3[eight_32_3], max(-turned_search_3[eight_32_3], max(turned_search_3[eight_32_4], max(-turned_search_3[eight_32_4], max(turned_search_3[eight_32_5], max(-turned_search_3[eight_32_5], max(turned_search_3[eight_32_6], max(-turned_search_3[eight_32_6], max(turned_search_3[eight_32_7], -turned_search_3[eight_32_7]))))))))))))))))
+want turned_search_3_shared = power(max(turned_search_3_eight[then_32_32_0], max(turned_search_3_eight[then_32_32_1], max(turned_search_3_eight[then_32_32_2], turned_search_3_eight[then_32_32_3]))) * 1.5 / 6)
+want turned_search_3_codes = eighth(turned_search_3 / turned_search_3_shared[shared_32_32])
+turned_search_3_rounded = turned_search_3_codes * turned_search_3_shared[shared_32_32]
 weights_3 = single(matrix_product(a3_in, to_weights_3) / 11.313708498984761)
-scores_3 = mix(max(0, matrix_product(turned_search_3, found_3)), weights_3)
+scores_3 = mix(max(0, matrix_product(turned_search_3_rounded, found_3)), weights_3)
 block_scores = single(max(max(max(scores_3[in_block_0], scores_3[in_block_1]), scores_3[in_block_2]), scores_3[in_block_3]) + last_block)
-best_blocks = choose(block_scores, started_blocks, count = 3)
+want best_blocks = choose(block_scores, started_blocks, count = 3)
 kept_scores = single(block_scores[best_blocks])
-lowest = choose(single(-kept_scores), all_blocks, count = 1)
+want lowest = choose(single(-kept_scores), all_blocks, count = 1)
 limit = single(kept_scores[lowest])
-best_3 = choose(single(scores_3), complete_1, count = 4)
-near_3[rows chosen_rows_3] = memory_3[rows best_3]
-queries_3 = matrix_product(a3_low, to_queries_3)
+want best_3 = choose(single(scores_3), complete_1, count = 4)
+near_3[rows chosen_rows_3] = memory_3[rows best_3][spread] * memory_shared_3[rows best_3][spread_shared] * open
+queries_3 = matrix_product(a3_low_rounded, to_queries_3)
 turned_3 = (queries_3 * cosines_far[in_head] + queries_3[other_heads] * sines_far[in_head]) / 5.656854249492381
-keys_3 = rms_norm(matrix_product(a3_in, to_keys_3), key_scale_of_3, floor = 0.00000000000000000001)
+keys_3 = rms_norm(matrix_product(a3_in_rounded, to_keys_3), key_scale_of_3, floor = 0.00000000000000000001)
 turned_keys_3 = keys_3 * cosines_far + keys_3[other] * sines_far
-near_3[rows window_3] = turned_keys_3[spread] * open
+turned_keys_3_eight = single(max(turned_keys_3[eight_32_0], max(-turned_keys_3[eight_32_0], max(turned_keys_3[eight_32_1], max(-turned_keys_3[eight_32_1], max(turned_keys_3[eight_32_2], max(-turned_keys_3[eight_32_2], max(turned_keys_3[eight_32_3], max(-turned_keys_3[eight_32_3], max(turned_keys_3[eight_32_4], max(-turned_keys_3[eight_32_4], max(turned_keys_3[eight_32_5], max(-turned_keys_3[eight_32_5], max(turned_keys_3[eight_32_6], max(-turned_keys_3[eight_32_6], max(turned_keys_3[eight_32_7], -turned_keys_3[eight_32_7]))))))))))))))))
+want turned_keys_3_shared = power(max(max(turned_keys_3_eight[then_32_32_0], max(turned_keys_3_eight[then_32_32_1], max(turned_keys_3_eight[then_32_32_2], turned_keys_3_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want turned_keys_3_codes = quarter(turned_keys_3 / turned_keys_3_shared[shared_32_32])
+turned_keys_3_rounded = turned_keys_3_codes * turned_keys_3_shared[shared_32_32]
+near_3[rows window_3] = turned_keys_3_rounded[spread] * open
 attended_3 = attention(turned_3[spread_heads] * open_heads + sinks_3, near_3[rows read_3], near_3[rows read_3][0 to 32], filled_3, sets = 1)
 back_3 = attended_3 * cosines_far[in_head] - attended_3[other_heads] * sines_far[in_head]
-a3_out = matrix_product(matrix_product(back_3[0 to 64], part_3_0), to_width_3_0) + matrix_product(matrix_product(back_3[64 to 128], part_3_1), to_width_3_1)
+back_3_eight = single(max(back_3[eight_128_0], max(-back_3[eight_128_0], max(back_3[eight_128_1], max(-back_3[eight_128_1], max(back_3[eight_128_2], max(-back_3[eight_128_2], max(back_3[eight_128_3], max(-back_3[eight_128_3], max(back_3[eight_128_4], max(-back_3[eight_128_4], max(back_3[eight_128_5], max(-back_3[eight_128_5], max(back_3[eight_128_6], max(-back_3[eight_128_6], max(back_3[eight_128_7], -back_3[eight_128_7]))))))))))))))))
+want back_3_shared = power(max(max(back_3_eight[then_128_32_0], max(back_3_eight[then_128_32_1], max(back_3_eight[then_128_32_2], back_3_eight[then_128_32_3]))), 0.0001) * 1.5 / 448)
+want back_3_codes = quarter(back_3 / back_3_shared[shared_128_32])
+back_3_rounded = back_3_codes * back_3_shared[shared_128_32]
+parted_3_0 = matrix_product(back_3_rounded[0 to 64], part_3_0)
+parted_3_0_eight = single(max(parted_3_0[eight_32_0], max(-parted_3_0[eight_32_0], max(parted_3_0[eight_32_1], max(-parted_3_0[eight_32_1], max(parted_3_0[eight_32_2], max(-parted_3_0[eight_32_2], max(parted_3_0[eight_32_3], max(-parted_3_0[eight_32_3], max(parted_3_0[eight_32_4], max(-parted_3_0[eight_32_4], max(parted_3_0[eight_32_5], max(-parted_3_0[eight_32_5], max(parted_3_0[eight_32_6], max(-parted_3_0[eight_32_6], max(parted_3_0[eight_32_7], -parted_3_0[eight_32_7]))))))))))))))))
+want parted_3_0_shared = power(max(max(parted_3_0_eight[then_32_32_0], max(parted_3_0_eight[then_32_32_1], max(parted_3_0_eight[then_32_32_2], parted_3_0_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want parted_3_0_codes = quarter(parted_3_0 / parted_3_0_shared[shared_32_32])
+parted_3_0_rounded = parted_3_0_codes * parted_3_0_shared[shared_32_32]
+parted_3_1 = matrix_product(back_3_rounded[64 to 128], part_3_1)
+parted_3_1_eight = single(max(parted_3_1[eight_32_0], max(-parted_3_1[eight_32_0], max(parted_3_1[eight_32_1], max(-parted_3_1[eight_32_1], max(parted_3_1[eight_32_2], max(-parted_3_1[eight_32_2], max(parted_3_1[eight_32_3], max(-parted_3_1[eight_32_3], max(parted_3_1[eight_32_4], max(-parted_3_1[eight_32_4], max(parted_3_1[eight_32_5], max(-parted_3_1[eight_32_5], max(parted_3_1[eight_32_6], max(-parted_3_1[eight_32_6], max(parted_3_1[eight_32_7], -parted_3_1[eight_32_7]))))))))))))))))
+want parted_3_1_shared = power(max(max(parted_3_1_eight[then_32_32_0], max(parted_3_1_eight[then_32_32_1], max(parted_3_1_eight[then_32_32_2], parted_3_1_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want parted_3_1_codes = quarter(parted_3_1 / parted_3_1_shared[shared_32_32])
+parted_3_1_rounded = parted_3_1_codes * parted_3_1_shared[shared_32_32]
+a3_out = matrix_product(parted_3_0_rounded, to_width_3_0) + matrix_product(parted_3_1_rounded, to_width_3_1)
 a3_0 = a3_takes[0 to 1] * a3_out + a3_table_5[0 to 1] * e2_0 + a3_table_5[4 to 5] * e2_1 + a3_table_5[8 to 9] * e2_2 + a3_table_5[12 to 13] * e2_3
 a3_1 = a3_takes[1 to 2] * a3_out + a3_table_5[1 to 2] * e2_0 + a3_table_5[5 to 6] * e2_1 + a3_table_5[9 to 10] * e2_2 + a3_table_5[13 to 14] * e2_3
 a3_2 = a3_takes[2 to 3] * a3_out + a3_table_5[2 to 3] * e2_0 + a3_table_5[6 to 7] * e2_1 + a3_table_5[10 to 11] * e2_2 + a3_table_5[14 to 15] * e2_3
@@ -478,14 +688,28 @@ e3_table_4 = single(e3_table_3 / (e3_table_3[across_0] + e3_table_3[across_1] + 
 e3_table_5 = single(e3_table_4 / (e3_table_4[down_0] + e3_table_4[down_1] + e3_table_4[down_2] + e3_table_4[down_3] + 0.000001))
 e3_mixed = a3_reads[0 to 1] * a3_0 + a3_reads[1 to 2] * a3_1 + a3_reads[2 to 3] * a3_2 + a3_reads[3 to 4] * a3_3
 e3_in = rms_norm(e3_mixed, e3_norm, floor = 0.00000000000000000001)
+e3_in_eight = single(max(e3_in[eight_32_0], max(-e3_in[eight_32_0], max(e3_in[eight_32_1], max(-e3_in[eight_32_1], max(e3_in[eight_32_2], max(-e3_in[eight_32_2], max(e3_in[eight_32_3], max(-e3_in[eight_32_3], max(e3_in[eight_32_4], max(-e3_in[eight_32_4], max(e3_in[eight_32_5], max(-e3_in[eight_32_5], max(e3_in[eight_32_6], max(-e3_in[eight_32_6], max(e3_in[eight_32_7], -e3_in[eight_32_7]))))))))))))))))
+want e3_in_shared = power(max(max(e3_in_eight[then_32_32_0], max(e3_in_eight[then_32_32_1], max(e3_in_eight[then_32_32_2], e3_in_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want e3_in_codes = quarter(e3_in / e3_in_shared[shared_32_32])
+e3_in_rounded = e3_in_codes * e3_in_shared[shared_32_32]
 raw_notes_3 = matrix_product(e3_in, to_notes_3)
 notes_3 = single(sqrt(max(raw_notes_3, 0) + log(1 + exp(-max(raw_notes_3, -raw_notes_3)))))
-experts_3 = choose(single(notes_3 + notes_base_3), all_experts, count = 2)
+want experts_3 = choose(single(notes_3 + notes_base_3), all_experts, count = 2)
 share_3 = single(notes_3[experts_3] / sum(notes_3[experts_3]) * 1.5)
-inside_3 = matrix_product(e3_in[rows repeated 2], first_3_of_experts[rows experts_3 by 64], matrices = 2)
-from_experts_3 = mix(matrix_product((-max(-inside_3[0 to 32], -0.5)) / (1 + exp(-(-max(-inside_3[0 to 32], -0.5)))) * max(-0.5, -max(-inside_3[32 to 64], -0.5)), second_3_of_experts[rows experts_3 by 32], matrices = 2), share_3)
-shared_3 = matrix_product(e3_in, first_3_of_all)
-e3_out = from_experts_3 + matrix_product((-max(-shared_3[0 to 32], -0.5)) / (1 + exp(-(-max(-shared_3[0 to 32], -0.5)))) * max(-0.5, -max(-shared_3[32 to 64], -0.5)), second_3_of_all)
+inside_3 = matrix_product(e3_in_rounded[rows repeated 2], first_3_of_experts[rows experts_3 by 64], matrices = 2)
+bent_3 = (-max(-inside_3[0 to 32], -0.5)) / (1 + exp(-(-max(-inside_3[0 to 32], -0.5)))) * max(-0.5, -max(-inside_3[32 to 64], -0.5)) * share_3[rows repeated 2][chosen_expert]
+shared_3 = matrix_product(e3_in_rounded, first_3_of_all)
+shared_bent_3 = (-max(-shared_3[0 to 32], -0.5)) / (1 + exp(-(-max(-shared_3[0 to 32], -0.5)))) * max(-0.5, -max(-shared_3[32 to 64], -0.5))
+bent_3_eight = single(max(bent_3[eight_32_0], max(-bent_3[eight_32_0], max(bent_3[eight_32_1], max(-bent_3[eight_32_1], max(bent_3[eight_32_2], max(-bent_3[eight_32_2], max(bent_3[eight_32_3], max(-bent_3[eight_32_3], max(bent_3[eight_32_4], max(-bent_3[eight_32_4], max(bent_3[eight_32_5], max(-bent_3[eight_32_5], max(bent_3[eight_32_6], max(-bent_3[eight_32_6], max(bent_3[eight_32_7], -bent_3[eight_32_7]))))))))))))))))
+want bent_3_shared = power(max(max(bent_3_eight[then_32_32_0], max(bent_3_eight[then_32_32_1], max(bent_3_eight[then_32_32_2], bent_3_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want bent_3_codes = quarter(bent_3 / bent_3_shared[shared_32_32])
+bent_3_rounded = bent_3_codes * bent_3_shared[shared_32_32]
+shared_bent_3_eight = single(max(shared_bent_3[eight_32_0], max(-shared_bent_3[eight_32_0], max(shared_bent_3[eight_32_1], max(-shared_bent_3[eight_32_1], max(shared_bent_3[eight_32_2], max(-shared_bent_3[eight_32_2], max(shared_bent_3[eight_32_3], max(-shared_bent_3[eight_32_3], max(shared_bent_3[eight_32_4], max(-shared_bent_3[eight_32_4], max(shared_bent_3[eight_32_5], max(-shared_bent_3[eight_32_5], max(shared_bent_3[eight_32_6], max(-shared_bent_3[eight_32_6], max(shared_bent_3[eight_32_7], -shared_bent_3[eight_32_7]))))))))))))))))
+want shared_bent_3_shared = power(max(max(shared_bent_3_eight[then_32_32_0], max(shared_bent_3_eight[then_32_32_1], max(shared_bent_3_eight[then_32_32_2], shared_bent_3_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want shared_bent_3_codes = quarter(shared_bent_3 / shared_bent_3_shared[shared_32_32])
+shared_bent_3_rounded = shared_bent_3_codes * shared_bent_3_shared[shared_32_32]
+from_experts_3 = mix(matrix_product(bent_3_rounded, second_3_of_experts[rows experts_3 by 32], matrices = 2), ones)
+e3_out = from_experts_3 + matrix_product(shared_bent_3_rounded, second_3_of_all)
 e3_0 = e3_takes[0 to 1] * e3_out + e3_table_5[0 to 1] * a3_0 + e3_table_5[4 to 5] * a3_1 + e3_table_5[8 to 9] * a3_2 + e3_table_5[12 to 13] * a3_3
 e3_1 = e3_takes[1 to 2] * e3_out + e3_table_5[1 to 2] * a3_0 + e3_table_5[5 to 6] * a3_1 + e3_table_5[9 to 10] * a3_2 + e3_table_5[13 to 14] * a3_3
 e3_2 = e3_takes[2 to 3] * e3_out + e3_table_5[2 to 3] * a3_0 + e3_table_5[6 to 7] * a3_1 + e3_table_5[10 to 11] * a3_2 + e3_table_5[14 to 15] * a3_3
@@ -501,21 +725,51 @@ a4_table_4 = single(a4_table_3 / (a4_table_3[across_0] + a4_table_3[across_1] + 
 a4_table_5 = single(a4_table_4 / (a4_table_4[down_0] + a4_table_4[down_1] + a4_table_4[down_2] + a4_table_4[down_3] + 0.000001))
 a4_mixed = e3_reads[0 to 1] * e3_0 + e3_reads[1 to 2] * e3_1 + e3_reads[2 to 3] * e3_2 + e3_reads[3 to 4] * e3_3
 a4_in = rms_norm(a4_mixed, a4_norm, floor = 0.00000000000000000001)
-a4_low = rms_norm(matrix_product(a4_in, to_low_4), low_scale_4, floor = 0.00000000000000000001)
-search_4 = matrix_product(a4_low[rows repeated 4], to_search_4[rows search_heads by 32], matrices = 4)
+a4_in_eight = single(max(a4_in[eight_32_0], max(-a4_in[eight_32_0], max(a4_in[eight_32_1], max(-a4_in[eight_32_1], max(a4_in[eight_32_2], max(-a4_in[eight_32_2], max(a4_in[eight_32_3], max(-a4_in[eight_32_3], max(a4_in[eight_32_4], max(-a4_in[eight_32_4], max(a4_in[eight_32_5], max(-a4_in[eight_32_5], max(a4_in[eight_32_6], max(-a4_in[eight_32_6], max(a4_in[eight_32_7], -a4_in[eight_32_7]))))))))))))))))
+want a4_in_shared = power(max(max(a4_in_eight[then_32_32_0], max(a4_in_eight[then_32_32_1], max(a4_in_eight[then_32_32_2], a4_in_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want a4_in_codes = quarter(a4_in / a4_in_shared[shared_32_32])
+a4_in_rounded = a4_in_codes * a4_in_shared[shared_32_32]
+a4_low = rms_norm(matrix_product(a4_in_rounded, to_low_4), low_scale_4, floor = 0.00000000000000000001)
+a4_low_eight = single(max(a4_low[eight_32_0], max(-a4_low[eight_32_0], max(a4_low[eight_32_1], max(-a4_low[eight_32_1], max(a4_low[eight_32_2], max(-a4_low[eight_32_2], max(a4_low[eight_32_3], max(-a4_low[eight_32_3], max(a4_low[eight_32_4], max(-a4_low[eight_32_4], max(a4_low[eight_32_5], max(-a4_low[eight_32_5], max(a4_low[eight_32_6], max(-a4_low[eight_32_6], max(a4_low[eight_32_7], -a4_low[eight_32_7]))))))))))))))))
+want a4_low_shared = power(max(max(a4_low_eight[then_32_32_0], max(a4_low_eight[then_32_32_1], max(a4_low_eight[then_32_32_2], a4_low_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want a4_low_codes = quarter(a4_low / a4_low_shared[shared_32_32])
+a4_low_rounded = a4_low_codes * a4_low_shared[shared_32_32]
+search_4 = matrix_product(a4_low_rounded[rows repeated 4], to_search_4[rows search_heads by 32], matrices = 4)
 turned_search_4 = search_4 * cosines_far[rows repeated 4] + search_4[other] * sines_far[rows repeated 4]
+turned_search_4_eight = single(max(turned_search_4[eight_32_0], max(-turned_search_4[eight_32_0], max(turned_search_4[eight_32_1], max(-turned_search_4[eight_32_1], max(turned_search_4[eight_32_2], max(-turned_search_4[eight_32_2], max(turned_search_4[eight_32_3], max(-turned_search_4[eight_32_3], max(turned_search_4[eight_32_4], max(-turned_search_4[eight_32_4], max(turned_search_4[eight_32_5], max(-turned_search_4[eight_32_5], max(turned_search_4[eight_32_6], max(-turned_search_4[eight_32_6], max(turned_search_4[eight_32_7], -turned_search_4[eight_32_7]))))))))))))))))
+want turned_search_4_shared = power(max(turned_search_4_eight[then_32_32_0], max(turned_search_4_eight[then_32_32_1], max(turned_search_4_eight[then_32_32_2], turned_search_4_eight[then_32_32_3]))) * 1.5 / 6)
+want turned_search_4_codes = eighth(turned_search_4 / turned_search_4_shared[shared_32_32])
+turned_search_4_rounded = turned_search_4_codes * turned_search_4_shared[shared_32_32]
 weights_4 = single(matrix_product(a4_in, to_weights_4) / 11.313708498984761)
-scores_4 = mix(max(0, matrix_product(turned_search_4, found_3)), weights_4)
-best_4 = choose(single(scores_4 - 1000000000000000000000000000000 * max(0, limit - block_scores[block_of])), complete_1, count = 4)
-near_4[rows chosen_rows_4] = memory_3[rows best_4]
-queries_4 = matrix_product(a4_low, to_queries_4)
+scores_4 = mix(max(0, matrix_product(turned_search_4_rounded, found_3)), weights_4)
+want best_4 = choose(single(scores_4 - 1000000000000000000000000000000 * max(0, limit - block_scores[block_of])), complete_1, count = 4)
+near_4[rows chosen_rows_4] = memory_3[rows best_4][spread] * memory_shared_3[rows best_4][spread_shared] * open
+queries_4 = matrix_product(a4_low_rounded, to_queries_4)
 turned_4 = (queries_4 * cosines_far[in_head] + queries_4[other_heads] * sines_far[in_head]) / 5.656854249492381
-keys_4 = rms_norm(matrix_product(a4_in, to_keys_4), key_scale_of_4, floor = 0.00000000000000000001)
+keys_4 = rms_norm(matrix_product(a4_in_rounded, to_keys_4), key_scale_of_4, floor = 0.00000000000000000001)
 turned_keys_4 = keys_4 * cosines_far + keys_4[other] * sines_far
-near_4[rows window_4] = turned_keys_4[spread] * open
+turned_keys_4_eight = single(max(turned_keys_4[eight_32_0], max(-turned_keys_4[eight_32_0], max(turned_keys_4[eight_32_1], max(-turned_keys_4[eight_32_1], max(turned_keys_4[eight_32_2], max(-turned_keys_4[eight_32_2], max(turned_keys_4[eight_32_3], max(-turned_keys_4[eight_32_3], max(turned_keys_4[eight_32_4], max(-turned_keys_4[eight_32_4], max(turned_keys_4[eight_32_5], max(-turned_keys_4[eight_32_5], max(turned_keys_4[eight_32_6], max(-turned_keys_4[eight_32_6], max(turned_keys_4[eight_32_7], -turned_keys_4[eight_32_7]))))))))))))))))
+want turned_keys_4_shared = power(max(max(turned_keys_4_eight[then_32_32_0], max(turned_keys_4_eight[then_32_32_1], max(turned_keys_4_eight[then_32_32_2], turned_keys_4_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want turned_keys_4_codes = quarter(turned_keys_4 / turned_keys_4_shared[shared_32_32])
+turned_keys_4_rounded = turned_keys_4_codes * turned_keys_4_shared[shared_32_32]
+near_4[rows window_4] = turned_keys_4_rounded[spread] * open
 attended_4 = attention(turned_4[spread_heads] * open_heads + sinks_4, near_4[rows read_4], near_4[rows read_4][0 to 32], filled_4, sets = 1)
 back_4 = attended_4 * cosines_far[in_head] - attended_4[other_heads] * sines_far[in_head]
-a4_out = matrix_product(matrix_product(back_4[0 to 64], part_4_0), to_width_4_0) + matrix_product(matrix_product(back_4[64 to 128], part_4_1), to_width_4_1)
+back_4_eight = single(max(back_4[eight_128_0], max(-back_4[eight_128_0], max(back_4[eight_128_1], max(-back_4[eight_128_1], max(back_4[eight_128_2], max(-back_4[eight_128_2], max(back_4[eight_128_3], max(-back_4[eight_128_3], max(back_4[eight_128_4], max(-back_4[eight_128_4], max(back_4[eight_128_5], max(-back_4[eight_128_5], max(back_4[eight_128_6], max(-back_4[eight_128_6], max(back_4[eight_128_7], -back_4[eight_128_7]))))))))))))))))
+want back_4_shared = power(max(max(back_4_eight[then_128_32_0], max(back_4_eight[then_128_32_1], max(back_4_eight[then_128_32_2], back_4_eight[then_128_32_3]))), 0.0001) * 1.5 / 448)
+want back_4_codes = quarter(back_4 / back_4_shared[shared_128_32])
+back_4_rounded = back_4_codes * back_4_shared[shared_128_32]
+parted_4_0 = matrix_product(back_4_rounded[0 to 64], part_4_0)
+parted_4_0_eight = single(max(parted_4_0[eight_32_0], max(-parted_4_0[eight_32_0], max(parted_4_0[eight_32_1], max(-parted_4_0[eight_32_1], max(parted_4_0[eight_32_2], max(-parted_4_0[eight_32_2], max(parted_4_0[eight_32_3], max(-parted_4_0[eight_32_3], max(parted_4_0[eight_32_4], max(-parted_4_0[eight_32_4], max(parted_4_0[eight_32_5], max(-parted_4_0[eight_32_5], max(parted_4_0[eight_32_6], max(-parted_4_0[eight_32_6], max(parted_4_0[eight_32_7], -parted_4_0[eight_32_7]))))))))))))))))
+want parted_4_0_shared = power(max(max(parted_4_0_eight[then_32_32_0], max(parted_4_0_eight[then_32_32_1], max(parted_4_0_eight[then_32_32_2], parted_4_0_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want parted_4_0_codes = quarter(parted_4_0 / parted_4_0_shared[shared_32_32])
+parted_4_0_rounded = parted_4_0_codes * parted_4_0_shared[shared_32_32]
+parted_4_1 = matrix_product(back_4_rounded[64 to 128], part_4_1)
+parted_4_1_eight = single(max(parted_4_1[eight_32_0], max(-parted_4_1[eight_32_0], max(parted_4_1[eight_32_1], max(-parted_4_1[eight_32_1], max(parted_4_1[eight_32_2], max(-parted_4_1[eight_32_2], max(parted_4_1[eight_32_3], max(-parted_4_1[eight_32_3], max(parted_4_1[eight_32_4], max(-parted_4_1[eight_32_4], max(parted_4_1[eight_32_5], max(-parted_4_1[eight_32_5], max(parted_4_1[eight_32_6], max(-parted_4_1[eight_32_6], max(parted_4_1[eight_32_7], -parted_4_1[eight_32_7]))))))))))))))))
+want parted_4_1_shared = power(max(max(parted_4_1_eight[then_32_32_0], max(parted_4_1_eight[then_32_32_1], max(parted_4_1_eight[then_32_32_2], parted_4_1_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want parted_4_1_codes = quarter(parted_4_1 / parted_4_1_shared[shared_32_32])
+parted_4_1_rounded = parted_4_1_codes * parted_4_1_shared[shared_32_32]
+a4_out = matrix_product(parted_4_0_rounded, to_width_4_0) + matrix_product(parted_4_1_rounded, to_width_4_1)
 a4_0 = a4_takes[0 to 1] * a4_out + a4_table_5[0 to 1] * e3_0 + a4_table_5[4 to 5] * e3_1 + a4_table_5[8 to 9] * e3_2 + a4_table_5[12 to 13] * e3_3
 a4_1 = a4_takes[1 to 2] * a4_out + a4_table_5[1 to 2] * e3_0 + a4_table_5[5 to 6] * e3_1 + a4_table_5[9 to 10] * e3_2 + a4_table_5[13 to 14] * e3_3
 a4_2 = a4_takes[2 to 3] * a4_out + a4_table_5[2 to 3] * e3_0 + a4_table_5[6 to 7] * e3_1 + a4_table_5[10 to 11] * e3_2 + a4_table_5[14 to 15] * e3_3
@@ -531,14 +785,28 @@ e4_table_4 = single(e4_table_3 / (e4_table_3[across_0] + e4_table_3[across_1] + 
 e4_table_5 = single(e4_table_4 / (e4_table_4[down_0] + e4_table_4[down_1] + e4_table_4[down_2] + e4_table_4[down_3] + 0.000001))
 e4_mixed = a4_reads[0 to 1] * a4_0 + a4_reads[1 to 2] * a4_1 + a4_reads[2 to 3] * a4_2 + a4_reads[3 to 4] * a4_3
 e4_in = rms_norm(e4_mixed, e4_norm, floor = 0.00000000000000000001)
+e4_in_eight = single(max(e4_in[eight_32_0], max(-e4_in[eight_32_0], max(e4_in[eight_32_1], max(-e4_in[eight_32_1], max(e4_in[eight_32_2], max(-e4_in[eight_32_2], max(e4_in[eight_32_3], max(-e4_in[eight_32_3], max(e4_in[eight_32_4], max(-e4_in[eight_32_4], max(e4_in[eight_32_5], max(-e4_in[eight_32_5], max(e4_in[eight_32_6], max(-e4_in[eight_32_6], max(e4_in[eight_32_7], -e4_in[eight_32_7]))))))))))))))))
+want e4_in_shared = power(max(max(e4_in_eight[then_32_32_0], max(e4_in_eight[then_32_32_1], max(e4_in_eight[then_32_32_2], e4_in_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want e4_in_codes = quarter(e4_in / e4_in_shared[shared_32_32])
+e4_in_rounded = e4_in_codes * e4_in_shared[shared_32_32]
 raw_notes_4 = matrix_product(e4_in, to_notes_4)
 notes_4 = single(sqrt(max(raw_notes_4, 0) + log(1 + exp(-max(raw_notes_4, -raw_notes_4)))))
-experts_4 = choose(single(notes_4 + notes_base_4), all_experts, count = 2)
+want experts_4 = choose(single(notes_4 + notes_base_4), all_experts, count = 2)
 share_4 = single(notes_4[experts_4] / sum(notes_4[experts_4]) * 1.5)
-inside_4 = matrix_product(e4_in[rows repeated 2], first_4_of_experts[rows experts_4 by 64], matrices = 2)
-from_experts_4 = mix(matrix_product((-max(-inside_4[0 to 32], -0.5)) / (1 + exp(-(-max(-inside_4[0 to 32], -0.5)))) * max(-0.5, -max(-inside_4[32 to 64], -0.5)), second_4_of_experts[rows experts_4 by 32], matrices = 2), share_4)
-shared_4 = matrix_product(e4_in, first_4_of_all)
-e4_out = from_experts_4 + matrix_product((-max(-shared_4[0 to 32], -0.5)) / (1 + exp(-(-max(-shared_4[0 to 32], -0.5)))) * max(-0.5, -max(-shared_4[32 to 64], -0.5)), second_4_of_all)
+inside_4 = matrix_product(e4_in_rounded[rows repeated 2], first_4_of_experts[rows experts_4 by 64], matrices = 2)
+bent_4 = (-max(-inside_4[0 to 32], -0.5)) / (1 + exp(-(-max(-inside_4[0 to 32], -0.5)))) * max(-0.5, -max(-inside_4[32 to 64], -0.5)) * share_4[rows repeated 2][chosen_expert]
+shared_4 = matrix_product(e4_in_rounded, first_4_of_all)
+shared_bent_4 = (-max(-shared_4[0 to 32], -0.5)) / (1 + exp(-(-max(-shared_4[0 to 32], -0.5)))) * max(-0.5, -max(-shared_4[32 to 64], -0.5))
+bent_4_eight = single(max(bent_4[eight_32_0], max(-bent_4[eight_32_0], max(bent_4[eight_32_1], max(-bent_4[eight_32_1], max(bent_4[eight_32_2], max(-bent_4[eight_32_2], max(bent_4[eight_32_3], max(-bent_4[eight_32_3], max(bent_4[eight_32_4], max(-bent_4[eight_32_4], max(bent_4[eight_32_5], max(-bent_4[eight_32_5], max(bent_4[eight_32_6], max(-bent_4[eight_32_6], max(bent_4[eight_32_7], -bent_4[eight_32_7]))))))))))))))))
+want bent_4_shared = power(max(max(bent_4_eight[then_32_32_0], max(bent_4_eight[then_32_32_1], max(bent_4_eight[then_32_32_2], bent_4_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want bent_4_codes = quarter(bent_4 / bent_4_shared[shared_32_32])
+bent_4_rounded = bent_4_codes * bent_4_shared[shared_32_32]
+shared_bent_4_eight = single(max(shared_bent_4[eight_32_0], max(-shared_bent_4[eight_32_0], max(shared_bent_4[eight_32_1], max(-shared_bent_4[eight_32_1], max(shared_bent_4[eight_32_2], max(-shared_bent_4[eight_32_2], max(shared_bent_4[eight_32_3], max(-shared_bent_4[eight_32_3], max(shared_bent_4[eight_32_4], max(-shared_bent_4[eight_32_4], max(shared_bent_4[eight_32_5], max(-shared_bent_4[eight_32_5], max(shared_bent_4[eight_32_6], max(-shared_bent_4[eight_32_6], max(shared_bent_4[eight_32_7], -shared_bent_4[eight_32_7]))))))))))))))))
+want shared_bent_4_shared = power(max(max(shared_bent_4_eight[then_32_32_0], max(shared_bent_4_eight[then_32_32_1], max(shared_bent_4_eight[then_32_32_2], shared_bent_4_eight[then_32_32_3]))), 0.0001) * 1.5 / 448)
+want shared_bent_4_codes = quarter(shared_bent_4 / shared_bent_4_shared[shared_32_32])
+shared_bent_4_rounded = shared_bent_4_codes * shared_bent_4_shared[shared_32_32]
+from_experts_4 = mix(matrix_product(bent_4_rounded, second_4_of_experts[rows experts_4 by 32], matrices = 2), ones)
+e4_out = from_experts_4 + matrix_product(shared_bent_4_rounded, second_4_of_all)
 e4_0 = e4_takes[0 to 1] * e4_out + e4_table_5[0 to 1] * a4_0 + e4_table_5[4 to 5] * a4_1 + e4_table_5[8 to 9] * a4_2 + e4_table_5[12 to 13] * a4_3
 e4_1 = e4_takes[1 to 2] * e4_out + e4_table_5[1 to 2] * a4_0 + e4_table_5[5 to 6] * a4_1 + e4_table_5[9 to 10] * a4_2 + e4_table_5[13 to 14] * a4_3
 e4_2 = e4_takes[2 to 3] * e4_out + e4_table_5[2 to 3] * a4_0 + e4_table_5[6 to 7] * a4_1 + e4_table_5[10 to 11] * a4_2 + e4_table_5[14 to 15] * a4_3

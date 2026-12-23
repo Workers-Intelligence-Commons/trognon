@@ -66,6 +66,7 @@ A new record starts from [template.md](template.md).
 | [0044](0044-a-value-says-how-its-numbers-are-stored.md) | A value says how its numbers are stored |
 | [0045](0045-an-agent-tells-its-user-before-it-weakens-a-test.md) | An agent tells its user before it weakens a test |
 | [0046](0046-nothing-is-added-when-what-exists-can-do-the-work.md) | Nothing is added when what exists can do the work |
+| [0047](0047-a-result-can-be-stored-in-8-or-4-bits.md) | A result can be stored in 8 or 4 bits |
 
 ## Open questions
 

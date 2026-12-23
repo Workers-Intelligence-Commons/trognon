@@ -1,9 +1,10 @@
 //! The references of all the operations, applied to a whole program.
 
 use super::{EXACT, Expected, wide};
+use std::collections::BTreeMap;
 use trognon_gen::{
     operation::Role,
-    program::{Applied, Columns, Program, Rows, View},
+    program::{Applied, Columns, Id, Program, Rows, View},
     schedule::{Kind, SHARED},
     text::Expression,
 };
@@ -11,7 +12,7 @@ use trognon_spec::{
     attention::attention_reference,
     choice::{choice_reference, sum_reference},
     dot::dot_reference,
-    formats::{eighth, power, quarter},
+    formats::{eighth, nearest_eighth, nearest_power, nearest_quarter, power, quarter},
     formula::formula_reference,
     linear_attention::{Correction, Token, linear_attention_reference},
     rms_norm::rms_norm_reference,
@@ -79,25 +80,47 @@ fn read_from(
     ports.map(read).collect()
 }
 
+/// The number that a code stands for. Nothing for a code that holds no number, and for the types
+/// whose numbers are not codes.
+pub fn number_of(kind: Kind, code: u8) -> Option<f64> {
+    match kind {
+        Kind::Quarter => quarter(code),
+        Kind::Eighth => Some(eighth(code)),
+        Kind::Power => power(code),
+        _ => None,
+    }
+}
+
+/// The code of the number of this type that is the nearest to `x`.
+pub fn code_of(kind: Kind, x: f64) -> u8 {
+    match kind {
+        Kind::Quarter => nearest_quarter(x),
+        Kind::Eighth => nearest_eighth(x),
+        Kind::Power => nearest_power(x),
+        _ => panic!("{} numbers are not codes", kind.name()),
+    }
+}
+
 /// The numbers that a program gives. Those of 8 and 4 bits come as codes, and leave multiplied by
-/// their powers of two.
+/// their powers of two, when they have some.
 pub fn given_numbers(program: &Program, given: &[Vec<f32>]) -> Vec<Vec<f64>> {
     let mut all: Vec<Vec<f64>> = vec![vec![]; program.values.len()];
     for (id, numbers) in program.given.iter().zip(given) {
         all[*id] = wide(numbers);
     }
     for id in &program.given {
-        let value = &program.values[*id];
-        let Some(powers) = &value.scaled else {
-            continue;
-        };
-        let powers = all[program.named(powers).unwrap()].clone();
-        for (i, x) in all[*id].iter_mut().enumerate() {
-            let number = match value.kind {
-                Kind::Quarter => quarter(*x as u8).unwrap(),
-                _ => eighth(*x as u8),
-            };
-            *x = number * power(powers[i / SHARED as usize] as u8).unwrap();
+        let kind = program.values[*id].kind;
+        if kind.is_code() {
+            all[*id]
+                .iter_mut()
+                .for_each(|x| *x = number_of(kind, *x as u8).unwrap());
+        }
+    }
+    for id in &program.given {
+        if let Some(powers) = &program.values[*id].scaled {
+            let powers = all[program.named(powers).unwrap()].clone();
+            let numbers = all[*id].iter_mut().enumerate();
+            numbers.for_each(|(i, x)| *x *= powers[i / SHARED as usize]);
         }
     }
     all
@@ -111,7 +134,8 @@ pub fn reference(
     given: &[Vec<f32>],
     stored: impl Fn(Kind, f64) -> f64,
 ) -> Vec<Vec<f64>> {
-    let all = calculated(program, given, stored, false).into_iter();
+    let no_error = |_, all: &[Expected]| vec![0.0; all.len()];
+    let all = calculated(program, given, stored, no_error, &BTreeMap::new()).into_iter();
     all.map(|v| v.into_iter().map(|x| x.result).collect())
         .collect()
 }
@@ -124,16 +148,40 @@ pub fn expected(
     given: &[Vec<f32>],
     stored: impl Fn(Kind, f64) -> f64,
 ) -> Vec<Vec<Expected>> {
-    calculated(program, given, stored, true)
+    let errors = |kind, all: &[Expected]| all.iter().map(|x| error(kind, x)).collect();
+    calculated(program, given, stored, errors, &BTreeMap::new())
 }
 
-/// What `reference` and `expected` share. With `counts_errors`, the accepted error of a formula also
-/// holds those of the operations before it.
+/// The program by the references, where the lines that follow a value of `seen` read its numbers
+/// from `seen`. A tiny error can change a code or a choice, and then everything after it.
+///
+/// Gives all the values as the references calculate them, those of `seen` too, so that the caller
+/// can judge these. In the accepted error of a formula, each number that an operation wrote before
+/// can be wrong by `share` of the size of its value. Codes and whole numbers count as exact.
+pub fn following(
+    program: &Program,
+    given: &[Vec<f32>],
+    stored: impl Fn(Kind, f64) -> f64,
+    share: f64,
+    seen: &BTreeMap<Id, Vec<f64>>,
+) -> Vec<Vec<Expected>> {
+    let errors = |kind: Kind, all: &[Expected]| {
+        let squares: f64 = all.iter().map(|x| x.result * x.result).sum();
+        let size = (squares / all.len() as f64).sqrt();
+        let is_stored = kind.is_code() || kind == Kind::Whole;
+        vec![if is_stored { 0.0 } else { share * size }; all.len()]
+    };
+    calculated(program, given, stored, errors, seen)
+}
+
+/// What the functions above share. `left` says how far each number of a value may already be from the
+/// right one when a formula reads it.
 fn calculated(
     program: &Program,
     given: &[Vec<f32>],
     stored: impl Fn(Kind, f64) -> f64,
-    counts_errors: bool,
+    left: impl Fn(Kind, &[Expected]) -> Vec<f64>,
+    seen: &BTreeMap<Id, Vec<f64>>,
 ) -> Vec<Vec<Expected>> {
     let mut all = given_numbers(program, given);
     let given = |numbers: &Vec<f64>| numbers.iter().map(|x| exact(*x)).collect();
@@ -147,8 +195,11 @@ fn calculated(
         for (port, mut made) in written.zip(made) {
             let id = applied.values[port];
             let kind = program.values[id].kind;
-            made.iter_mut()
-                .for_each(|x| x.result = stored(kind, x.result));
+            // `calculate` has already rounded the numbers of 8 and 4 bits to their format.
+            if !kind.is_code() {
+                made.iter_mut()
+                    .for_each(|x| x.result = stored(kind, x.result));
+            }
             let view = &applied.views[port];
             if view.is_whole() {
                 found[id] = made;
@@ -161,9 +212,11 @@ fn calculated(
                     found[id][at] = x;
                 }
             }
-            all[id] = found[id].iter().map(|x| x.result).collect();
-            let left = |x| if counts_errors { error(kind, x) } else { 0.0 };
-            errors[id] = found[id].iter().map(left).collect();
+            all[id] = match seen.get(&id) {
+                Some(seen) => seen.clone(),
+                None => found[id].iter().map(|x| x.result).collect(),
+            };
+            errors[id] = left(kind, &found[id]);
         }
     }
     found
@@ -179,15 +232,14 @@ fn error(kind: Kind, x: &Expected) -> f64 {
         // Too large for 16 bits when it goes through memory, so nothing can be asked.
         Kind::Half if !(x.result.abs() + x.tolerance <= 65000.0) => f64::INFINITY,
         Kind::Half => x.tolerance + tolerance::stored(F16, x.result),
+        // 16 bits hold these numbers exactly.
+        Kind::Quarter | Kind::Eighth => x.tolerance,
         _ => x.tolerance + tolerance::stored(F32, x.result),
     }
 }
 
 fn exact(result: f64) -> Expected {
-    Expected {
-        result,
-        tolerance: EXACT,
-    }
+    Expected::new(result, EXACT)
 }
 
 /// The results of one operation on what it reads, each with the error accepted from a kernel, in
@@ -202,20 +254,16 @@ fn calculate(
     let rows = |port: usize| read[port].clone();
     let row = |port: usize| read[port][0].len();
     let size = |name: &str| -> usize { applied.sizes[name].parse().unwrap() };
-    let dot = |a: &Vec<f64>, b: &Vec<f64>| Expected {
-        result: dot_reference(a, b),
-        tolerance: tolerance::dot(F32, a, b),
-    };
+    let dot =
+        |a: &Vec<f64>, b: &Vec<f64>| Expected::new(dot_reference(a, b), tolerance::dot(F32, a, b));
     // Where the operation does not say what the result is.
-    let nothing = || Expected {
-        result: f64::NAN,
-        tolerance: f64::INFINITY,
-    };
+    let nothing = || Expected::new(f64::NAN, f64::INFINITY);
     match &applied.operation.name[..] {
         "formula" | "sum" => {
             let own = applied.operation.formula.as_ref().unwrap();
             let formula = own.formula.with(&|n| n.parse::<f64>().unwrap());
             let result = ports.last().unwrap();
+            let result_kind = result.kind;
             let size = |e: &Expression| e.size(&applied.sizes).unwrap() as usize;
             let across = own.added.map_or(size(&result.row), |a| a as usize);
             let numbers = (0..across * size(&result.rows)).map(|i| {
@@ -233,19 +281,29 @@ fn calculate(
                     return nothing();
                 };
                 let tolerance = tolerance::formula(F32, &formula, &numbers, &errors, result);
-                match result.is_nan() || tolerance.is_nan() {
-                    true => nothing(),
-                    false => Expected { result, tolerance },
+                if result.is_nan() || tolerance.is_nan() {
+                    return nothing();
+                }
+                if !result_kind.is_code() {
+                    return Expected::new(result, tolerance);
+                }
+                let near =
+                    |x: f64| number_of(result_kind, code_of(result_kind, x)).expect("a number");
+                let right = near(result);
+                let (low, high) = tolerance::nearest(near, result, tolerance);
+                Expected {
+                    between: Some((low, high)),
+                    ..Expected::new(right, (right - low).max(high - right))
                 }
             });
             let numbers: Vec<Expected> = numbers.collect();
             let sum = |row: &[Expected]| {
                 let numbers = row.iter().map(|x| x.result).collect();
                 let errors: Vec<f64> = row.iter().map(|x| x.tolerance).collect();
-                Expected {
-                    result: sum_reference(&numbers),
-                    tolerance: tolerance::sum_of(F32, &numbers, &errors),
-                }
+                Expected::new(
+                    sum_reference(&numbers),
+                    tolerance::sum_of(F32, &numbers, &errors),
+                )
             };
             vec![match own.added {
                 Some(_) => numbers.chunks(across).map(sum).collect(),
@@ -287,10 +345,10 @@ fn calculate(
                 let heads = queries.chunks(key).flat_map(|q| {
                     let number = |i: usize| {
                         let (q, column) = (q.to_vec(), column(i));
-                        Expected {
-                            result: attention_reference(&q, &keys, &column),
-                            tolerance: tolerance::attention(F32, &q, &keys, &column),
-                        }
+                        Expected::new(
+                            attention_reference(&q, &keys, &column),
+                            tolerance::attention(F32, &q, &keys, &column),
+                        )
                     };
                     (0..row(2)).map(number).collect::<Vec<_>>()
                 });
@@ -316,7 +374,7 @@ fn calculate(
                 let results = rms_norm_reference(&x, scale, floor);
                 let tolerances = tolerance::rms_norm(F32, &x, scale, floor, &vec![0.0; group]);
                 let both = results.into_iter().zip(tolerances);
-                let both = both.map(|(result, tolerance)| Expected { result, tolerance });
+                let both = both.map(|(result, tolerance)| Expected::new(result, tolerance));
                 both.collect::<Vec<_>>()
             });
             vec![groups.collect()]
@@ -362,15 +420,12 @@ fn calculate(
                 kept.extend(
                     state
                         .into_iter()
-                        .map(|result| Expected { result, tolerance }),
+                        .map(|result| Expected::new(result, tolerance)),
                 );
             }
             let result = (0..queries.len() * states).map(|i| {
                 let (results, tolerances) = &columns[i % states];
-                Expected {
-                    result: results[i / states],
-                    tolerance: tolerances[i / states],
-                }
+                Expected::new(results[i / states], tolerances[i / states])
             });
             vec![kept, result.collect()]
         }

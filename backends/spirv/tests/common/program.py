@@ -22,8 +22,14 @@ class Text:
         runs = [x if x.ndim == 2 else x.reshape(1, -1) for x in runs]
         rows, row = runs[0].shape
         self.gives.append(f"give {name} {kind} {row} x {rows}" + (f" below {below}" if below else ""))
-        dtype = {"half": torch.float16, "single": torch.float32, "whole": torch.int32}[kind]
-        self.numbers.append((name, each, [x.to(dtype).contiguous().numpy().tobytes() for x in runs]))
+        dtype = {"half": torch.float16, "single": torch.float32, "whole": torch.int32}.get(kind)
+        if dtype:
+            numbers = [x.to(dtype).contiguous().numpy().tobytes() for x in runs]
+        else:
+            # A value of 8 or 4 bits is only given zeros. The program writes its other numbers.
+            assert not any(x.any() for x in runs)
+            numbers = [bytes((x.numel() * {"quarter": 8, "eighth": 4}[kind] + 7) // 8) for x in runs]
+        self.numbers.append((name, each, numbers))
 
     def add(self, layer, i):
         """Adds the lines of layer `i`. Its names change, so that two layers never use the same one.

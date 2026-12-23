@@ -82,8 +82,8 @@ pub enum Kind {
     Whole,
     /// Numbers of 16 bits.
     Half,
-    /// Numbers of 8 bits. Each group of [`SHARED`] numbers shares a power of two. Kernels only read
-    /// them, as numbers that 16 bits can hold.
+    /// Numbers of 8 bits. Each group of [`SHARED`] numbers can share a power of two. Kernels read
+    /// them as numbers that 16 bits can hold.
     Quarter,
     /// The same with 4 bits.
     Eighth,
@@ -110,12 +110,13 @@ impl Kind {
     pub fn read_as(self) -> Kind {
         match self {
             Kind::Quarter | Kind::Eighth => Kind::Half,
+            Kind::Power => Kind::Single,
             kind => kind,
         }
     }
 
-    /// Whether its numbers have to be multiplied by a power of two.
-    pub fn is_scaled(self) -> bool {
+    /// Whether memory holds codes, which kernels receive as numbers of another type.
+    pub fn is_code(self) -> bool {
         self.read_as() != self
     }
 
@@ -151,7 +152,7 @@ pub struct Value<N = u32> {
     pub row: N,
     /// Whole numbers are all below this one.
     pub below: Option<N>,
-    /// The name of the value that holds its powers of two, when it needs some.
+    /// The name of the value that holds its powers of two, when it has some.
     pub scaled: Option<String>,
 }
 
@@ -649,8 +650,8 @@ impl<N: Size> Schedule<N> {
             }
         };
         let below = line.is("below").then(|| N::read(line)).transpose()?;
-        let scaled = if kind.is_scaled() {
-            line.expect("scaled")?;
+        let can_be_scaled = matches!(kind, Kind::Quarter | Kind::Eighth);
+        let scaled = if can_be_scaled && line.is("scaled") {
             line.expect("by")?;
             let powers = line.name()?;
             self.value(&powers)?;

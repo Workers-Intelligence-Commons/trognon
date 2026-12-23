@@ -311,9 +311,7 @@ pub fn write(known: &Known, schedule: &Schedule, features: &[&str]) -> Result<St
     for name in &names {
         writeln!(code, "uint i_{name};").unwrap();
     }
-    if schedule.values.iter().any(|v| v.kind.is_scaled()) {
-        code.push_str(access::CODES);
-    }
+    code.push_str(&access::codes(schedule));
     for link in &schedule.links {
         code.push_str(&access::functions(schedule, link, halves));
     }

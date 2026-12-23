@@ -328,7 +328,7 @@ impl Kernel {
         let value = |name: &str| program.values[applied.values[port(name)]].name.clone();
         let plain = |port: usize| {
             let value = &program.values[applied.values[port]];
-            value.scaled.is_none() && value.row.is_multiple_of(4) && applied.views[port].is_whole()
+            !value.kind.is_code() && value.row.is_multiple_of(4) && applied.views[port].is_whole()
         };
         if (0..ports.len()).any(|p| !plain(p) && self.takes_memory(&ports[p].name)) {
             return vec![];

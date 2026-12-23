@@ -11,7 +11,9 @@
 //!
 //! `y = x / (1 + exp(-x))` is a formula, calculated on each number. Its values have the same size,
 //! except that a single row serves for every row, and a single number in a row for the whole row.
-//! A formula gives `half` numbers, or `single` ones with `single( )` around it.
+//! A formula gives `half` numbers, or `single` ones with `single( )` around it. `quarter( )`,
+//! `eighth( )` and `power( )` store the nearest number of their format instead (ADR 0047). The
+//! lines after read the stored numbers.
 //!
 //! `give chosen whole 10 x 4 below 512` is a value of whole numbers, from 0 to 511, which say
 //! places in other values. Operations and formulas can read a value in other ways than whole:
@@ -32,12 +34,12 @@
 //! outside. The other rows stay as they are, and the lines after it read the changed value. Two
 //! places must not be the same. Trognon does not check it.
 //!
-//! `give right eighth 64 x 1024 scaled by powers` is a value of numbers of 4 bits, and `quarter`
-//! stands for numbers of 8 bits. `give powers power 2 x 1024`, on a line before, holds one power
-//! of two for each group of 32 numbers that follow one another in a row. An operation or a
-//! formula that reads `half` numbers can read such a value. Each number is then multiplied by its
-//! power, which gives a `half` number. The number of numbers in a row must be a
-//! multiple of 32.
+//! `give right eighth 64 x 1024` is a value of numbers of 4 bits, and `quarter` stands for numbers
+//! of 8 bits. Operations read them as `half` numbers. With `scaled by powers` at the end of the
+//! line, each number is first multiplied by a power of two. `give powers power 2 x 1024`, on a line
+//! before, holds one power for each group of 32 numbers that follow one another in a row. The number
+//! of numbers in a row must then be a multiple of 32. Operations read `power` numbers as `single`
+//! numbers.
 //!
 //! In a formula, `sum(x)` is the sum of all the numbers of each row of `x`.
 //!
@@ -73,7 +75,7 @@ pub struct Value {
     pub rows: u32,
     /// Whole numbers are all below this one.
     pub below: Option<u32>,
-    /// The name of the value that holds its powers of two, when it needs some.
+    /// The name of the value that holds its powers of two, when it has some.
     pub scaled: Option<String>,
 }
 
@@ -391,7 +393,8 @@ impl Reader<'_> {
                 size(line)
             });
             let below = below.transpose()?;
-            let scaled = if kind.is_scaled() {
+            let can_be_scaled = matches!(kind, Kind::Quarter | Kind::Eighth);
+            let scaled = if can_be_scaled && line.is("scaled") {
                 if !row.is_multiple_of(SHARED) {
                     let many = Expected(format!("a row whose length is a multiple of {SHARED}"));
                     return Err(line.wrong(from..from + 1, many));
@@ -459,11 +462,11 @@ impl Reader<'_> {
     /// The name after `scaled by`, once its value is known to hold one power of two for each group
     /// of [`SHARED`] numbers that follow one another in a row.
     fn powers(&self, line: &mut Line, name: &str, [row, rows]: [u32; 2]) -> Result<String, Wrong> {
-        line.expect("scaled")?;
         line.expect("by")?;
         let words = line.at()..line.at() + 1;
         let powers = line.name()?;
-        let value = &self.program.values[self.value(&powers)?];
+        let id = self.value(&powers)?;
+        let value = &self.program.values[id];
         let operation = "scaled by".to_string();
         if value.kind != Kind::Power {
             let kind = WrongType {
@@ -490,6 +493,12 @@ impl Reader<'_> {
                 };
                 return Err(line.wrong(words, WrongSize { operation, size }));
             }
+        }
+        // What reads the scaled value also reads its powers, but does not name them. So powers that
+        // change could be read too early or too late.
+        if !self.program.given.contains(&id) || self.changed.contains(&id) {
+            let what = "a value that comes from outside and that no line changes";
+            return Err(line.wrong(words, Expected(what.to_string())));
         }
         Ok(powers)
     }
@@ -661,8 +670,12 @@ impl Reader<'_> {
         adds: bool,
     ) -> Result<(Vec<Id>, Vec<Id>), Wrong> {
         let start = line.at();
-        let single = !adds && line.then("(") && line.is("single");
-        if single {
+        let kinds = formula::KINDS.into_iter();
+        let stored = match !adds && line.then("(") {
+            true => kinds.into_iter().find(|k| line.is(k.name())),
+            false => None,
+        };
+        if stored.is_some() {
             line.expect("(")?;
         }
         let mut taken: Vec<Taken> = vec![];
@@ -681,9 +694,6 @@ impl Reader<'_> {
             if self.program.values[id].kind == Kind::Whole {
                 return Err(line.wrong(at..line.at(), WholeNumbers(named)));
             }
-            if self.program.values[id].kind == Kind::Power {
-                return Err(line.wrong(at..line.at(), Powers(named)));
-            }
             let view = self.view(line, id, at, line.at())?;
             let same = |t: &Taken| (t.0, t.1) == (id, view);
             Ok(taken.iter().position(same).unwrap_or_else(|| {
@@ -691,7 +701,7 @@ impl Reader<'_> {
                 taken.len() - 1
             }))
         })?;
-        if single || adds {
+        if stored.is_some() || adds {
             line.expect(")")?;
         }
         let all = start..line.at();
@@ -739,10 +749,9 @@ impl Reader<'_> {
             port(name, Role::Takes, value.kind.read_as(), size, value.below)
         });
         let mut ports: Vec<Port> = values.collect();
-        let kind = if single || adds {
-            Kind::Single
-        } else {
-            Kind::Half
+        let kind = match adds {
+            true => Kind::Single,
+            false => stored.unwrap_or(Kind::Half),
         };
         ports.push(port("result".to_string(), Role::Gives, kind, result, None));
         let operation = Operation {
@@ -1035,6 +1044,18 @@ impl Reader<'_> {
         })
     }
 
+    /// The powers of another value cannot change.
+    fn scales_nothing(&self, name: &str) -> Result<(), MistakeKind> {
+        let mut values = self.program.values.iter();
+        match values.find(|v| v.scaled.as_deref() == Some(name)) {
+            Some(scaled) => Err(Expected(format!(
+                "a value that does not scale `{}` in the place of `{name}`",
+                scaled.name
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// The value where the rows of a result go, which comes from outside.
     fn put(&mut self, result: Value, view: &View, taken: &[Id]) -> Result<Id, MistakeKind> {
         let id = self.value(&result.name)?;
@@ -1044,7 +1065,16 @@ impl Reader<'_> {
         if taken.contains(&id) {
             return Err(Overwritten(result.name));
         }
+        self.scales_nothing(&result.name)?;
         let before = &self.program.values[id];
+        // Trognon does not divide a result by powers, so it cannot go in a value that has some.
+        if before.scaled.is_some() {
+            let what = format!(
+                "a value without `scaled by` in the place of `{}`",
+                before.name
+            );
+            return Err(Expected(what));
+        }
         let [row, rows] = self
             .program
             .viewed(id, view)
@@ -1085,6 +1115,7 @@ impl Reader<'_> {
         if taken.contains(&id) {
             return Err(Overwritten(value.name));
         }
+        self.scales_nothing(&value.name)?;
         let before = &self.program.values[id];
         if *before != value {
             return Err(OtherPlace {

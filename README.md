@@ -18,7 +18,7 @@ give scale half 3072 x 1
 want result = rms_norm(mix(streams, weights), scale, floor = 0.000001)
 ```
 
-Here, `half` and `single` stand for numbers of 16 and 32 bits. The weights of a model can also be numbers of 8 or 4 bits, because many models are published with such weights. A size such as `3072 x 768` gives how many numbers a row holds, then how many rows there are.
+Here, `half` and `single` stand for numbers of 16 and 32 bits. Numbers can also have 8 or 4 bits, because many models are published with such weights. Some models, for example DeepSeek V4.1 Flash, also round some of their results to 8 or 4 bits. A size such as `3072 x 768` gives how many numbers a row holds, then how many rows there are.
 
 A program can also apply a calculation to each number of a value, such as an activation function. It writes this calculation as a formula, for example `y = x / (1 + exp(-x))`, and Trognon makes the kernel by itself.
 

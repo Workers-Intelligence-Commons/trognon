@@ -202,6 +202,13 @@ pub fn formula(
     (high - result).max(result - low)
 }
 
+/// The smallest and the largest number that a kernel may store, when what it calculates can be this
+/// far from `result`. `near` gives the number that is stored for a calculated one. It must never
+/// decrease when its input grows, because it is only applied to the two ends.
+pub fn nearest(near: impl Fn(f64) -> f64, result: f64, tolerance: f64) -> (f64, f64) {
+    (near(result - tolerance), near(result + tolerance))
+}
+
 fn span(format: Format, formula: &Formula<f64>, values: &[Span]) -> Span {
     match formula {
         Formula::Number(n) => Span(*n, *n).rounded(format, 1.0),

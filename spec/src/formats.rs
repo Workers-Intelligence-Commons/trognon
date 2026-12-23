@@ -28,3 +28,31 @@ pub fn eighth(code: u8) -> f64 {
 pub fn power(code: u8) -> Option<f64> {
     (code != 255).then(|| 2f64.powi(code as i32 - 127))
 }
+
+/// The code whose number is the nearest to `x`. When `x` is too large, it is the code of the largest
+/// number of the format, with the same sign. When two numbers are as near, the one whose code is
+/// even is chosen, as the standard says.
+pub fn nearest_quarter(x: f64) -> u8 {
+    nearest(x.clamp(-448.0, 448.0), 0..=255, |c| c % 2, quarter)
+}
+
+pub fn nearest_eighth(x: f64) -> u8 {
+    nearest(x.clamp(-6.0, 6.0), 0..=15, |c| c % 2, |c| Some(eighth(c)))
+}
+
+/// The same for powers of two, except that the smaller one is chosen when two are as near. A number
+/// that is not above zero gives the smallest power.
+pub fn nearest_power(x: f64) -> u8 {
+    nearest(x.clamp(0.0, 2f64.powi(127)), 0..=254, |_| 0, power)
+}
+
+fn nearest(
+    x: f64,
+    codes: std::ops::RangeInclusive<u8>,
+    tie: impl Fn(u8) -> u8,
+    number: impl Fn(u8) -> Option<f64>,
+) -> u8 {
+    let far = |c: u8| number(c).map(|n| (c, (n - x).abs(), tie(c)));
+    let closer = |a: &(u8, f64, u8), b: &(u8, f64, u8)| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2));
+    codes.filter_map(far).min_by(closer).expect("a code").0
+}

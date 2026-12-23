@@ -11,7 +11,7 @@ use trognon_gen::{
 /// The functions that turn codes into the numbers they stand for, one code at a time or four side
 /// by side. The smallest quarters, whose exponent is 0, follow another formula, so they are
 /// calculated apart.
-pub const CODES: &str = "vec4 of_quarters(uint codes) {
+const CODES: &str = "vec4 of_quarters(uint codes) {
     uvec4 code = uvec4(codes, codes >> 8, codes >> 16, codes >> 24) & 255u;
     vec4 size = uintBitsToFloat(((code & 127u) << 20) + 0x3c000000u);
     size = mix(size, vec4(code & 7u) / 512.0, lessThan(code & 127u, uvec4(8)));
@@ -22,6 +22,10 @@ vec4 of_eighths(uint codes) {
     vec4 size = vec4((uvec4(0xc8643210u) >> (4u * (code & 7u))) & 15u) * 0.5;
     return mix(size, -size, greaterThan(code, uvec4(7)));
 }
+vec4 of_powers(uint codes) {
+    uvec4 code = uvec4(codes, codes >> 8, codes >> 16, codes >> 24) & 255u;
+    return uintBitsToFloat(max(code << 23, uvec4(0x00400000u)));
+}
 float of_quarter(uint code) {
     uint size = code & 127u;
     float number = size < 8u ? float(size) / 512.0 : uintBitsToFloat((size << 20) + 0x3c000000u);
@@ -31,7 +35,61 @@ float of_eighth(uint code) {
     float number = float(0xc8643210u >> 4u * (code & 7u) & 15u) * 0.5;
     return uintBitsToFloat(floatBitsToUint(number) | (code & 8u) << 28);
 }
+float of_power(uint code) { return uintBitsToFloat(max(code << 23, 0x00400000u)); }
 ";
+
+/// The functions that give the codes of the nearest numbers, four side by side. When two numbers are
+/// as near, they choose the even code, or the smaller power. They do the rounding themselves,
+/// because not every card rounds in the same way.
+const TO_CODES: &str = "uvec4 trognon_even(vec4 x) {
+    uvec4 whole = uvec4(x);
+    vec4 rest = x - vec4(whole);
+    uvec4 odd = whole & 1u;
+    return whole + uvec4(greaterThan(rest, vec4(0.5))) + uvec4(equal(rest, vec4(0.5))) * odd;
+}
+uint to_quarters(vec4 x) {
+    vec4 size = min(abs(x), vec4(448.0));
+    uvec4 bits = floatBitsToUint(size);
+    uvec4 large = ((bits + 0x7ffffu + ((bits >> 20) & 1u)) >> 20) - 960u;
+    uvec4 code = mix(large, trognon_even(size * 512.0), lessThan(size, vec4(0.015625)));
+    code |= (floatBitsToUint(x) >> 24) & 128u;
+    return code.x | code.y << 8 | code.z << 16 | code.w << 24;
+}
+uint to_eighths(vec4 x) {
+    vec4 size = min(abs(x), vec4(6.0));
+    uvec4 bits = floatBitsToUint(size);
+    uvec4 large = ((bits + 0x1fffffu + ((bits >> 22) & 1u)) >> 22) - 252u;
+    uvec4 code = mix(large, trognon_even(size * 2.0), lessThan(size, vec4(1.0)));
+    code |= (floatBitsToUint(x) >> 28) & 8u;
+    return code.x | code.y << 4 | code.z << 8 | code.w << 12;
+}
+uint to_powers(vec4 x) {
+    uvec4 code = min((floatBitsToUint(max(x, vec4(0.0))) + 0x3fffffu) >> 23, uvec4(254u));
+    return code.x | code.y << 8 | code.z << 16 | code.w << 24;
+}
+";
+
+/// The word for these codes in the names of the functions above.
+fn word(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Quarter => "quarter",
+        Kind::Eighth => "eighth",
+        Kind::Power => "power",
+        _ => panic!("{} numbers are not codes", kind.name()),
+    }
+}
+
+/// The functions that the values of a schedule need for their codes.
+pub fn codes(schedule: &Schedule) -> String {
+    let is_code = |name: &str| find(schedule, name).kind.is_code();
+    let writes = schedule
+        .links
+        .iter()
+        .any(|l| l.changes && is_code(&l.value));
+    let reads = schedule.values.iter().any(|v| v.kind.is_code());
+    let some = |needed: bool, code| if needed { code } else { "" };
+    [some(reads, CODES), some(writes, TO_CODES)].concat()
+}
 
 fn find<'a>(schedule: &'a Schedule, name: &str) -> &'a Value {
     let mut values = schedule.values.iter();
@@ -76,7 +134,12 @@ fn element(schedule: &Schedule, value: &Value, halves: bool) -> (&'static str, u
     // Every card that Trognon accepts can have numbers of 16 bits in memory. Not every card can
     // have them in what threads keep.
     let small = halves || matches!(value.place, Place::Memory { .. });
-    match (value.kind, four) {
+    // Only memory holds codes. A group or a thread keeps the numbers that they stand for.
+    let kind = match value.place {
+        Place::Memory { .. } => value.kind,
+        _ => value.kind.read_as(),
+    };
+    match (kind, four) {
         (Kind::Half, true) if small && value.place != Place::Own => ("f16vec4", 4),
         (Kind::Half, false) if small => ("float16_t", 1),
         (Kind::Half | Kind::Single, true) => ("vec4", 4),
@@ -145,6 +208,13 @@ pub fn functions(schedule: &Schedule, link: &Link, halves: bool) -> String {
     let value = find(schedule, &link.value);
     let (kind, together) = element(schedule, value, halves);
     let own = value.place == Place::Own;
+    let is_memory = matches!(value.place, Place::Memory { .. });
+    let codes = is_memory && value.kind.is_code();
+    // Outside memory, a number is not a code, but it is rounded in the same way (ADR 0047).
+    let near = |x: &str| match value.kind.is_code() && !codes {
+        true => format!("of_{0}s(to_{0}s({x}))", word(value.kind)),
+        false => x.to_string(),
+    };
     let port = format!("{}_{}", link.kernel, link.port);
     let array = format!("v_{}", value.name);
     let of = |e: &Expression| expression(schedule, e);
@@ -186,10 +256,14 @@ pub fn functions(schedule: &Schedule, link: &Link, halves: bool) -> String {
             "uint {port}_at({taken}) {{ return {row} * {step}u + {column} / 4u; }}"
         ));
     }
-    // The power of two of a group of numbers.
+    // The multiplication by the power of two of a group, or nothing when the value has no powers.
     let power = |group: &str| {
-        let powers = value.scaled.as_deref().expect("a value with powers");
-        format!("uintBitsToFloat((v_{powers}[{group} / 4u] >> ({group} % 4u * 8u) & 255u) << 23)")
+        let Some(powers) = value.scaled.as_deref() else {
+            return String::new();
+        };
+        format!(
+            " * uintBitsToFloat((v_{powers}[{group} / 4u] >> ({group} % 4u * 8u) & 255u) << 23)"
+        )
     };
     let inside = limit.map_or(String::new(), |l| format!("if (i_{last} >= {l}u) return"));
     if !own {
@@ -201,16 +275,15 @@ pub fn functions(schedule: &Schedule, link: &Link, halves: bool) -> String {
         let place = format!("{row} * {}u + {column}", value.row);
         let bits = value.kind.bits();
         let one = match value.kind {
-            Kind::Quarter | Kind::Eighth => {
-                let word = if bits == 8 { "of_quarter" } else { "of_eighth" };
+            _ if codes => {
+                let word = word(value.kind);
                 let many = 32 / bits;
                 format!(
-                    "uint at = {place}; return {word}({array}[at / {many}u] >> (at % {many}u * {bits}u) & {}u) * {};",
+                    "uint at = {place}; return of_{word}({array}[at / {many}u] >> (at % {many}u * {bits}u) & {}u){};",
                     (1 << bits) - 1,
                     power(&format!("(at / {SHARED}u)"))
                 )
             }
-            Kind::Power => panic!("no kernel reads powers of two"),
             _ if together == 4 => {
                 format!("return vec4({array}[{row} * {step}u + {column} / 4u])[{column} % 4u];")
             }
@@ -235,8 +308,24 @@ pub fn functions(schedule: &Schedule, link: &Link, halves: bool) -> String {
             } else {
                 format!("{inside};")
             };
+            // Several threads can write in the same word, each its own bits.
+            let write = if codes {
+                let (many, word) = (32 / bits, word(value.kind));
+                format!(
+                    "uint at = {place}; uint from = at % {many}u * {bits}u; {}",
+                    bits_put(
+                        &format!("{array}[at / {many}u]"),
+                        &format!("{}u", (1 << bits) - 1),
+                        &format!("to_{word}s(vec4(x)) & {}u", (1 << bits) - 1)
+                    )
+                )
+            } else if value.kind.is_code() {
+                format!("{array}{at} = {to}({}.x);", near("vec4(x)"))
+            } else {
+                format!("{array}{at} = {to}(x);")
+            };
             line(format!(
-                "void {port}_put({taken}, {number} x) {{ {inside} {array}{at} = {to}(x); }}"
+                "void {port}_put({taken}, {number} x) {{ {inside} {write} }}"
             ));
         }
     }
@@ -259,7 +348,7 @@ pub fn functions(schedule: &Schedule, link: &Link, halves: bool) -> String {
     let zero = |name: &str| (name == last).then_some(Expression::Number(0));
     let start = link.at_column.put(&zero);
     let packs = own
-        || (together == 4 || value.kind.is_scaled() && value.row.is_multiple_of(4))
+        || (together == 4 || codes && value.row.is_multiple_of(4))
             && follows(&link.at_column, last)
             && by_four(&start)
             && !holds(&link.at_row, last);
@@ -270,17 +359,30 @@ pub fn functions(schedule: &Schedule, link: &Link, halves: bool) -> String {
         false => format!("{row} * {}u + {} / 4u + {t}", value.row / 4, of(&start)),
     };
     let four = |t: &str| match value.kind {
-        Kind::Quarter => format!(
-            "uint at = {}; x = of_quarters({array}[at]) * {};",
+        Kind::Quarter | Kind::Power if codes => format!(
+            "uint at = {}; x = of_{}s({array}[at]){};",
             place(t),
+            word(value.kind),
             power("(at / 8u)")
         ),
-        Kind::Eighth => format!(
-            "uint at = {}; x = of_eighths({array}[at / 2u] >> (at % 2u * 16u)) * {};",
+        Kind::Eighth if codes => format!(
+            "uint at = {}; x = of_eighths({array}[at / 2u] >> (at % 2u * 16u)){};",
             place(t),
             power("(at / 8u)")
         ),
         _ => format!("x = vec4({array}[{}]);", place(t)),
+    };
+    let four_put = |t: &str| match value.kind {
+        Kind::Quarter | Kind::Power if codes => {
+            format!("{array}[{}] = to_{}s(x);", place(t), word(value.kind))
+        }
+        // The other half of the word can belong to another thread.
+        Kind::Eighth if codes => format!(
+            "uint at = {}; uint from = at % 2u * 16u; {}",
+            place(t),
+            bits_put(&format!("{array}[at / 2u]"), "0xffffu", "to_eighths(x)")
+        ),
+        _ => format!("{array}[{}] = {kind}({});", place(t), near("x")),
     };
     let singles = |first: &str| {
         let one = |e| format!("{port}({})", before(&format!("{first} + {e}u")));
@@ -321,7 +423,7 @@ pub fn functions(schedule: &Schedule, link: &Link, halves: bool) -> String {
         ));
         if link.changes {
             let put = if packs && (here || uneven.is_none()) {
-                format!("{past} {array}[{}] = {kind}(x);", place("t"))
+                format!("{past} {}", four_put("t"))
             } else {
                 puts(&port, &before, "4u * t", "4u")
             };
@@ -366,13 +468,13 @@ pub fn functions(schedule: &Schedule, link: &Link, halves: bool) -> String {
             &format!("min(4u, count - 4u * {me})"),
         );
         let put = match (own, packs) {
-            (true, _) => format!("{array}[{kept}] = x;"),
+            (true, _) => format!("{array}[{kept}] = {};", near("x")),
             (_, true) => {
                 let end = uneven.filter(|_| !here);
                 let end = end.map_or(String::new(), |l| format!(" && first + 4u <= {l}"));
                 format!(
-                    "if (count % 4u == 0u{end}) {array}[{}] = {kind}(x); else {{ {few} }}",
-                    place(&t)
+                    "if (count % 4u == 0u{end}) {{ {} }} else {{ {few} }}",
+                    four_put(&t)
                 )
             }
             _ => few,
@@ -382,6 +484,12 @@ pub fn functions(schedule: &Schedule, link: &Link, halves: bool) -> String {
         ));
     }
     code
+}
+
+/// Replaces some bits of a word, from the bit `from`. Other threads can replace its other bits at the
+/// same time.
+fn bits_put(word: &str, mask: &str, bits: &str) -> String {
+    format!("atomicAnd({word}, ~({mask} << from)); atomicOr({word}, ({bits}) << from);")
 }
 
 /// Writes four numbers one by one. Those past the limit are lost.

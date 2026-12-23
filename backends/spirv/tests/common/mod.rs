@@ -93,6 +93,27 @@ pub const NUMBERS: [Numbers; 6] = [
 pub struct Expected {
     pub result: f64,
     pub tolerance: f64,
+    /// The smallest and the largest number accepted, for a number stored in 8 or 4 bits. One can be
+    /// further from the result than the other.
+    pub between: Option<(f64, f64)>,
+}
+
+impl Expected {
+    pub fn new(result: f64, tolerance: f64) -> Expected {
+        Expected {
+            result,
+            tolerance,
+            between: None,
+        }
+    }
+
+    /// Whether this number is accepted, or is at most `more` away from an accepted one.
+    pub fn accepts(&self, got: f64, more: f64) -> bool {
+        let tolerance = self.tolerance.max(0.0);
+        let around = (self.result - tolerance, self.result + tolerance);
+        let (low, high) = self.between.unwrap_or(around);
+        got >= low - more && got <= high + more
+    }
 }
 
 /// The tolerance of a number that is only copied, or that says a place.
@@ -113,18 +134,20 @@ pub fn judge_as(
     // From here on, a number is rounded to an infinite one.
     let too_large = format.largest * (1.0 + format.unit / 2.0);
     let mut count = 0;
-    for (i, Expected { result, tolerance }) in expected.into_iter().enumerate() {
+    for (i, expected) in expected.into_iter().enumerate() {
+        let Expected {
+            result, tolerance, ..
+        } = expected;
         count += 1;
         if result.is_nan() && tolerance == f64::INFINITY {
             continue;
         }
-        let far = got[i] as f64 - result;
         let good = if tolerance == EXACT {
-            far == 0.0 || got[i] as f64 == result
+            got[i] as f64 == result
         } else if got[i].is_infinite() {
             result.abs() + tolerance >= too_large && got[i].is_sign_positive() == (result > 0.0)
         } else {
-            far.abs() <= tolerance + stored(format, result)
+            expected.accepts(got[i] as f64, stored(format, result))
         };
         assert!(
             good,
@@ -381,7 +404,13 @@ impl Ready {
                 let numbers = memory[*id].read::<u32>();
                 numbers.into_iter().map(|n| n as f32).collect()
             }
-            _ => read_halves(&memory[*id]),
+            Kind::Half => read_halves(&memory[*id]),
+            kind => {
+                let value = &self.program.values[*id];
+                let mut numbers = decoded(kind, &memory[*id].read::<u8>());
+                numbers.truncate((value.row * value.rows) as usize);
+                numbers.iter().map(|x| *x as f32).collect()
+            }
         };
         self.program.results.iter().map(read).collect()
     }
@@ -409,11 +438,17 @@ impl Ready {
                         buffer.write(&numbers.iter().map(whole).collect::<Vec<u32>>());
                         Rc::new(buffer)
                     }
-                    // Each number given is a code.
-                    Kind::Quarter | Kind::Power => bytes_of(device, numbers.to_vec()),
+                    // Each number given is a code. An invalid number stands for what was never
+                    // written. It becomes the code 255, which holds no number, or the code 15 in 4
+                    // bits, where every code holds a number.
+                    Kind::Quarter | Kind::Power => {
+                        let code = |x: &f32| if x.is_nan() { 255.0 } else { *x };
+                        bytes_of(device, numbers.iter().map(code).collect())
+                    }
                     Kind::Eighth => {
-                        let two = numbers.as_chunks::<2>().0;
-                        bytes_of(device, two.iter().map(|[a, b]| a + 16.0 * b).collect())
+                        let code = |x: &f32| if x.is_nan() { 15.0 } else { *x };
+                        let two = |two: &[f32]| code(&two[0]) + 16.0 * two.get(1).map_or(0.0, code);
+                        bytes_of(device, numbers.chunks(2).map(two).collect())
                     }
                     _ => halves(device, numbers),
                 }
@@ -446,6 +481,18 @@ impl Ready {
             })
             .collect();
         device.plan(&launches.repeat(repeats)).unwrap()
+    }
+}
+
+/// The numbers that these codes stand for. A code that holds no number gives an invalid number.
+pub fn decoded(kind: Kind, bytes: &[u8]) -> Vec<f64> {
+    let number = |code| reference::number_of(kind, code).unwrap_or(f64::NAN);
+    match kind {
+        Kind::Eighth => {
+            let two = |b: &u8| [number(b & 15), number(b >> 4)];
+            bytes.iter().flat_map(two).collect()
+        }
+        _ => bytes.iter().map(|b| number(*b)).collect(),
     }
 }
 

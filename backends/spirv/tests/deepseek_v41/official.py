@@ -12,10 +12,9 @@ of the folder `qwen4`.
 
 The calculation is different from the official one in these points:
 
-- The kernels of the official code are made for graphics cards. Its attention and the calculation
-  that mixes the streams are written again here, from its file `kernel.py`.
-- The official code rounds some numbers to 8 or 4 bits during the calculation. These numbers are not
-  rounded here, because a program of Trognon cannot do it.
+- The kernels of the official code are made for graphics cards. Its attention, the calculation that
+  mixes the streams, the rounding of numbers to 8 and 4 bits, and the products of rounded numbers
+  are written again here, from its file `kernel.py`.
 - The official code can store weights in 8 or 4 bits. Here 16 bits hold every weight exactly.
 - The official code calculates in 16 and 32 bits. Here it calculates in 64 bits.
 - The official code finds, from the last tokens, which rows of its tables to read. Here these rows
@@ -34,7 +33,7 @@ sys.path.append(str(Path(__file__).parents[1] / "common"))
 from program import Text, half
 
 WIDTH, STREAMS, VOCABULARY, LENGTH = 32, 4, 64, 64
-HEADS, HEAD, TURNING, LOW, PARTS, PART_LOW, WINDOW = 4, 32, 8, 32, 2, 16, 8
+HEADS, HEAD, TURNING, LOW, PARTS, PART_LOW, WINDOW = 4, 32, 8, 32, 2, 32, 8
 SEARCH_HEADS, SEARCH_HEAD, FOUND, BLOCK, BLOCKS = 4, 32, 4, 4, 3
 EXPERTS, CHOSEN, HIDDEN, LIMIT, SCALE = 8, 2, 32, 0.5, 1.5
 ROUNDS, SMALL, FLOOR = 3, "0.000001", "0.00000000000000000001"
@@ -69,11 +68,55 @@ def mixes(x, scale, base, streams, rounds, floor):
     return before, after, between
 
 
+def nearest(x, largest, smallest_exponent, fraction):
+    """The number of a format that is the nearest to `x`. `largest` is the largest number of the
+    format, `smallest_exponent` the exponent of its smallest numbers, and `fraction` how many bits
+    follow the first one."""
+    x = x.clamp(-largest, largest)
+    exponent = torch.frexp(x)[1] - 1
+    step = 2.0 ** (exponent.clamp(min=smallest_exponent) - fraction)
+    return torch.round(x / step) * step
+
+
+QUARTER, EIGHTH = (448, -6, 3), (6, 0, 1)
+
+
+def divided(x, group, format, least, scale_of):
+    """Divides the numbers of each group by a number that the group shares, and rounds them to the
+    format. Returns the rounded numbers and the shared ones. The largest number of a group, without
+    its sign, counts as at least `least`. `scale_of` makes the shared number from this one divided by
+    the largest number of the format."""
+    groups = x.unflatten(-1, (-1, group))
+    scale = scale_of(groups.abs().amax(-1, keepdim=True).clamp(min=least) / format[0])
+    return nearest(groups / scale, *format), scale
+
+
+def power_above(x):
+    """The smallest power of two that is not below `x`, or 1 when `x` is 0."""
+    fraction, exponent = torch.frexp(x)
+    return 2.0 ** (exponent - (fraction == 0.5).long())
+
+
+def act_quant(x, group, scale_fmt=None, scale_dtype=None, inplace=False):
+    codes, scale = divided(x, group, QUARTER, 1e-4, power_above)
+    return x.copy_((codes * scale).flatten(-2)) if inplace else (codes, scale)
+
+
+def fp4_act_quant(x, group, inplace, scale_dtype=None):
+    of_quarters = lambda x: nearest(x, *QUARTER)
+    scale_of = power_above if scale_dtype is None else of_quarters
+    codes, scale = divided(x, group, EIGHTH, 0 if scale_dtype is None else 6 * 2**-9, scale_of)
+    return x.copy_((codes * scale).flatten(-2))
+
+
+def fp8_gemm(x, scale, weight, *_, **__):
+    return (x * scale).flatten(-2) @ weight.T
+
+
 def official_code(path):
-    """The official file, in 64 bits, with the calculations above and no rounding to 8 or 4 bits."""
-    same = lambda x, *_, **__: x
+    """The official file, in 64 bits, with the calculations above."""
     others = {
-        "kernel": dict(act_quant=same, fp4_act_quant=same, fp4_gemm=None, fp8_gemm=None,
+        "kernel": dict(act_quant=act_quant, fp4_act_quant=fp4_act_quant, fp4_gemm=None, fp8_gemm=fp8_gemm,
                        hc_split_sinkhorn=mixes, sparse_attn=attention),
         "image_processor": dict(IMAGE=0, IMAGE_END=0, IMAGE_NEW_LINE=0, IMAGE_START=0),
         "vision": dict(Aligner=None, ViT=None),
@@ -85,6 +128,10 @@ def official_code(path):
         sys.modules[name] = types.ModuleType(name)
         vars(sys.modules[name]).update(members)
     code = Path(path).read_text().replace("torch.float32", "torch.float64").replace(".float()", ".double()")
+    # The official code rounds the numbers that a weight of 8 or 4 bits multiplies. Here these
+    # weights are not in 8 or 4 bits, but the numbers are rounded in the same way.
+    code = code.replace("weight.dtype == torch.float8_e4m3fn", "hasattr(weight, 'scale')")
+    code = code.replace("weight.dtype == torch.float4_e2m1fn_x2", "False")
     module = sys.modules["official"] = types.ModuleType("official")
     exec(compile(code, path, "exec"), vars(module))
     return module
@@ -165,6 +212,19 @@ class Model(Text):
             for k in range(ratio if ratio > 1 else 0):
                 member = lambda r, f=rows, n=ratio, k=k: f(r)[:, None] * n + k
                 self.give(f"member_{ratio}_{k}", "whole", member, LENGTH)
+        # To find the largest number of each group that shares a number. `eight` gives the places of
+        # the numbers in each group of 8. `then` gives the places of these groups of 8 in each larger
+        # group. `shared` gives, for each number, the place of its larger group.
+        for width in [HEAD, HEADS * HEAD]:
+            for k in range(8):
+                self.give(f"eight_{width}_{k}", "whole", torch.arange(width // 8) * 8 + k, width)
+            for group in {HEAD: [16, 32], HEADS * HEAD: [32]}[width]:
+                for k in range(group // 8):
+                    self.give(f"then_{width}_{group}_{k}", "whole", torch.arange(width // group) * (group // 8) + k, width // 8)
+                self.give(f"shared_{width}_{group}", "whole", torch.arange(width) // group, width // group)
+        self.give("spread_shared", "whole", spread // 16, HEAD // 16)
+        self.give("chosen_expert", "whole", torch.arange(CHOSEN).repeat(tokens)[:, None], CHOSEN)
+        self.give("ones", "single", torch.ones(tokens, CHOSEN))
         self.give("token_rows", "whole", lambda r: self.now(r)[:, None], LENGTH)
         self.give("search_heads", "whole", torch.arange(SEARCH_HEADS).repeat(tokens, 1), SEARCH_HEADS)
         # For each number of the table that mixes the streams, the places of the numbers of the same
@@ -188,6 +248,31 @@ class Model(Text):
         self.give("started_blocks", "whole", lambda r: last(r)[:, None] + 1, blocks + 1)
         self.give("all_blocks", "whole", torch.full((tokens, 1), BLOCKS), BLOCKS + 1)
         self.give("all_experts", "whole", torch.full((tokens, 1), EXPERTS), EXPERTS + 1)
+
+    def codes(self, name, value, format, width=HEAD, group=32):
+        """Adds the lines that divide each group of numbers of `value` by a number that the group
+        shares, and store the results in 8 or 4 bits. `NAME_codes` holds the results, and
+        `NAME_shared` the shared numbers."""
+        largest = lambda all: all[0] if len(all) == 1 else f"max({all[0]}, {largest(all[1:])})"
+        eight = [f"{value}[eight_{width}_{k}]" for k in range(8)]
+        self.lines.append(f"{name}_eight = single({largest([f'{sign}{x}' for x in eight for sign in ['', '-']])})")
+        most = largest([f"{name}_eight[then_{width}_{group}_{k}]" for k in range(group // 8)])
+        # The power of two nearest to `x * 1.5` is the smallest one that is not below `x`.
+        shared = {
+            ("quarter", 32): f"power(max({most}, 0.0001) * 1.5 / 448)",
+            ("eighth", 32): f"power({most} * 1.5 / 6)",
+            ("eighth", 16): f"quarter(max({most}, {6 * 2**-9}) / 6)",
+        }[format, group]
+        self.lines += [
+            f"want {name}_shared = {shared}",
+            f"want {name}_codes = {format}({value} / {name}_shared[shared_{width}_{group}])",
+        ]
+
+    def round(self, value, format, width=HEAD):
+        """Adds the lines that round `value` as the official code does. `VALUE_rounded` holds the
+        rounded numbers."""
+        self.codes(value, value, format, width)
+        self.lines.append(f"{value}_rounded = {value}_codes * {value}_shared[shared_{width}_32]")
 
     def turn(self, value, other, cosines, sines, sign="+"):
         return f"{value} * {cosines} {sign} {value}[{other}] * {sines}"
@@ -241,22 +326,23 @@ class Model(Text):
         read the tables. It is given their rows as `features`."""
         self.give("features", "half", lambda r: features[self.now(r)])
         self.give("to_value", "half", weights["wkv.weight"][STREAMS * WIDTH :])
-        self.lines.append("value = matrix_product(features, to_value)")
+        self.round("features", "quarter")
+        self.lines.append("value = matrix_product(features_rounded, to_value)")
         for s in range(STREAMS):
             self.give(f"to_key_{s}", "half", weights["wkv.weight"][s * WIDTH : (s + 1) * WIDTH])
             self.give(f"query_scale_{s}", "half", weights["q_weight"][s])
             self.give(f"key_scale_{s}", "half", weights["k_weight"][s])
             size = f"max(match_{s}, -match_{s})"
             self.lines += [
-                f"match_{s} = single(sum(rms_norm(matrix_product(features, to_key_{s}), key_scale_{s}, floor = {FLOOR}) * rms_norm({streams}_{s}, query_scale_{s}, floor = {FLOOR})) / {WIDTH ** 0.5})",
+                f"match_{s} = single(sum(rms_norm(matrix_product(features_rounded, to_key_{s}), key_scale_{s}, floor = {FLOOR}) * rms_norm({streams}_{s}, query_scale_{s}, floor = {FLOOR})) / {WIDTH ** 0.5})",
                 f"root_{s} = single(match_{s} / max({size}, 0.000000000000000000000000000001) * sqrt(max({size}, {SMALL})))",
                 f"{name}_{s} = {streams}_{s} + value / (1 + exp(-root_{s}))",
             ]
 
     def memory(self, name, i, w):
         """Adds the lines that write the memory of layer `i`, which the layers after it can read too.
-        Every `ratio` tokens become one row in `memory`, and one row in `found`, which is used to
-        search the memory."""
+        Every `ratio` tokens become one row in `memory`, stored in 4 bits, with its shared numbers in
+        `memory_shared`. They also become one row in `found`, which is used to search the memory."""
         ratio, size = RATIOS[i], LENGTH // RATIOS[i]
         self.give(f"to_row_{i}", "half", w["compressor.wkv.weight"])
         self.give(f"row_scale_{i}", "half", w["compressor.norm.weight"])
@@ -276,14 +362,21 @@ class Model(Text):
         turned = lambda x: self.turn(x, "other", f"row_cosines_{ratio}", f"row_sines_{ratio}")
         self.give(f"to_found_{i}", "half", w["indexer.wk.weight"])
         self.give(f"found_scale_{i}", "half", w["indexer.k_norm.weight"])
-        self.give(f"memory_{i}", "half", torch.zeros(size, WIDE))
+        self.give(f"memory_{i}", "eighth", torch.zeros(size, HEAD))
+        self.give(f"memory_shared_{i}", "quarter", torch.zeros(size, HEAD // 16))
         self.give(f"found_{i}", "half", torch.zeros(size, SEARCH_HEAD))
         self.lines += [
             f"row_{i} = rms_norm({made}, row_scale_{i}, floor = {FLOOR})",
             f"new_found_{i} = rms_norm(matrix_product(row_{i}, to_found_{i}), found_scale_{i}, floor = {FLOOR})",
-            f"found_{i}[rows new_rows_{ratio}] = {turned(f'new_found_{i}')}",
+            f"turned_found_{i} = {turned(f'new_found_{i}')}",
             f"turned_row_{i} = {turned(f'row_{i}')}",
-            f"memory_{i}[rows new_rows_{ratio}] = turned_row_{i}[spread] * open",
+        ]
+        self.round(f"turned_found_{i}", "eighth")
+        self.codes(f"turned_row_{i}", f"turned_row_{i}", "eighth", group=16)
+        self.lines += [
+            f"found_{i}[rows new_rows_{ratio}] = turned_found_{i}_rounded * 1",
+            f"memory_{i}[rows new_rows_{ratio}] = eighth(turned_row_{i}_codes)",
+            f"memory_shared_{i}[rows new_rows_{ratio}] = quarter(turned_row_{i}_shared)",
         ]
 
     def search(self, name, i, w):
@@ -296,10 +389,13 @@ class Model(Text):
         repeated = lambda x: f"{x}[rows repeated {SEARCH_HEADS}]"
         turned = self.turn(f"search_{i}", "other", repeated("cosines_far"), repeated("sines_far"))
         self.lines += [
-            f"search_{i} = matrix_product({repeated(f'{name}_low')}, to_search_{i}[rows search_heads by {SEARCH_HEAD}], matrices = {SEARCH_HEADS * tokens})",
+            f"search_{i} = matrix_product({repeated(f'{name}_low_rounded')}, to_search_{i}[rows search_heads by {SEARCH_HEAD}], matrices = {SEARCH_HEADS * tokens})",
             f"turned_search_{i} = {turned}",
+        ]
+        self.round(f"turned_search_{i}", "eighth")
+        self.lines += [
             f"weights_{i} = single(matrix_product({name}_in, to_weights_{i}) / {(SEARCH_HEADS * SEARCH_HEAD) ** 0.5})",
-            f"scores_{i} = mix(max(0, matrix_product(turned_search_{i}, found_{source})), weights_{i})",
+            f"scores_{i} = mix(max(0, matrix_product(turned_search_{i}_rounded, found_{source})), weights_{i})",
         ]
         scores = f"scores_{i}"
         if i == BLOCK_LAYER:
@@ -308,9 +404,9 @@ class Model(Text):
                 best = f"max({best}, {scores}[in_block_{k}])"
             self.lines += [
                 f"block_scores = single({best} + last_block)",
-                f"best_blocks = choose(block_scores, started_blocks, count = {BLOCKS})",
+                f"want best_blocks = choose(block_scores, started_blocks, count = {BLOCKS})",
                 "kept_scores = single(block_scores[best_blocks])",
-                "lowest = choose(single(-kept_scores), all_blocks, count = 1)",
+                "want lowest = choose(single(-kept_scores), all_blocks, count = 1)",
                 "limit = single(kept_scores[lowest])",
             ]
         elif i > BLOCK_LAYER:
@@ -318,8 +414,8 @@ class Model(Text):
             huge = "1" + "0" * 30
             scores += f" - {huge} * max(0, limit - block_scores[block_of])"
         self.lines += [
-            f"best_{i} = choose(single({scores}), complete_{ratio}, count = {FOUND})",
-            f"near_{i}[rows chosen_rows_{i}] = memory_{source}[rows best_{i}]",
+            f"want best_{i} = choose(single({scores}), complete_{ratio}, count = {FOUND})",
+            f"near_{i}[rows chosen_rows_{i}] = memory_{source}[rows best_{i}][spread] * memory_shared_{source}[rows best_{i}][spread_shared] * open",
         ]
 
     def attention(self, i, w):
@@ -368,27 +464,35 @@ class Model(Text):
 
         def calculate(name):
             heads = lambda x: f"{x}_{kind}[in_head]"
-            self.lines.append(f"{name}_low = rms_norm(matrix_product({name}_in, to_low_{i}), low_scale_{i}, floor = {FLOOR})")
+            self.round(f"{name}_in", "quarter")
+            self.lines.append(f"{name}_low = rms_norm(matrix_product({name}_in_rounded, to_low_{i}), low_scale_{i}, floor = {FLOOR})")
+            self.round(f"{name}_low", "quarter")
             if i in MEMORY_LAYERS:
                 self.memory(name, i, w)
             if i in SEARCH_LAYERS:
                 self.search(name, i, w)
             table = f"near_{group}[rows read_{i}]"
             self.lines += [
-                f"queries_{i} = matrix_product({name}_low, to_queries_{i})",
+                f"queries_{i} = matrix_product({name}_low_rounded, to_queries_{i})",
                 f"turned_{i} = ({self.turn(f'queries_{i}', 'other_heads', heads('cosines'), heads('sines'))}) / {HEAD ** 0.5}",
-                f"keys_{i} = rms_norm(matrix_product({name}_in, to_keys_{i}), key_scale_of_{i}, floor = {FLOOR})",
+                f"keys_{i} = rms_norm(matrix_product({name}_in_rounded, to_keys_{i}), key_scale_of_{i}, floor = {FLOOR})",
                 f"turned_keys_{i} = {self.turn(f'keys_{i}', 'other', f'cosines_{kind}', f'sines_{kind}')}",
-                f"near_{group}[rows window_{i}] = turned_keys_{i}[spread] * open",
+            ]
+            self.round(f"turned_keys_{i}", "quarter")
+            self.lines += [
+                f"near_{group}[rows window_{i}] = turned_keys_{i}_rounded[spread] * open",
                 f"attended_{i} = attention(turned_{i}[spread_heads] * open_heads + sinks_{i}, {table}, {table}[0 to {HEAD}], filled_{i}, sets = {tokens})",
                 f"back_{i} = {self.turn(f'attended_{i}', 'other_heads', heads('cosines'), heads('sines'), '-')}",
             ]
+            self.round(f"back_{i}", "quarter", HEADS * HEAD)
             size = HEADS * HEAD // PARTS
             for g in range(PARTS):
                 cut = slice(g * PART_LOW, (g + 1) * PART_LOW)
                 self.give(f"part_{i}_{g}", "half", w["wo_a.weight"][cut])
                 self.give(f"to_width_{i}_{g}", "half", w["wo_b.weight"][:, cut])
-            out = lambda g: f"matrix_product(matrix_product(back_{i}[{g * size} to {(g + 1) * size}], part_{i}_{g}), to_width_{i}_{g})"
+                self.lines.append(f"parted_{i}_{g} = matrix_product(back_{i}_rounded[{g * size} to {(g + 1) * size}], part_{i}_{g})")
+                self.round(f"parted_{i}_{g}", "quarter")
+            out = lambda g: f"matrix_product(parted_{i}_{g}_rounded, to_width_{i}_{g})"
             self.lines.append(f"{name}_out = {total(out, PARTS)}")
 
         return calculate
@@ -411,15 +515,22 @@ class Model(Text):
         def calculate(name):
             note = f"raw_notes_{i}"
             each = f"matrices = {tokens * CHOSEN}"
+            self.round(f"{name}_in", "quarter")
             self.lines += [
                 f"{note} = matrix_product({name}_in, to_notes_{i})",
                 f"notes_{i} = single(sqrt(max({note}, 0) + log(1 + exp(-max({note}, -{note})))))",
-                f"experts_{i} = choose(single(notes_{i} + notes_base_{i}), all_experts, count = {CHOSEN})",
+                f"want experts_{i} = choose(single(notes_{i} + notes_base_{i}), all_experts, count = {CHOSEN})",
                 f"share_{i} = single(notes_{i}[experts_{i}] / sum(notes_{i}[experts_{i}]) * {SCALE})",
-                f"inside_{i} = matrix_product({name}_in[rows repeated {CHOSEN}], first_{i}_of_experts[rows experts_{i} by {2 * HIDDEN}], {each})",
-                f"from_experts_{i} = mix(matrix_product({bent(f'inside_{i}')}, second_{i}_of_experts[rows experts_{i} by {WIDTH}], {each}), share_{i})",
-                f"shared_{i} = matrix_product({name}_in, first_{i}_of_all)",
-                f"{name}_out = from_experts_{i} + matrix_product({bent(f'shared_{i}')}, second_{i}_of_all)",
+                f"inside_{i} = matrix_product({name}_in_rounded[rows repeated {CHOSEN}], first_{i}_of_experts[rows experts_{i} by {2 * HIDDEN}], {each})",
+                f"bent_{i} = {bent(f'inside_{i}')} * share_{i}[rows repeated {CHOSEN}][chosen_expert]",
+                f"shared_{i} = matrix_product({name}_in_rounded, first_{i}_of_all)",
+                f"shared_bent_{i} = {bent(f'shared_{i}')}",
+            ]
+            self.round(f"bent_{i}", "quarter")
+            self.round(f"shared_bent_{i}", "quarter")
+            self.lines += [
+                f"from_experts_{i} = mix(matrix_product(bent_{i}_rounded, second_{i}_of_experts[rows experts_{i} by {WIDTH}], {each}), ones)",
+                f"{name}_out = from_experts_{i} + matrix_product(shared_bent_{i}_rounded, second_{i}_of_all)",
             ]
 
         return calculate
@@ -476,7 +587,7 @@ def main(path):
     torch.set_default_dtype(torch.float64)
     torch.manual_seed(7)
     model = official.Transformer(official.ModelArgs(
-        max_batch_size=1, max_seq_len=LENGTH, temperature=0, dtype="bf16", expert_dtype=None,
+        max_batch_size=1, max_seq_len=LENGTH, temperature=0, dtype="fp8", expert_dtype=None,
         vocab_size=VOCABULARY, dim=WIDTH, moe_inter_dim=HIDDEN, n_layers=len(RATIOS), n_mtp_layers=0, n_heads=HEADS,
         n_routed_experts=EXPERTS, n_activated_experts=CHOSEN, route_scale=SCALE, swiglu_limit=LIMIT,
         q_lora_rank=LOW, head_dim=HEAD, rope_head_dim=TURNING, o_groups=PARTS, o_lora_rank=PART_LOW,

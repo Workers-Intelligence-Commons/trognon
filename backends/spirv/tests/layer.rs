@@ -3,14 +3,18 @@
 //! experts. A small model holds them all in one program. They are compared with the references of
 //! their operations, calculated one after the other in 64 bits.
 //!
-//! Two small layers of another model, Qwen4 MoE, and a small whole model of it are compared with
-//! the results of its official code. So is a small whole model of DeepSeek V4.1 Flash.
+//! There are also two small layers of another model, Qwen4 MoE, a small whole model of it, and a
+//! small whole model of DeepSeek V4.1 Flash. For these, the references are compared with the results
+//! of the official code, and Trognon is compared with the references.
 
 mod common;
-use common::reference::reference;
+use common::reference::{code_of, following, reference};
 use common::*;
 use std::collections::BTreeMap;
-use trognon_gen::{program::Program, schedule::Kind};
+use trognon_gen::{
+    program::{Program, View},
+    schedule::Kind,
+};
 use trognon_vulkan::{glsl, half, known::Known, runner::Runner, workshop::Workshop};
 
 struct Sizes {
@@ -560,6 +564,7 @@ fn numbers(kind: Kind, bytes: &[u8]) -> Vec<f64> {
             .iter()
             .map(|b| f32::from_le_bytes(*b) as f64)
             .collect(),
+        kind if kind.is_code() => decoded(kind, bytes),
         _ => bytes
             .as_chunks::<2>()
             .0
@@ -609,7 +614,7 @@ fn follows_the_references(
     let mut told = BTreeMap::new();
     for (i, id) in program.results.iter().enumerate() {
         let value = &program.values[*id];
-        let mut read = vec![0; (value.row * value.rows * value.kind.bits() / 8) as usize];
+        let mut read = vec![0; (value.row * value.rows * value.kind.bits()).div_ceil(8) as usize];
         runner.read(i, &mut read);
         let far = distance(&exact[*id], &numbers(value.kind, &read));
         let accepted = 2.0 * distance(&exact[*id], &rounded[*id]);
@@ -628,6 +633,10 @@ fn follows_the_references(
 /// The most that rounding may move the result of a layer, or of a small whole model. With more,
 /// a test would accept anything.
 const LAYER: f64 = 0.01;
+
+/// The same for the numbers that are read to calculate a code or to make a choice. The references go
+/// on from each code of Trognon, so fewer rounding errors add up before the next one.
+const BEFORE_A_CODE: f64 = 0.003;
 const ALL: &[&str] = &glsl::FEATURES;
 const NO_MATRICES: &[&str] = &[glsl::TEAMS, glsl::HALVES];
 
@@ -764,10 +773,74 @@ fn with_small_matrices(text: &str) -> String {
 /// also calculates some numbers in 32 bits.
 const SAME: f64 = 1e-6;
 
-/// A small layer or a small whole model, on 64 tokens, compared with the results of the official
-/// code. `name` is a folder, then the name of the files in it. The file `official.py` of this folder
-/// writes the program, the numbers that it is given and these results. Each run uses the values that
-/// the runs before it have changed.
+/// Whether these are the places of the largest scores. A place can also be chosen instead of another
+/// one when their scores are almost equal, because a rounding error can then change the choice.
+fn is_good_choice(scores: &[f64], chosen: &[f64]) -> bool {
+    let count = chosen.len().min(scores.len());
+    let (places, rest) = chosen.split_at(count);
+    let is_ordered = places.windows(2).all(|two| two[0] < two[1]);
+    let is_inside = places.iter().all(|x| *x < scores.len() as f64);
+    if !is_ordered || !is_inside || rest.iter().any(|x| *x != 0.0) {
+        return false;
+    }
+    let mut left = (0..scores.len()).filter(|p| !places.contains(&(*p as f64)));
+    let score_of = |place: &f64| scores[*place as usize];
+    left.all(|p| {
+        let almost = |x: f64| BEFORE_A_CODE * x.abs().max(scores[p].abs());
+        (places.iter().map(score_of)).all(|x| scores[p] <= x + almost(x))
+    })
+}
+
+#[test]
+fn a_wrong_choice_is_refused() {
+    let scores = [5.0, 1.0, 4.0, 3.99, -2.0];
+    for (chosen, is_good) in [
+        ([0.0, 2.0], true),
+        ([0.0, 3.0], true),
+        ([0.0, 1.0], false),
+        ([2.0, 3.0], false),
+        ([2.0, 0.0], false),
+        ([0.0, 0.0], false),
+        ([0.0, 5.0], false),
+    ] {
+        assert_eq!(is_good_choice(&scores, &chosen), is_good, "{chosen:?}");
+    }
+    // With fewer scores than asked, all are chosen, then zeros follow.
+    assert!(is_good_choice(&scores[..1], &[0.0, 0.0]));
+    assert!(!is_good_choice(&scores[..1], &[0.0, 1.0]));
+    assert!(is_good_choice(&[], &[0.0, 0.0]));
+}
+
+/// Several values put together. Each one is divided by its size, so that it counts as much as the
+/// others.
+#[derive(Default)]
+struct Together {
+    wanted: Vec<f64>,
+    rounded: Vec<f64>,
+    got: Vec<f64>,
+}
+
+impl Together {
+    fn add(&mut self, wanted: &[f64], rounded: &[f64], got: &[f64]) {
+        let size = wanted.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if size > 0.0 {
+            let of = |x: &[f64]| x.iter().map(|x| x / size).collect::<Vec<_>>();
+            self.wanted.extend(of(wanted));
+            self.rounded.extend(of(rounded));
+            self.got.extend(of(got));
+        }
+    }
+}
+
+/// A small layer or a small whole model, on 64 tokens. The references are compared with the results
+/// of the official code, then Trognon is compared with the references. `name` is a folder, then the
+/// name of the files in it. The file `official.py` of this folder writes the program, the numbers
+/// that it is given and the official results. Each run uses the values that the runs before it have
+/// changed.
+///
+/// A tiny error can change which code is stored or which place is chosen, and then everything after
+/// it. So the test judges each code and each choice that the program wants. To judge what comes
+/// after, the references go on from the codes and the choices of Trognon.
 fn follows_the_official_code(name: &str, features: &[&str]) {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let file = |end: &str| std::fs::read(folder.join(format!("{name}.{end}"))).unwrap();
@@ -778,7 +851,7 @@ fn follows_the_official_code(name: &str, features: &[&str]) {
     let named = |id: usize| &program.values[id].name[..];
     let size = |id: usize| {
         let value = &program.values[id];
-        (value.row * value.rows * value.kind.bits() / 8) as usize
+        (value.row * value.rows * value.kind.bits()).div_ceil(8) as usize
     };
 
     // The bytes given at each run. After the first one, only some values are given again.
@@ -793,11 +866,26 @@ fn follows_the_official_code(name: &str, features: &[&str]) {
         };
         runs.push(program.given.iter().map(&mut take).collect());
     }
+    // The references are given codes where the numbers have 8 or 4 bits.
+    let as_given = |id: usize, all: &[f64]| -> Vec<f32> {
+        let kind = program.values[id].kind;
+        let one = |x: &f64| match kind.is_code() {
+            true => code_of(kind, *x) as f32,
+            false => *x as f32,
+        };
+        all.iter().map(one).collect()
+    };
     let wanted = numbers(Kind::Single, &file("wanted"));
     let is_out = |id: &usize| named(*id).starts_with("out_");
-    let out = |all: &[Vec<f64>]| -> Vec<f64> {
-        let results = program.results.iter().filter(|id| is_out(id));
-        results.flat_map(|id| all[*id].clone()).collect()
+    let results = |all: &[Expected]| -> Vec<f64> { all.iter().map(|x| x.result).collect() };
+    let out = |all: &[Vec<Expected>]| -> Vec<f64> {
+        let outs = program.results.iter().filter(|id| is_out(id));
+        outs.flat_map(|id| results(&all[*id])).collect()
+    };
+    // The codes and the choices that the program wants, but not the values that it changes.
+    let is_judged = |id: &usize| {
+        let kind = program.values[*id].kind;
+        (kind.is_code() || kind == Kind::Whole) && !program.given.contains(id)
     };
 
     let cache = std::env::temp_dir().join(format!(
@@ -808,61 +896,112 @@ fn follows_the_official_code(name: &str, features: &[&str]) {
     ));
     let workshop = Workshop::open(card_with(features), &cache).unwrap();
     let runner = Runner::new(workshop.into(), &text, None).unwrap_or_else(|e| panic!("{e:?}"));
-    // The values that the references read at each run: first those of a calculation in 64 bits,
-    // then those of a calculation that rounds each value to its format.
-    let mut kept: [Vec<Vec<f32>>; 2] = [vec![], vec![]];
-    let (mut all_rounded, mut all_got) = (vec![], vec![]);
+    // The values that each calculation by the references reads at each run.
+    let mut kept: [Vec<Vec<f32>>; 3] = [vec![], vec![], vec![]];
+    let (mut outs, mut codes) = (Together::default(), Together::default());
     for (run, (given, wanted)) in runs
         .iter()
         .zip(wanted.chunks(wanted.len() / runs.len()))
         .enumerate()
     {
-        let [exact, rounded] = [false, true].map(|is_rounded| {
-            let kept = &mut kept[is_rounded as usize];
+        runner.run(given).unwrap();
+        let mut got = BTreeMap::new();
+        for (i, id) in program.results.iter().enumerate() {
+            let mut read = vec![0; size(*id)];
+            runner.read(i, &mut read);
+            got.insert(*id, numbers(program.values[*id].kind, &read));
+        }
+        let seen: BTreeMap<usize, Vec<f64>> = (got.iter())
+            .filter(|(id, _)| is_judged(id))
+            .map(|(id, x)| (*id, x.clone()))
+            .collect();
+
+        // The references alone, then those that go on from the codes and choices of Trognon, then the
+        // same when each value is rounded to its format.
+        let nothing_seen = BTreeMap::new();
+        let ways = [(false, &nothing_seen), (false, &seen), (true, &seen)];
+        let mut calculated = vec![];
+        for (kept, (is_rounded, seen)) in kept.iter_mut().zip(ways) {
             kept.resize(given.len(), vec![]);
             for ((id, new), kept) in program.given.iter().zip(given).zip(&mut *kept) {
                 if let Some(new) = new {
-                    let new = numbers(program.values[*id].kind, new);
-                    *kept = new.iter().map(|x| *x as f32).collect();
+                    *kept = as_given(*id, &numbers(program.values[*id].kind, new));
                 }
             }
-            let all = reference(program, kept, |kind, x| match kind {
+            let stored = |kind, x| match kind {
                 _ if !is_rounded => x,
                 Kind::Single => x as f32 as f64,
                 Kind::Whole => x,
                 _ => half::to(half::from(x as f32)) as f64,
-            });
+            };
+            let all = following(program, kept, stored, BEFORE_A_CODE, seen);
             for (id, kept) in program.given.iter().zip(kept) {
-                *kept = all[*id].iter().map(|x| *x as f32).collect();
+                // A value with powers never changes.
+                if program.values[*id].scaled.is_none() {
+                    *kept = as_given(*id, &results(&all[*id]));
+                }
             }
-            out(&all)
-        });
-        let exact = distance(wanted, &exact);
-        assert!(
-            exact < SAME,
-            "{name}, run {run}: the references are {exact:e} from the official code"
-        );
-        all_rounded.extend(rounded);
-
-        runner.run(given).unwrap();
-        let mut got = vec![];
-        for (i, id) in program.results.iter().enumerate().filter(|r| is_out(r.1)) {
-            let mut read = vec![0; size(*id)];
-            runner.read(i, &mut read);
-            got.extend(numbers(program.values[*id].kind, &read));
+            calculated.push(all);
         }
-        let far = distance(wanted, &got);
+        let [alone, exact, rounded] = &calculated[..] else {
+            unreachable!()
+        };
+        let far = distance(wanted, &out(alone));
+        assert!(
+            far < SAME,
+            "{name}, run {run}: the references are {far:e} from the official code"
+        );
+        for (id, seen) in &seen {
+            let value = named(*id);
+            if program.values[*id].kind == Kind::Whole {
+                let mut operations = program.operations.iter();
+                let choice = operations.find(|o| o.writes().contains(id)).unwrap();
+                assert_eq!(choice.operation.name, "choose");
+                assert!(choice.views.iter().all(View::is_whole));
+                let read = |port: usize| results(&exact[choice.values[port]]);
+                let (scores, among) = (read(0), read(1));
+                let rows = scores.chunks(scores.len() / among.len());
+                let chosen = seen.chunks(seen.len() / among.len());
+                for (row, ((scores, among), chosen)) in rows.zip(&among).zip(chosen).enumerate() {
+                    assert!(
+                        is_good_choice(&scores[..*among as usize], chosen),
+                        "{name}, run {run}, {value}, row {row}: {chosen:?} among {scores:?}"
+                    );
+                }
+                continue;
+            }
+            for (i, (got, right)) in seen.iter().zip(&exact[*id]).enumerate() {
+                assert!(
+                    right.accepts(*got, 0.0),
+                    "{name}, run {run}, {value}, number {i}: {got} for {} with {:e}",
+                    right.result,
+                    right.tolerance
+                );
+            }
+            if matches!(program.values[*id].kind, Kind::Quarter | Kind::Eighth) {
+                codes.add(&results(&exact[*id]), &results(&rounded[*id]), seen);
+            }
+        }
+        let wanted = out(exact);
+        let outs_of = program.results.iter().filter(|id| is_out(id));
+        let got: Vec<f64> = outs_of.flat_map(|id| got[id].clone()).collect();
+        let far = distance(&wanted, &got);
         assert!(far < LAYER, "{name}, run {run}: {far:e}");
-        all_got.extend(got);
+        outs.add(&wanted, &out(rounded), &got);
     }
-    // This limit is for all the runs together. When the numbers of a head are almost zero,
+    // These limits are for all the runs together. When the numbers of a head are almost zero,
     // `rms_norm` divides them by a very small number, which makes their rounding errors larger. For
-    // one token, Trognon can then be further than this limit, even when its kernels are correct.
-    let far = distance(&wanted, &all_got);
-    let accepted = 2.0 * distance(&wanted, &all_rounded);
-    assert!(far <= accepted, "{name}: {far:e} for {accepted:e}");
-    assert!(accepted < LAYER, "{name}: {accepted:e}");
-    eprintln!("{name} with {features:?}: {far:.1e} of {accepted:.1e}");
+    // one token, Trognon can then be further than these limits, even when its kernels are correct.
+    for (what, all) in [("results", outs), ("codes", codes)] {
+        if all.wanted.is_empty() {
+            continue;
+        }
+        let far = distance(&all.wanted, &all.got);
+        let accepted = 2.0 * distance(&all.wanted, &all.rounded);
+        eprintln!("{name}, {what}, with {features:?}: {far:.1e} of {accepted:.1e}");
+        assert!(far <= accepted, "{name}, {what}: {far:e} for {accepted:e}");
+        assert!(what == "codes" || accepted < LAYER, "{name}: {accepted:e}");
+    }
     let _ = std::fs::remove_dir_all(cache);
 }
 

@@ -51,7 +51,7 @@ impl From<Failure> for Refusal {
 }
 
 fn bytes(value: &Value) -> u64 {
-    value.row as u64 * value.rows as u64 * value.kind.bits() as u64 / 8
+    (value.row as u64 * value.rows as u64 * value.kind.bits() as u64).div_ceil(8)
 }
 
 impl Runner {
