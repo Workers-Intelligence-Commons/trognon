@@ -1,36 +1,366 @@
 //! Every way that Trognon finds to calculate a program, against the references of its
-//! operations. These tests need a graphics card, and fail where there is none.
+//! operations. These tests need a graphics card, or a processor that imitates one when the variable
+//! `TROGNON_TEST_ON_PROCESSOR` is set. They fail where there is none.
 
 mod common;
-use common::*;
-use trognon_gen::{schedule::Kind, text::Expression};
-use trognon_spec::{
-    attention::attention_reference,
-    choice::{choice_reference, sum_reference},
-    dot::dot_reference,
-    formats::{eighth, power, quarter},
-    formula::formula_reference,
-    linear_attention::{Correction, Token, linear_attention_reference},
-    rms_norm::rms_norm_reference,
-    tolerance::{self, F16, F32, stored},
+use common::{
+    draw::{draw, of_kinds, with_views},
+    reference::{self, expected, read},
+    *,
 };
-use trognon_vulkan::{Device, glsl};
+use std::collections::BTreeSet;
+use trognon_gen::{
+    program::Program,
+    schedule::{Change, Kind, Piece, SHARED, Schedule, Step},
+    text::{Expression, Sizes},
+};
+use trognon_spec::{
+    formats::{eighth, power, quarter},
+    tolerance::{F16, F32, stored},
+};
+use trognon_vulkan::{Device, glsl, known::Known};
 
-fn judge_product(what: &str, terms: u32, input: &[f32], weights: &[f32], results: &[f32]) {
-    let rows = |x: &[f32]| -> Vec<_> { x.chunks(terms as usize).map(wide).collect() };
-    let (input, weights) = (rows(input), rows(weights));
-    let expected = input.iter().flat_map(|a| {
-        weights.iter().map(move |b| Expected {
-            result: dot_reference(a, b),
-            tolerance: tolerance::dot(F32, a, b),
+/// Runs each way on these numbers and judges every number of every result.
+fn check(device: &Device, program: &Program, ways: &[Ready], what: &str, given: &[Vec<f32>]) {
+    // The reference is slow, so it serves for every way.
+    let wanted = expected(program, given, |_, x| x);
+    let names = program
+        .given
+        .iter()
+        .map(|id| program.values[*id].name.as_str());
+    let named: Vec<_> = names.zip(given.iter().map(|g| &g[..])).collect();
+    for way in ways {
+        let got = way.run(device, &named);
+        for (id, got) in program.results.iter().zip(&got) {
+            let value = &program.values[*id];
+            let what = format!("{what}, `{}`, {}", value.name, way.what);
+            if value.kind == Kind::Whole {
+                judge_places(program, given, *id, got, &wanted[*id], &what);
+                continue;
+            }
+            let format = if value.kind == Kind::Single { F32 } else { F16 };
+            judge_as(format, &what, got, wanted[*id].iter().copied());
+        }
+    }
+}
+
+/// The places of a row can come in any order, before the zeros that fill the row.
+fn judge_places(
+    program: &Program,
+    given: &[Vec<f32>],
+    id: usize,
+    got: &[f32],
+    wanted: &[Expected],
+    what: &str,
+) {
+    let applied = &program.operations[0];
+    let row = program.values[id].row as usize;
+    let all = reference::given_numbers(program, given);
+    let limits = &read(program, &all, applied)[1];
+    let view = applied.views.last().unwrap();
+    for (r, (got, wanted)) in got.chunks(row).zip(wanted.chunks(row)).enumerate() {
+        let wanted: Vec<f64> = wanted.iter().map(|w| w.result).collect();
+        let mut got = wide(got);
+        if view.is_whole() {
+            let chosen = row.min(limits[r][0] as usize);
+            got[..chosen].sort_by(f64::total_cmp);
+        } else {
+            // Which row went here is not known, so its zeros can only be counted.
+            got.sort_by(f64::total_cmp);
+            let mut wanted = wanted.clone();
+            wanted.sort_by(f64::total_cmp);
+            assert_eq!(got, wanted, "{what}, row {r}");
+            continue;
+        }
+        assert_eq!(got, wanted, "{what}, row {r}");
+    }
+}
+
+/// Every way to do this program on this card, ready to run.
+fn all_ways(device: &Device, program: &Program) -> Vec<Ready> {
+    all_ready(device, program, &ways_with(program, device.features()))
+}
+
+/// The program on numbers of each kind, the same for all that it gives, then on kinds drawn for
+/// each value.
+fn follows_its_reference(device: &Device, lines: &str, random: &mut Random) {
+    let program = program(lines);
+    let ways = all_ways(device, &program);
+    // In a formula, large numbers of 32 bits can become infinite, and nothing can then be asked.
+    let is_formula = program.operations[0].operation.formula.is_some();
+    let single = |name: &str| program.values[program.named(name).unwrap()].kind == Kind::Single;
+    let able = |name: &str, kind: Numbers| match kind {
+        Numbers::Huge | Numbers::Spread if is_formula && single(name) => Numbers::Ordinary,
+        kind => kind,
+    };
+    for kind in NUMBERS {
+        let given = of_kinds(&program, random, |_, name| able(name, kind));
+        check(
+            device,
+            &program,
+            &ways,
+            &format!("{lines}\n{kind:?}"),
+            &given,
+        );
+    }
+    for _ in 0..4 {
+        let mut kinds = vec![];
+        let given = of_kinds(&program, random, |random, name| {
+            let kind = able(name, random.one(&NUMBERS));
+            kinds.push((name.to_string(), kind));
+            kind
+        });
+        check(
+            device,
+            &program,
+            &ways,
+            &format!("{lines}\n{kinds:?}"),
+            &given,
+        );
+    }
+}
+
+/// ADR 0012: sizes of 1, prime numbers, numbers that no block divides, and those of models.
+const SIZES: [u32; 20] = [
+    1, 2, 3, 4, 5, 7, 13, 16, 31, 32, 61, 64, 100, 127, 128, 256, 257, 300, 512, 521,
+];
+
+fn is_quick(program: &Program) -> bool {
+    let of = |id: &usize| program.values[*id].row as usize * program.values[*id].rows as usize;
+    let given: usize = program.given.iter().map(of).sum();
+    let results: usize = program.results.iter().map(of).sum();
+    // The reference reads a row of terms for each number of the result.
+    let terms = program.values[program.given[0]].row as usize;
+    given < 60_000 && results < 20_000 && results * terms < 2_000_000
+}
+
+/// How many programs are drawn for each operation.
+fn many() -> usize {
+    let wanted = std::env::var("TROGNON_TEST_MANY").ok();
+    wanted.map_or(12, |n| n.parse().unwrap())
+}
+
+/// Two tests for each operation, which can then run side by side.
+macro_rules! on_any_size {
+    ($($operation:ident)*) => {
+        mod alone {
+            $(#[test] fn $operation() { super::follows_on_any_size(stringify!($operation)) })*
+        }
+        mod joined {
+            $(#[test] fn $operation() { super::follows_joined_to_others(stringify!($operation)) })*
+        }
+
+        #[test]
+        fn every_operation_is_tested_on_any_size() {
+            let known = Known::own();
+            let tested = [$(stringify!($operation)),*];
+            assert!(known.operations.keys().eq(tested), "{:?}", known.operations.keys());
+        }
+    };
+}
+
+on_any_size! { attention choose linear_attention matrix_product mix rms_norm short_convolution }
+
+/// The ways to do this program that fit on this card.
+fn able_ways(device: &Device, program: &Program) -> Vec<Vec<Schedule>> {
+    let mut ways = ways_with(program, device.features());
+    let fits = |s: &Schedule| glsl::group_memory(s, device.features()) <= device.group_memory();
+    ways.retain(|w| w.iter().all(fits));
+    assert!(!ways.is_empty(), "{program:?}");
+    ways
+}
+
+/// Some of the ways, drawn at random when there are many, because each one has to be compiled.
+fn some_ways(
+    device: &Device,
+    program: &Program,
+    random: &mut Random,
+    joined: usize,
+) -> Vec<Vec<Schedule>> {
+    let mut ways = able_ways(device, program);
+    ways.sort_by_key(Vec::len);
+    while ways.len() > 6 {
+        ways.remove(joined + random.below(ways.len() - joined));
+    }
+    ways
+}
+
+fn all_ready(device: &Device, program: &Program, ways: &[Vec<Schedule>]) -> Vec<Ready> {
+    ways.iter().map(|w| ready(device, program, w)).collect()
+}
+
+/// A number that a kernel tries for one of its settings: kernel, setting, number.
+type Tried = (String, String, String);
+
+fn tried(way: &[Schedule]) -> impl Iterator<Item = Tried> {
+    let kernels = way.iter().flat_map(|s| &s.kernels);
+    kernels.flat_map(|k| {
+        let settings = k.settings.iter();
+        settings.map(|(name, n)| (k.source.clone(), name.clone(), n.clone()))
+    })
+}
+
+/// The same kind of numbers in every value, for each kind, then kinds drawn for each value.
+fn on_all_numbers(
+    device: &Device,
+    program: &Program,
+    ways: &[Ready],
+    text: &str,
+    random: &mut Random,
+) {
+    for kind in NUMBERS {
+        let given = of_kinds(program, random, |_, _| kind);
+        check(device, program, ways, &format!("{text}\n{kind:?}"), &given);
+    }
+    for _ in 0..3 {
+        let given = of_kinds(program, random, |random, _| random.one(&NUMBERS));
+        check(device, program, ways, text, &given);
+    }
+}
+
+/// ADR 0012: an operation, alone, on sizes and numbers drawn at random. Half of the programs also
+/// read or write chosen rows, parts of rows, and numbers of 8 or 4 bits. Each number that a kernel
+/// tries for a setting has to run at least once.
+fn follows_on_any_size(name: &str) {
+    let device = card();
+    let mut random = Random(51);
+    let operation = &Known::own().operations[name];
+    let quick = |random: &mut Random| {
+        std::iter::repeat_with(|| draw(operation, random, &SIZES))
+            .find(|(_, p)| is_quick(p))
+            .unwrap()
+    };
+    let able = |k: &&trognon_gen::kernel::Kernel| {
+        let has = |u: &String| device.features().contains(&u.as_str());
+        k.operation().name == name && k.uses.iter().all(has)
+    };
+    let known = Known::own();
+    let kernels = known.kernels.iter().filter(able);
+    let mut left: BTreeSet<Tried> = kernels
+        .flat_map(|k| {
+            let all = k.tried().into_iter();
+            all.map(|(setting, n)| (k.name.clone(), setting.to_string(), n.to_string()))
         })
-    });
-    judge(what, results, expected);
+        .collect();
+    for round in 0..many() {
+        let (text, plain) = quick(&mut random);
+        let text = match round % 2 {
+            0 => text,
+            _ => with_views(&plain, &mut random),
+        };
+        let program = Known::own()
+            .read(&text)
+            .unwrap_or_else(|m| panic!("{m:?}\n{text}"));
+        let ways = some_ways(&device, &program, &mut random, 0);
+        let ready = all_ready(&device, &program, &ways);
+        on_all_numbers(&device, &program, &ready, &text, &mut random);
+        ways.iter().flat_map(|w| tried(w)).for_each(|t| {
+            left.remove(&t);
+        });
+    }
+    // Sizes drawn at random rarely suit some of these numbers, so many more programs are drawn.
+    for _ in 0..5000 {
+        if left.is_empty() {
+            return;
+        }
+        let (text, program) = quick(&mut random);
+        let new = |w: &&Vec<Schedule>| tried(w).any(|t| left.contains(&t));
+        let Some(way) = able_ways(&device, &program).iter().find(new).cloned() else {
+            continue;
+        };
+        tried(&way).for_each(|t| {
+            left.remove(&t);
+        });
+        let ready = all_ready(&device, &program, &[way]);
+        on_all_numbers(&device, &program, &ready, &text, &mut random);
+    }
+    panic!("never tested: {left:?}");
+}
+
+/// ADR 0012 and ADR 0031: the same between two others, joined and apart. What comes before is exact
+/// in 16 bits, so it cannot hide a mistake. What comes after multiplies by two, which is exact too.
+fn follows_joined_to_others(operation: &str) {
+    let device = card();
+    let mut random = Random(52);
+    {
+        let operation = &Known::own().operations[operation];
+        for _ in 0..many() {
+            let (text, _) = std::iter::repeat_with(|| draw(operation, &mut random, &SIZES))
+                .find(|(_, p)| is_quick(p))
+                .unwrap();
+            let lines: Vec<&str> = text.lines().skip(1).collect();
+            // With large keys, the state of linear attention soon becomes infinite.
+            let is_half = |l: &&&str| {
+                let small = operation.name != "linear_attention" || l.contains(" values ");
+                l.starts_with("give") && l.contains(" half ") && small
+            };
+            let halves: Vec<&str> = lines.iter().filter(is_half).copied().collect();
+            let mut new = vec![];
+            let mut before = String::new();
+            if !halves.is_empty() {
+                let line = random.one(&halves);
+                let words: Vec<&str> = line.split(' ').collect();
+                let (name, row, rows) = (words[1], words[3], words[5].parse::<u32>().unwrap());
+                let is_changed = text.contains(&format!(", {name} = "))
+                    || text.contains(&format!("want {name} = "));
+                if !is_changed {
+                    new.push(line);
+                    before = match random.below(4) {
+                        0 => format!("give whole_a half {row} x {rows}\n{name} = whole_a * 2 - 1"),
+                        1 => format!(
+                            "give whole_a half {row} x {}\ngive whole_b single 2 x {rows}\n{name} = mix(whole_a, whole_b)",
+                            rows * 2
+                        ),
+                        2 => format!(
+                            "give whole_a half 5 x {rows}\ngive whole_b half 5 x {row}\n{name} = matrix_product(whole_a, whole_b)"
+                        ),
+                        _ => format!(
+                            "give whole_a half {row} x {rows}\ngive whole_b half {row} x 2\ngive whole_c half {row} x 1\n{name}, whole_c = short_convolution(whole_a, whole_b, whole_c)"
+                        ),
+                    };
+                }
+            }
+            let (last, given) = lines.split_last().unwrap();
+            let given = given.iter().filter(|l| !new.contains(l)).copied();
+            let mut all: Vec<String> = given.map(String::from).collect();
+            all.push(before);
+            // The first result, when it holds numbers of 16 bits.
+            let result = &operation
+                .with(trognon_gen::operation::Role::Gives)
+                .next()
+                .unwrap()
+                .1;
+            let last = last.strip_prefix("want ").unwrap();
+            let follows = result.kind == Kind::Half;
+            all.push(if follows {
+                last.to_string()
+            } else {
+                format!("want {last}")
+            });
+            if follows {
+                all.push(format!("want doubled = {} * 2", result.name));
+            }
+            let program = program(&all.join("\n"));
+            // The most joined ones come first, then some others.
+            let ways = some_ways(&device, &program, &mut random, 3);
+            let ready = all_ready(&device, &program, &ways);
+            for _ in 0..2 {
+                let given = of_kinds(&program, &mut random, |random, name| {
+                    if name.starts_with("whole") {
+                        Numbers::Whole
+                    } else {
+                        random.one(&NUMBERS)
+                    }
+                });
+                check(&device, &program, &ready, &all.join("\n"), &given);
+            }
+        }
+    }
 }
 
 #[test]
 fn matrix_product_follows_its_reference() {
-    let device = Device::open().unwrap();
+    let device = card();
     let mut random = Random(1);
     for (tokens, terms, columns) in [
         (16, 16, 64),
@@ -40,40 +370,33 @@ fn matrix_product_follows_its_reference() {
         (4, 1024, 32),
         (1, 16, 96),
     ] {
-        let (inputs, all) = ((tokens * terms) as usize, (columns * terms) as usize);
-        let program = program(&format!(
-            "give input half {terms} x {tokens}\ngive weights half 16 x {}\nwant y = matrix_product(input, weights)",
-            columns / 16 * terms
-        ));
-        for way in ways(&program) {
-            let kernel = ready(&device, &program, &way);
-            let check = |what: &str, input: Vec<f32>, weights: Vec<f32>| {
-                let results = kernel.run(
-                    &device,
-                    &[("input", &input), ("weights", &packed(terms, &weights))],
-                );
-                judge_product(
-                    &format!("{tokens} x {terms} x {columns} {:?} {what}", way[0].kernels),
-                    terms,
-                    &input,
-                    &weights,
-                    &results[0],
-                );
-            };
-            for left in NUMBERS {
-                for right in NUMBERS {
-                    // The longest sums are slow to check, so they only take the same kind on both sides.
-                    if terms > 48 && left != right {
-                        continue;
-                    }
-                    let (input, weights) =
-                        (random.of_kind(inputs, left), random.of_kind(all, right));
-                    check(&format!("{left:?} x {right:?}"), input, weights);
-                }
-            }
-            // Some matrix instructions round even whole numbers, within the accepted error (ADR 0033).
-            check("whole", random.whole(inputs, 4), random.whole(all, 4));
-        }
+        let lines = format!(
+            "give input half {terms} x {tokens}\ngive weights half {terms} x {columns}\nwant y = matrix_product(input, weights)"
+        );
+        follows_its_reference(&device, &lines, &mut random);
+    }
+}
+
+/// Each row of the result with a matrix of its own, when the rows of `left` serve once or more.
+#[test]
+fn a_product_with_chosen_matrices_follows_its_reference() {
+    let device = card();
+    let mut random = Random(13);
+    for (terms, columns, matrices, count, rows, serving) in [
+        (48, 64, 5, 3, 2, 3),
+        (48, 64, 5, 3, 2, 1),
+        (768, 128, 4, 2, 3, 2),
+        // 50 rows choose between 2 matrices, so more than 16 of them choose the same one.
+        (48, 64, 2, 5, 10, 1),
+        (16, 16, 2, 1, 1, 1),
+    ] {
+        let results = count * rows;
+        let lines = format!(
+            "give left half {terms} x {}\ngive right half {terms} x {}\ngive chosen whole {count} x {rows} below {matrices}\nwant y = matrix_product(left[rows repeated {serving}], right[rows chosen by {columns}], matrices = {results})",
+            results / serving,
+            columns * matrices
+        );
+        follows_its_reference(&device, &lines, &mut random);
     }
 }
 
@@ -95,236 +418,116 @@ const STREAMS: [Streams; 3] = [
     },
 ];
 
-/// The numbers a mix takes, and what the reference makes of them.
-struct Mix {
-    streams: Vec<f32>,
-    weights: Vec<f32>,
-    results: Vec<f64>,
-    tolerances: Vec<f64>,
-}
-
-fn mix(sizes: &Streams, kind: Numbers, random: &mut Random) -> Mix {
-    let [rows, width, count] = [sizes.rows, sizes.width, sizes.streams].map(|x| x as usize);
-    let streams = random.of_kind(rows * width * count, kind);
-    let weights = random.halves(rows * count, 1.0);
-    let (mut results, mut tolerances) = (vec![], vec![]);
-    for row in 0..rows {
-        let by = wide(&weights[row * count..][..count]);
-        for column in 0..width {
-            let terms: Vec<f64> = (0..count)
-                .map(|s| streams[(row * count + s) * width + column] as f64)
-                .collect();
-            results.push(dot_reference(&by, &terms));
-            tolerances.push(tolerance::dot(F32, &by, &terms));
-        }
-    }
-    Mix {
-        streams,
-        weights,
-        results,
-        tolerances,
-    }
-}
-
-fn expected(results: Vec<f64>, tolerances: Vec<f64>) -> impl Iterator<Item = Expected> {
-    results
-        .into_iter()
-        .zip(tolerances)
-        .map(|(result, tolerance)| Expected { result, tolerance })
-}
-
-/// Normalizes each row. `errors` is how far each number of `x` may already be.
-fn normalized(sizes: &Streams, x: &[f64], scale: &[f32], errors: &[f64]) -> Vec<Expected> {
-    let (width, floor, scale) = (sizes.width as usize, FLOOR.parse().unwrap(), wide(scale));
-    let rows = x.chunks(width).zip(errors.chunks(width));
-    rows.flat_map(|(x, errors)| {
-        let x = x.to_vec();
-        expected(
-            rms_norm_reference(&x, &scale, floor),
-            tolerance::rms_norm(F32, &x, &scale, floor, errors),
-        )
-    })
-    .collect()
-}
-
 #[test]
-fn mix_follows_its_reference() {
-    let device = Device::open().unwrap();
+fn mix_and_rms_norm_follow_their_references() {
+    let device = card();
     let mut random = Random(6);
-    for sizes in STREAMS {
-        let program = sizes.mix();
-        for way in ways(&program) {
-            let kernel = ready(&device, &program, &way);
-            for kind in NUMBERS {
-                let mix = mix(&sizes, kind, &mut random);
-                let got = kernel.run(
-                    &device,
-                    &[("streams", &mix.streams), ("weights", &mix.weights)],
-                );
-                judge(
-                    &format!("{sizes:?} {kind:?}"),
-                    &got[0],
-                    expected(mix.results, mix.tolerances),
-                );
-            }
-        }
+    for Streams {
+        rows,
+        width,
+        streams,
+    } in STREAMS
+    {
+        let lines = format!(
+            "give streams half {width} x {}\ngive weights single {streams} x {rows}\nwant y = mix(streams, weights)",
+            rows * streams
+        );
+        follows_its_reference(&device, &lines, &mut random);
+        let lines = format!(
+            "give x half {width} x {rows}\ngive scale half {width} x 1\nwant y = rms_norm(x, scale, floor = {FLOOR})"
+        );
+        follows_its_reference(&device, &lines, &mut random);
+    }
+}
+
+/// Each part of a row is normalized as if it were alone.
+#[test]
+fn rms_norm_by_groups_follows_its_reference() {
+    let device = card();
+    let mut random = Random(11);
+    for (width, rows, groups) in [(1536, 5, 24), (3072, 3, 24), (512, 2, 2), (256, 1, 64)] {
+        let lines = format!(
+            "give x half {width} x {rows}\ngive scale half {width} x 1\nwant y = rms_norm(x, scale, floor = {FLOOR}, groups = {groups})"
+        );
+        follows_its_reference(&device, &lines, &mut random);
     }
 }
 
 /// Each token in turn, in runs of any length: the rows kept from one run serve in the next.
 #[test]
 fn short_convolution_follows_its_reference() {
-    let device = Device::open().unwrap();
+    let device = card();
     let mut random = Random(9);
     for (rows, width, taps) in [(1, 512, 4), (2, 256, 4), (61, 768, 4), (16, 256, 2)] {
-        let program = program(&format!(
+        let lines = format!(
             "give input half {width} x {rows}\ngive weights half {width} x {taps}\ngive before half {width} x {}\nwant y, before = short_convolution(input, weights, before)",
             taps - 1
-        ));
-        let kernel = ready(&device, &program, &ways(&program)[0]);
-        for kind in NUMBERS {
-            let input = random.of_kind(rows * width, kind);
-            let weights = random.halves(taps * width, 1.0);
-            let before = random.of_kind((taps - 1) * width, kind);
-            let given = [
-                ("input", &input[..]),
-                ("weights", &weights[..]),
-                ("before", &before[..]),
-            ];
-            let got = kernel.run(&device, &given);
-            let all = [&before[..], &input[..]].concat();
-            assert_eq!(
-                got[1],
-                all[rows * width..],
-                "the rows kept for the next run"
-            );
-            let column = |from: &[f32], first: usize, column: usize| -> Vec<f64> {
-                let mut rows = from[first * width..].chunks(width).take(taps);
-                rows.by_ref().map(|row| row[column] as f64).collect()
-            };
-            let wanted = (0..rows * width).map(|i| {
-                let (terms, by) = (
-                    column(&all, i / width, i % width),
-                    column(&weights, 0, i % width),
-                );
-                Expected {
-                    result: dot_reference(&by, &terms),
-                    tolerance: tolerance::dot(F32, &by, &terms),
-                }
-            });
-            judge(&format!("{rows} x {width} {kind:?}"), &got[0], wanted);
-        }
+        );
+        follows_its_reference(&device, &lines, &mut random);
     }
 }
 
 /// Formulas as models write them, with values of every size they can take.
 #[test]
 fn formulas_follow_their_reference() {
-    let device = Device::open().unwrap();
+    let device = card();
     let mut random = Random(10);
-    for formula in [
-        "x / (1 + exp(-x))",
-        "x * (g / (1 + exp(-g)))",
-        "max(0, 16 * tanh(x / 16)) * max(0, 16 * tanh(x / 16))",
-        "single(exp(-exp(one) * (max(b, 0) + log(1 + exp(-max(b, -b))))))",
-        "row * x + one * g - 0.5",
-        "single(-max(-sqrt(max(x, 0)), -each * 2))",
-        "x / g",
-        "x[0 to 1] * g + x",
-        "one * g",
-        "x[128 to 384] * 2 - x[0 to 256] + g[255 to 256]",
-        "single(x[3 to 20] * one)",
+    let given = |width: u32, rows: u32, count: u32| {
+        [
+            ("x", format!("give x half {width} x {rows}\n")),
+            ("g", format!("give g half {width} x {rows}\n")),
+            ("b", format!("give b single {width} x {rows}\n")),
+            ("one", "give one single 1 x 1\n".to_string()),
+            ("line", format!("give line single {width} x 1\n")),
+            ("each", format!("give each single 1 x {rows}\n")),
+            (
+                "places",
+                format!("give places whole {count} x {rows} below {width}\n"),
+            ),
+            ("some", format!("give some whole {rows} x 1 below {rows}\n")),
+        ]
+    };
+    let any = [
+        (512, 3, 10),
+        (24, 5, 256),
+        (1, 7, 1),
+        (3072, 1, 3),
+        (3, 70, 2),
+        (300, 2, 5),
+        (64, 3, 64),
+    ];
+    for (formula, sizes) in [
+        ("x / (1 + exp(-x))", &any[..]),
+        ("x * (g / (1 + exp(-g)))", &any),
+        (
+            "max(0, 16 * tanh(x / 16)) * max(0, 16 * tanh(x / 16))",
+            &any,
+        ),
+        (
+            "single(exp(-exp(one) * (max(b, 0) + log(1 + exp(-max(b, -b))))))",
+            &any,
+        ),
+        ("line * x + one * g - 0.5", &any),
+        ("single(-max(-sqrt(max(x, 0)), -each * 2))", &any),
+        ("x / g", &any),
+        ("x[0 to 1] * g + x", &any),
+        ("one * g", &any),
+        ("x[128 to 384] * 2 - x[0 to 256] + g[255 to 256]", &any[..1]),
+        ("single(x[3 to 20] * one)", &any[..2]),
+        ("single(sum(x * g))", &any),
+        ("single(sum(x[places]))", &any),
+        ("single(x[places] / 2 + g[0 to 1])", &any),
+        ("single(line[places] - x[places])", &any),
+        ("x[rows some] + g[rows some][places]", &[(5, 4, 5)]),
+        ("sum(x[rows some] * each) - each", &any),
     ] {
-        let sizes = [(512, 3), (24, 5), (1, 7), (3072, 1)];
-        // A part of a row has to be in the row.
-        let sizes = if formula.contains('[') {
-            &sizes[..1]
-        } else {
-            &sizes
-        };
-        for &(width, rows) in sizes {
-            let single = |name: &str, row: usize, rows: usize| {
-                let given = format!("give {name} single {row} x {rows}\n");
-                if formula.contains(name) {
-                    given
-                } else {
-                    String::new()
-                }
-            };
-            let half = |name: &str| {
-                let given = format!("give {name} half {width} x {rows}\n");
-                if formula.contains(name) {
-                    given
-                } else {
-                    String::new()
-                }
-            };
-            let text = [
-                half("g"),
-                single("one", 1, 1),
-                single("row", width, 1),
-                single("each", 1, rows),
-            ];
-            let b = if formula.contains("(b") {
-                format!("give b single {width} x {rows}\n")
-            } else {
-                String::new()
-            };
-            // A name of its own, so that the letters of `exp` and `max` do not count.
-            let x = format!("give x half {width} x {rows}\n");
-            let program = program(&format!("{x}{}{b}want y = {formula}", text.concat()));
-            let applied = &program.operations[0];
-            let own = applied.operation.formula.as_ref().unwrap();
-            let firsts = &own.firsts;
-            let exact = own.formula.with(&|n| n.parse::<f64>().unwrap());
-            for way in ways(&program) {
-                let kernel = ready(&device, &program, &way);
-                for kind in NUMBERS {
-                    let numbers: Vec<(String, Vec<f32>)> = program
-                        .values
-                        .iter()
-                        .map(|v| {
-                            let count = (v.row * v.rows) as usize;
-                            let kind = if v.kind == Kind::Single {
-                                Numbers::Ordinary
-                            } else {
-                                kind
-                            };
-                            (v.name.clone(), random.of_kind(count, kind))
-                        })
-                        .collect();
-                    let given: Vec<(&str, &[f32])> = numbers
-                        .iter()
-                        .filter(|n| n.0 != "y")
-                        .map(|n| (&n.0[..], &n.1[..]))
-                        .collect();
-                    let got = kernel.run(&device, &given);
-                    let width = program.values.last().unwrap().row as usize;
-                    for (i, got) in got[0].iter().enumerate() {
-                        let (row, column) = (i / width, i % width);
-                        let reads = applied.reads();
-                        let ports = reads.iter().zip(firsts).zip(&applied.operation.ports);
-                        let read = ports
-                            .map(|((id, first), port)| {
-                                let v = &program.values[*id];
-                                let row = if v.rows == 1 { 0 } else { row };
-                                let one = port.row == Expression::Number(1);
-                                let column = *first as usize + if one { 0 } else { column };
-                                numbers[*id].1[row * v.row as usize + column] as f64
-                            })
-                            .collect();
-                        let Some(result) = formula_reference(&exact, &read) else {
-                            continue;
-                        };
-                        let tolerance = tolerance::formula(F32, &exact, &read, result);
-                        judge(
-                            &format!("{formula} on {read:?}"),
-                            &[*got],
-                            [Expected { result, tolerance }],
-                        );
-                    }
-                }
-            }
+        for (width, rows, count) in sizes {
+            let given = given(*width, *rows, *count);
+            let words: Vec<&str> = formula.split(|c: char| !c.is_alphanumeric()).collect();
+            let used = given.iter().filter(|g| words.contains(&g.0));
+            let given: String = used.map(|g| &g.1[..]).collect();
+            let lines = format!("{given}want y = {formula}");
+            follows_its_reference(&device, &lines, &mut random);
         }
     }
 }
@@ -332,7 +535,7 @@ fn formulas_follow_their_reference() {
 /// A formula can write over a value that it reads.
 #[test]
 fn a_formula_can_take_the_place_of_what_it_reads() {
-    let device = Device::open().unwrap();
+    let device = card();
     for width in [256, 3] {
         let program = program(&format!(
             "give x half {width} x 2\ngive kept single 1 x 1\nwant x = kept * x + 1"
@@ -344,186 +547,95 @@ fn a_formula_can_take_the_place_of_what_it_reads() {
     }
 }
 
-/// Each part of a row is normalized as if it were alone.
-#[test]
-fn rms_norm_by_groups_follows_its_reference() {
-    let device = Device::open().unwrap();
-    let mut random = Random(11);
-    let floor: f64 = FLOOR.parse().unwrap();
-    for (width, rows, groups) in [(1536, 5, 24), (3072, 3, 24), (512, 2, 2), (256, 1, 64)] {
-        let program = program(&format!(
-            "give x half {width} x {rows}\ngive scale half {width} x 1\nwant y = rms_norm(x, scale, floor = {FLOOR}, groups = {groups})"
-        ));
-        let kernel = ready(&device, &program, &ways(&program)[0]);
-        let group = width / groups;
-        for kind in NUMBERS {
-            let x = random.of_kind(width * rows, kind);
-            let scale = random.halves(width, 1.0);
-            let got = kernel.run(&device, &[("x", &x), ("scale", &scale)]);
-            let wanted = x.chunks(group).enumerate().flat_map(|(i, x)| {
-                let (x, scale) = (wide(x), wide(&scale[i % groups * group..][..group]));
-                let errors = vec![0.0; group];
-                expected(
-                    rms_norm_reference(&x, &scale, floor),
-                    tolerance::rms_norm(F32, &x, &scale, floor, &errors),
-                )
-            });
-            judge(&format!("{width} in {groups} {kind:?}"), &got[0], wanted);
-        }
-    }
-}
-
-#[test]
-fn rms_norm_follows_its_reference() {
-    let device = Device::open().unwrap();
-    let mut random = Random(7);
-    for sizes in STREAMS {
-        let program = sizes.norm();
-        for way in ways(&program) {
-            let kernel = ready(&device, &program, &way);
-            for kind in NUMBERS {
-                let x = random.of_kind((sizes.rows * sizes.width) as usize, kind);
-                let scale = random.halves(sizes.width as usize, 1.0);
-                let got = kernel.run(&device, &[("mixed", &x), ("scale", &scale)]);
-                let wanted = normalized(&sizes, &wide(&x), &scale, &vec![0.0; x.len()]);
-                judge(&format!("{sizes:?} {kind:?}"), &got[0], wanted);
-            }
-        }
-    }
-}
-
 /// Three operations in a row: every choice of what is joined follows the three references.
 #[test]
 fn a_chain_follows_its_references_however_it_is_joined() {
-    let device = Device::open().unwrap();
+    let device = card();
     let mut random = Random(8);
     for sizes in STREAMS {
         let program = sizes.three();
-        let ways = ways(&program);
-        let mut kernels: Vec<_> = ways.iter().map(|w| w.len()).collect();
+        let mut kernels: Vec<_> = ways(&program).iter().map(|w| w.len()).collect();
         kernels.sort();
         assert_eq!(kernels, [1, 2, 2, 3]);
-        for way in ways {
-            let kernel = ready(&device, &program, &way);
-            for kind in NUMBERS {
-                let mix = mix(&sizes, kind, &mut random);
-                // A mix too large for 16 bits is infinite, and nothing can be asked of what follows.
-                if mix.results.iter().any(|x| x.abs() > 65000.0) {
-                    continue;
-                }
-                let scale = random.halves(sizes.width as usize, 1.0);
-                let gains = random.halves(sizes.rows as usize, 2.0);
-                let given: [(&str, &[f32]); 4] = [
-                    ("streams", &mix.streams),
-                    ("weights", &mix.weights),
-                    ("scale", &scale),
-                    ("gains", &gains),
-                ];
-                let got = kernel.run(&device, &given);
-                // A kernel may round what passes from one operation to the next to 16 bits, or not.
-                let errors: Vec<f64> = mix
-                    .results
+        let ways = all_ways(&device, &program);
+        for kind in NUMBERS {
+            let given = of_kinds(&program, &mut random, |random, name| match name {
+                "streams" => kind,
+                _ => random.one(&[Numbers::Ordinary, Numbers::Whole]),
+            });
+            let wanted = expected(&program, &given, |_, x| x);
+            let of = |name: &str| &wanted[program.named(name).unwrap()];
+            // A mix too large for 16 bits is infinite, and nothing can be asked of what follows.
+            if of("mixed").iter().any(|x| x.result.abs() > 65000.0) {
+                continue;
+            }
+            // A kernel may round what passes from one operation to the next to 16 bits, or not.
+            let error = |x: &Expected| x.tolerance + stored(F16, x.result);
+            let results: Vec<f64> = of("mixed").iter().map(|x| x.result).collect();
+            let errors: Vec<f64> = of("mixed").iter().map(error).collect();
+            let given_as = |name: &str| {
+                let at = program
+                    .given
                     .iter()
-                    .zip(&mix.tolerances)
-                    .map(|(x, t)| t + tolerance::stored(F16, *x))
-                    .collect();
-                let wanted = normalized(&sizes, &mix.results, &scale, &errors)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, n)| {
-                        let gain = gains[i / sizes.width as usize] as f64;
-                        let before = n.tolerance + tolerance::stored(F16, n.result);
-                        let own = tolerance::dot(F32, &[gain], &[n.result]);
-                        Expected {
-                            result: gain * n.result,
-                            tolerance: gain.abs() * before + own,
-                        }
-                    });
-                judge(
-                    &format!("{sizes:?} {kind:?}, {} kernels", way.len()),
-                    &got[0],
-                    wanted,
-                );
+                    .position(|id| program.values[*id].name == name);
+                wide(&given[at.unwrap()])
+            };
+            let (scale, gains) = (given_as("scale"), given_as("gains"));
+            let width = sizes.width as usize;
+            let floor = FLOOR.parse().unwrap();
+            let rows = results.chunks(width).zip(errors.chunks(width));
+            let normalized = rows.flat_map(|(x, errors)| {
+                let x = x.to_vec();
+                trognon_spec::tolerance::rms_norm(F32, &x, &scale, floor, errors)
+            });
+            let last: Vec<Expected> = normalized
+                .zip(of("result"))
+                .enumerate()
+                .map(|(i, (tolerance, x))| {
+                    let gain = gains[i / width];
+                    let own = trognon_spec::tolerance::dot(F32, &[gain], &[x.result]);
+                    Expected {
+                        result: gain * x.result,
+                        tolerance: gain.abs() * (tolerance + stored(F16, x.result)) + own,
+                    }
+                })
+                .collect();
+            let names = program
+                .given
+                .iter()
+                .map(|id| program.values[*id].name.as_str());
+            let named: Vec<_> = names.zip(given.iter().map(|g| &g[..])).collect();
+            for way in &ways {
+                let got = way.run(&device, &named);
+                let what = format!("{sizes:?} {kind:?}, {}", way.what);
+                judge(&what, &got[0], last.iter().copied());
             }
         }
     }
-}
-
-/// What one row of the state of one head sees.
-fn tokens(
-    layer: &Layer,
-    values: &[f32],
-    rest: &Rest,
-    head: usize,
-    value: usize,
-) -> Vec<Token<f64>> {
-    let [key, corrections, heads, width] =
-        [layer.key, layer.corrections, layer.heads, VALUES].map(|x| x as usize);
-    (0..layer.tokens as usize)
-        .map(|t| {
-            // This head, among those of all the tokens.
-            let head = t * heads + head;
-            let correction = |c: usize| {
-                let at = head * corrections + c;
-                Correction {
-                    key: wide(&rest.keys[at * key..][..key]),
-                    value: values[at * width + value] as f64,
-                    strength: rest.strength[at] as f64,
-                }
-            };
-            Token {
-                query: wide(&rest.queries[head * key..][..key]),
-                keep: rest.keep[head] as f64,
-                corrections: (0..corrections).map(correction).collect(),
-            }
-        })
-        .collect()
 }
 
 #[test]
 fn linear_attention_follows_its_reference() {
-    let device = Device::open().unwrap();
+    let device = card();
     let mut random = Random(3);
-    for (tokens_, key, corrections) in [
-        (1, 128, 3),
-        (16, 128, 3),
-        (61, 128, 1),
-        (256, 64, 2),
-        (1021, 16, 1),
+    for (tokens, key, corrections, values, heads) in [
+        (1, 128, 3, 64, 3),
+        (16, 128, 3, 64, 3),
+        (61, 128, 1, 64, 3),
+        (256, 64, 2, 64, 3),
+        (1021, 16, 1, 64, 3),
+        (3, 128, 1, 128, 2),
+        (4, 5, 2, 70, 1),
     ] {
-        let layer = Layer {
-            tokens: tokens_,
-            terms: 16,
-            heads: 3,
-            key,
-            corrections,
-        };
-        let program = layer.attention();
-        let kernel = ready(&device, &program, &ways(&program)[0]);
-        for kind in NUMBERS {
-            let values = random.of_kind((layer.tokens * layer.results()) as usize, kind);
-            let rest = rest(&layer, &mut random);
-            let got = kernel.run(&device, &given(&values, &rest));
-            let rows = (layer.heads * VALUES) as usize;
-            for row in (0..rows).step_by(7) {
-                let state = wide(&rest.state[row * key as usize..][..key as usize]);
-                let tokens = tokens(
-                    &layer,
-                    &values,
-                    &rest,
-                    row / VALUES as usize,
-                    row % VALUES as usize,
-                );
-                let tolerances = tolerance::linear_attention(F32, &state, &tokens);
-                let (wanted, _) = linear_attention_reference(state, &tokens);
-                let results: Vec<f32> = got[0].iter().skip(row).step_by(rows).copied().collect();
-                judge(
-                    &format!("{layer:?} {kind:?} row {row}"),
-                    &results,
-                    expected(wanted, tolerances),
-                );
-            }
-        }
+        let strengths = heads * corrections;
+        let lines = format!(
+            "give queries half {} x {tokens}\ngive keys half {} x {tokens}\ngive values half {} x {tokens}\ngive keep single {heads} x {tokens}\ngive strength single {strengths} x {tokens}\ngive state single {key} x {}\nwant y, state = linear_attention(queries, keys, values, keep, strength, state)",
+            heads * key,
+            strengths * key,
+            strengths * values,
+            heads * values
+        );
+        follows_its_reference(&device, &lines, &mut random);
     }
 }
 
@@ -538,10 +650,16 @@ fn given<'a>(values: &'a [f32], rest: &'a Rest) -> [(&'a str, &'a [f32]); 6] {
     ]
 }
 
-/// Joined to a matrix product, linear attention does the same calculation, so no bit changes.
+/// Joined to a matrix product, linear attention does the same calculation, so no bit changes. The
+/// compiler can round a product in another way once it is joined, so the product is given whole
+/// numbers, which it does not round.
 #[test]
 fn joining_a_product_to_attention_changes_no_bit() {
-    let device = Device::open().unwrap();
+    let device = card();
+    // Without calculations on 16 bits, what passes inside a group keeps more digits.
+    if !device.features().contains(&glsl::HALVES) {
+        return;
+    }
     let mut random = Random(4);
     let layer = Layer {
         tokens: 64,
@@ -550,11 +668,8 @@ fn joining_a_product_to_attention_changes_no_bit() {
         key: 64,
         corrections: 1,
     };
-    let input = random.halves((layer.tokens * layer.terms) as usize, 0.5);
-    let weights = packed(
-        layer.terms,
-        &random.halves((layer.results() * layer.terms) as usize, 0.02),
-    );
+    let input = random.whole((layer.tokens * layer.terms) as usize, 1);
+    let weights = random.whole((layer.results() * layer.terms) as usize, 1);
     let rest = rest(&layer, &mut random);
     let given = [
         &given(&[], &rest)[1..],
@@ -564,12 +679,12 @@ fn joining_a_product_to_attention_changes_no_bit() {
     let program = layer.both();
     let (mut joined, mut apart) = (0, vec![]);
     // Those apart first, since the others are compared with them.
-    let mut ways = ways(&program);
+    let mut ways = ways_with(&program, device.features());
     ways.sort_by_key(|way| std::cmp::Reverse(way.len()));
     for way in ways {
         if way
             .iter()
-            .any(|c| glsl::group_memory(c) > device.group_memory())
+            .any(|c| glsl::group_memory(c, device.features()) > device.group_memory())
         {
             continue;
         }
@@ -596,10 +711,10 @@ fn joining_a_product_to_attention_changes_no_bit() {
     assert!(joined > 5, "{joined}");
 }
 
-/// The clock of the card has given no time at all to kernels that ran for a millisecond.
+/// The clock of a card can give wrong times, so it is compared with the one of the processor.
 #[test]
 fn the_card_and_the_processor_agree_on_time() {
-    let device = Device::open().unwrap();
+    let device = card();
     let mut random = Random(5);
     let layer = Layer {
         tokens: 256,
@@ -611,10 +726,14 @@ fn the_card_and_the_processor_agree_on_time() {
     let values = random.halves((layer.tokens * layer.results()) as usize, 1.0);
     let rest = rest(&layer, &mut random);
     let program = layer.attention();
-    let kernel = ready(&device, &program, &ways(&program)[0]);
+    let kernel = ready(
+        &device,
+        &program,
+        &ways_with(&program, device.features())[0],
+    );
     // Ten launches in a row, so that sending them takes little of the time.
     let plan = kernel.plan(&device, &given(&values, &rest), 10);
-    // Other programs can only make the processor wait longer, so the closest run counts.
+    // Other software can only make the processor wait longer, so the closest run counts.
     let mut closest = 0.0f64;
     for _ in 0..10 {
         let start = std::time::Instant::now();
@@ -626,330 +745,177 @@ fn the_card_and_the_processor_agree_on_time() {
     assert!(closest > 0.5, "the card counts {closest} of the time");
 }
 
-/// Places in a row of `below` numbers, as a value of whole numbers holds them.
-fn places(random: &mut Random, count: usize, below: usize) -> Vec<f32> {
-    (0..count)
-        .map(|_| (random.share() * below as f32) as usize as f32)
-        .collect()
-}
-
+/// Among the first numbers of a row only, when they are fewer or more than what is chosen.
 #[test]
 fn choose_follows_its_reference() {
-    let device = Device::open().unwrap();
-    let mut random = Random(12);
+    let device = card();
+    let mut random = Random(15);
     for (width, rows, count) in [
-        (512, 3, 10),
+        (512, 6, 10),
         (256, 1, 256),
         (3, 4, 2),
         (100, 5, 1),
         (4096, 2, 7),
+        (300, 6, 300),
+        (4500, 6, 2048),
     ] {
         let program = program(&format!(
-            "give x single {width} x {rows}\nwant places = choose(x, count = {count})"
-        ));
-        for way in ways(&program) {
-            let kernel = ready(&device, &program, &way);
-            let check = |what: &str, x: Vec<f32>| {
-                let got = &kernel.run(&device, &[("x", &x)])[0];
-                for (x, got) in x.chunks(width).zip(got.chunks(count)) {
-                    let chosen = choice_reference(&wide(x), count);
-                    let wanted: Vec<_> = (0..width).filter(|i| chosen[*i]).collect();
-                    let mut got: Vec<_> = got.iter().map(|p| *p as usize).collect();
-                    got.sort();
-                    assert_eq!(got, wanted, "{what}, {count} of {width}");
-                }
-            };
-            for kind in NUMBERS {
-                check(&format!("{kind:?}"), random.of_kind(width * rows, kind));
-            }
-            // Many equal numbers, some infinite ones, and zeros of both signs.
-            check("whole", random.whole(width * rows, 3));
-            let odd = [
-                0.0,
-                -0.0,
-                f32::INFINITY,
-                f32::NEG_INFINITY,
-                f32::MAX,
-                -1e-40,
-            ];
-            let of = places(&mut random, width * rows, odd.len());
-            check("odd", of.iter().map(|i| odd[*i as usize]).collect());
-        }
-        // The places stay in the row, and are all different, even when no number is valid.
-        let kernel = ready(&device, &program, &ways(&program)[0]);
-        let got = &kernel.run(&device, &[("x", &vec![f32::NAN; width * rows])])[0];
-        for got in got.chunks(count) {
-            let mut got: Vec<_> = got.iter().map(|p| *p as usize).collect();
-            got.sort();
-            got.dedup();
-            assert!(got.len() == count && got[count - 1] < width, "{got:?}");
-        }
-    }
-}
-
-/// Each row of the result with a matrix of its own, when the rows of `left` serve once or more.
-#[test]
-fn chosen_product_follows_its_reference() {
-    let device = Device::open().unwrap();
-    let mut random = Random(13);
-    for (terms, columns, matrices, count, rows, serving) in [
-        (48, 64, 5, 3, 2, 3),
-        (48, 64, 5, 3, 2, 1),
-        (768, 128, 4, 2, 3, 2),
-        (16, 16, 2, 1, 1, 1),
-    ] {
-        let results = count * rows;
-        let program = program(&format!(
-            "give left half {terms} x {}\ngive right half 16 x {}\ngive chosen whole {count} x {rows} below {matrices}\nwant y = chosen_product(left, right, chosen, columns = {columns})",
-            results / serving,
-            columns / 16 * terms * matrices
-        ));
-        for way in ways(&program) {
-            let kernel = ready(&device, &program, &way);
-            for kind in NUMBERS {
-                let left = random.of_kind(terms * results / serving, kind);
-                let weights = random.of_kind(terms * columns * matrices, Numbers::Ordinary);
-                let one = weights.chunks(terms * columns);
-                let right: Vec<f32> = one.clone().flat_map(|w| packed(terms as u32, w)).collect();
-                let mut chosen = places(&mut random, results, matrices);
-                chosen[0] = matrices as f32 - 1.0;
-                let got = kernel.run(
-                    &device,
-                    &[("left", &left), ("right", &right), ("chosen", &chosen)],
-                );
-                let matrices: Vec<_> = one.collect();
-                let what = format!("{terms} x {columns}, {count} of {rows}, {kind:?}");
-                for (row, got) in got[0].chunks(columns).enumerate() {
-                    let left = &left[row / serving * terms..][..terms];
-                    let matrix = matrices[chosen[row] as usize];
-                    judge_product(&what, terms as u32, left, matrix, got);
-                }
-            }
-        }
-    }
-}
-
-/// The sum of a formula, and formulas that read the numbers at chosen places.
-#[test]
-fn sums_and_chosen_places_follow_their_references() {
-    let device = Device::open().unwrap();
-    let mut random = Random(14);
-    for (width, rows, count) in [(512, 3, 10), (24, 5, 256), (3072, 1, 3), (1, 2, 1)] {
-        for formula in [
-            "sum(x * g)",
-            "sum(x[places])",
-            "x[places] / 2 + g[0 to 1]",
-            "one[places] - x[places]",
-        ] {
-            let program = program(&format!(
-                "give x half {width} x {rows}\ngive g half {width} x {rows}\ngive one single {width} x 1\ngive places whole {count} x {rows} below {width}\nwant y = single({formula})"
-            ));
-            let one = random.of_kind(width, Numbers::Ordinary);
-            let places = places(&mut random, count * rows, width);
-            for way in ways(&program) {
-                let kernel = ready(&device, &program, &way);
-                for kind in [Numbers::Ordinary, Numbers::Tiny, Numbers::Zero] {
-                    let mut halves = || random.of_kind(width * rows, kind);
-                    let (x, g) = (halves(), halves());
-                    let given: [(&str, &[f32]); 4] =
-                        [("x", &x), ("g", &g), ("one", &one), ("places", &places)];
-                    let got = &kernel.run(&device, &given)[0];
-                    // What each number of the result is the sum of.
-                    let sums = (0..rows).flat_map(|row| {
-                        let of = |all: &[f32]| wide(&all[row * width..][..width]);
-                        let (x, g) = (of(&x), of(&g));
-                        let places = places[row * count..][..count].iter().map(|p| *p as usize);
-                        match formula {
-                            "sum(x * g)" => vec![x.iter().zip(&g).map(|(x, g)| x * g).collect()],
-                            "sum(x[places])" => vec![places.map(|p| x[p]).collect()],
-                            "one[places] - x[places]" => {
-                                places.map(|p| vec![one[p] as f64, -x[p]]).collect()
-                            }
-                            _ => places.map(|p| vec![x[p] / 2.0, g[0]]).collect::<Vec<_>>(),
-                        }
-                    });
-                    let mut count = 0;
-                    for (i, terms) in sums.enumerate() {
-                        let rounded = |x: &f64| stored(F32, *x);
-                        let errors: Vec<f64> = terms.iter().map(rounded).collect();
-                        let result = sum_reference(&terms);
-                        assert!(
-                            (got[i] as f64 - result).abs()
-                                <= tolerance::sum_of(F32, &terms, &errors),
-                            "{formula}, {width} x {rows}, {kind:?}, {i}: {} for {result}",
-                            got[i]
-                        );
-                        count += 1;
-                    }
-                    assert_eq!(count, got.len());
-                }
-            }
-        }
-    }
-}
-
-/// Among the first numbers of a row only, when they are fewer or more than what is chosen.
-#[test]
-fn choose_among_follows_its_reference() {
-    let device = Device::open().unwrap();
-    let mut random = Random(15);
-    for (width, rows, count) in [(512, 6, 10), (300, 6, 300), (3, 4, 2), (4500, 6, 2048)] {
-        let program = program(&format!(
-            "give x single {width} x {rows}\ngive among whole 1 x {rows} below {}\nwant places = choose_among(x, among, count = {count})",
+            "give x single {width} x {rows}\ngive among whole 1 x {rows} below {}\nwant places = choose(x, among, count = {count})",
             width + 1
         ));
-        for way in ways(&program) {
-            let kernel = ready(&device, &program, &way);
-            let mut check = |what: &str, x: Vec<f32>| {
-                let mut among = places(&mut random, rows, width + 1);
-                let limits = [0, 1, count, count + 1, width];
-                for (among, limit) in among.iter_mut().zip(limits) {
-                    *among = limit.min(width) as f32;
-                }
-                let got = &kernel.run(&device, &[("x", &x), ("among", &among)])[0];
-                for (row, got) in got.chunks(count).enumerate() {
-                    let among = among[row] as usize;
-                    let chosen = choice_reference(&wide(&x[row * width..][..among]), count);
-                    let wanted: Vec<_> = (0..among).filter(|i| chosen[*i]).collect();
-                    let mut got: Vec<_> = got.iter().map(|p| *p as usize).collect();
-                    assert!(
-                        got[wanted.len()..].iter().all(|p| *p == 0),
-                        "{what}, {among} of {width}: what is left has to be 0"
-                    );
-                    got.truncate(wanted.len());
-                    got.sort();
-                    assert_eq!(got, wanted, "{what}, {count} among {among} of {width}");
-                }
-            };
-            let all = width * rows;
-            let mut random = Random(16);
-            for kind in NUMBERS {
-                check(&format!("{kind:?}"), random.of_kind(all, kind));
+        let ways = all_ways(&device, &program);
+        let limits = [width, 0, 1, count, count + 1, width / 2];
+        let among: Vec<f32> = (0..rows).map(|r| limits[r % 6].min(width) as f32).collect();
+        let all = width * rows;
+        let run = |what: &str, x: Vec<f32>| {
+            let what = format!("{what}, {count} of {width}");
+            check(&device, &program, &ways, &what, &[x, among.clone()]);
+        };
+        // Whole numbers are often equal.
+        for kind in NUMBERS {
+            run(&format!("{kind:?}"), random.of_kind(all, kind));
+        }
+        let odd = [
+            0.0,
+            -0.0,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MAX,
+            -1e-30,
+        ];
+        run("odd", (0..all).map(|_| random.one(&odd)).collect());
+        // The places stay in the row, and are all different, even when no number is valid.
+        let given = [("x", &vec![f32::NAN; all][..]), ("among", &among[..])];
+        for way in &ways {
+            for (row, got) in way.run(&device, &given)[0].chunks(count).enumerate() {
+                let chosen = count.min(among[row] as usize);
+                let mut got: Vec<_> = got[..chosen].iter().map(|p| *p as usize).collect();
+                got.sort();
+                got.dedup();
+                let inside = got.last().is_none_or(|p| *p < among[row] as usize);
+                assert!(got.len() == chosen && inside, "{got:?}");
             }
-            check("whole", random.whole(all, 3));
-            let odd = [
-                0.0,
-                -0.0,
-                f32::INFINITY,
-                f32::NEG_INFINITY,
-                f32::MAX,
-                -1e-30,
-            ];
-            let of = places(&mut random, all, odd.len());
-            check("odd", of.iter().map(|i| odd[*i as usize]).collect());
         }
     }
 }
 
-/// Each token with places of its own, from a single one to all that a row can hold.
-#[test]
-fn chosen_attention_follows_its_reference() {
-    let device = Device::open().unwrap();
+/// Each token with rows of its own, from a single one to all that it can read, or all the tokens
+/// with the same rows. One test for each size, so that they can run side by side.
+macro_rules! attention {
+    ($($name:ident $sizes:expr;)*) => {
+        mod attention {
+            $(mod $name {
+                #[test]
+                fn chosen_rows() { super::super::attention_follows($sizes, true) }
+                #[test]
+                fn same_rows() { super::super::attention_follows($sizes, false) }
+            })*
+        }
+    };
+}
+
+attention! {
+    large_heads [16, 256, 40, 12, 3];
+    many_rows [8, 64, 100, 7, 4];
+    one_token [16, 16, 5, 5, 1];
+    uneven_sizes [3, 20, 9, 4, 2];
+}
+
+fn attention_follows([heads, key, rows, count, tokens]: [usize; 5], chosen_rows: bool) {
+    let device = card();
     let mut random = Random(17);
-    for (heads, key, rows, count, tokens) in
-        [(16, 256, 40, 12, 3), (8, 64, 100, 7, 4), (16, 16, 5, 5, 1)]
     {
-        let program = program(&format!(
-            "give q half {} x {tokens}\ngive k half {key} x {rows}\ngive v half {key} x {rows}\ngive places whole {count} x {tokens} below {rows}\ngive among whole 1 x {tokens} below {}\nwant y = chosen_attention(q, k, v, places, among)",
+        let given = format!(
+            "give q half {} x {tokens}\ngive k half {key} x {rows}\ngive v half {key} x {rows}\ngive among whole 1 x {tokens} below {}\n",
             heads * key,
             rows + 1
-        ));
-        let kernels: Vec<_> = ways(&program)
-            .into_iter()
-            .map(|way| (ready(&device, &program, &way), way))
-            .collect();
-        for scores in NUMBERS {
-            for values in NUMBERS {
-                let q = random.of_kind(heads * key * tokens, scores);
-                let k = random.of_kind(key * rows, scores);
-                let v = random.of_kind(key * rows, values);
-                let places = places(&mut random, count * tokens, rows);
-                // One place, then more than a row of places holds, then some of them.
-                let among: Vec<f32> = (0..tokens)
-                    .map(|t| [1, rows, count / 2 + 1, count][t % 4] as f32)
-                    .collect();
-                let given: [(&str, &[f32]); 5] = [
-                    ("q", &q),
-                    ("k", &k),
-                    ("v", &v),
-                    ("places", &places),
-                    ("among", &among),
-                ];
-                let row = |all: &[f32], row: usize| wide(&all[row * key..][..key]);
-                let wanted = (0..tokens).flat_map(|t| {
-                    let many = (among[t] as usize).min(count);
-                    let chosen = places[t * count..][..many].iter().map(|p| *p as usize);
-                    let chosen: Vec<_> = chosen.collect();
-                    let keys: Vec<_> = chosen.iter().map(|p| row(&k, *p)).collect();
-                    let values: Vec<_> = chosen.iter().map(|p| row(&v, *p)).collect();
-                    let q = &q;
-                    (0..heads * key).map(move |i| {
-                        let query = row(q, t * heads + i / key);
-                        let value = values.iter().map(|v| v[i % key]).collect();
-                        Expected {
-                            result: attention_reference(&query, &keys, &value),
-                            tolerance: tolerance::attention(F32, &query, &keys, &value),
-                        }
-                    })
-                });
-                // The reference is slow, so it serves for every way.
-                let (results, tolerances): (Vec<f64>, Vec<f64>) =
-                    wanted.map(|e| (e.result, e.tolerance)).unzip();
-                for (kernel, way) in &kernels {
-                    let what = format!(
-                        "{heads} x {key}, {count} of {rows}, {scores:?} {values:?} {:?}",
-                        way[0].kernels
-                    );
-                    let got = kernel.run(&device, &given);
-                    judge(
-                        &what,
-                        &got[0],
-                        expected(results.clone(), tolerances.clone()),
-                    );
+        );
+        let chosen = format!(
+            "{given}give places whole {count} x {tokens} below {rows}\nwant y = attention(q, k[rows places], v[rows places], among, sets = {tokens})"
+        );
+        let same = format!("{given}want y = attention(q, k, v, among)");
+        let (lines, most) = if chosen_rows {
+            (chosen, count)
+        } else {
+            (same, rows)
+        };
+        {
+            let program = program(&lines);
+            let ways = all_ways(&device, &program);
+            let at = |name: &str| {
+                let mut given = program.given.iter();
+                given
+                    .position(|id| program.values[*id].name == name)
+                    .unwrap()
+            };
+            for scores in NUMBERS {
+                for values in NUMBERS {
+                    let mut given = of_kinds(&program, &mut random, |_, name| {
+                        if name == "v" { values } else { scores }
+                    });
+                    let limits = [1, rows, most / 2 + 1, most];
+                    given[at("among")] = (0..tokens).map(|t| limits[t % 4] as f32).collect();
+                    let what = format!("{lines}\n{scores:?} {values:?}");
+                    check(&device, &program, &ways, &what, &given);
                 }
             }
         }
     }
 }
 
-/// Both ways to put rows in a memory: the new ones are there, and no other number has moved.
+/// ADR 0043: in the places that cannot be read, no number can change a result.
 #[test]
-fn stores_change_only_their_rows() {
-    let device = Device::open().unwrap();
+fn what_attention_cannot_read_changes_nothing() {
+    let device = card();
+    let mut random = Random(19);
+    let program = program(
+        "give q half 60 x 2\ngive k half 20 x 11\ngive v half 20 x 11\ngive among whole 1 x 2 below 12\nwant y = attention(q, k, v, among)",
+    );
+    let q = random.halves(120, 1.0);
+    let among = [3.0, 7.0];
+    for way in all_ways(&device, &program) {
+        let (mut k, mut v) = (random.halves(220, 1.0), random.halves(220, 1.0));
+        let run = |k: &[f32], v: &[f32]| {
+            way.run(&device, &[("q", &q), ("k", k), ("v", v), ("among", &among)])
+        };
+        let before = run(&k, &v);
+        for wrong in [f32::NAN, f32::INFINITY] {
+            k[7 * 20..].fill(wrong);
+            v[7 * 20..].fill(wrong);
+            assert!(run(&k, &v) == before, "{}", way.what);
+        }
+    }
+}
+
+/// Rows put in a memory: the new ones are there, and no other number has changed.
+#[test]
+fn a_program_changes_only_the_rows_that_it_names() {
+    let device = card();
     let mut random = Random(18);
-    for (width, count, rows) in [(256, 1, 32), (128, 5, 16), (64, 16, 16), (16, 3, 48)] {
-        let text = "give x half WIDTH x COUNT\ngive first whole 1 x 1 below LIMIT\n"
-            .replace("WIDTH", &width.to_string())
-            .replace("COUNT", &count.to_string())
-            .replace("LIMIT", &(rows - count + 1).to_string());
-        for (operation, row, all) in [
-            ("store", width, rows),
-            ("store_packed", 16, rows / 16 * width),
-        ] {
-            let program = program(&format!(
-                "{text}give memory half {row} x {all}\nmemory = {operation}(x, first, memory)"
-            ));
-            for way in ways(&program) {
-                let kernel = ready(&device, &program, &way);
-                for first in [0, 1.min(rows - count), rows - count] {
-                    let x = random.of_kind(width * count, Numbers::Spread);
-                    let before = random.of_kind(width * rows, Numbers::Spread);
-                    let first_given = [first as f32];
-                    let mut wanted = before.clone();
-                    wanted[first * width..][..count * width].copy_from_slice(&x);
-                    let as_stored = |m: &[f32]| match operation {
-                        "store" => m.to_vec(),
-                        _ => packed(width as u32, m),
-                    };
-                    let memory = as_stored(&before);
-                    let given: [(&str, &[f32]); 3] =
-                        [("x", &x), ("first", &first_given), ("memory", &memory)];
-                    let got = kernel.run(&device, &given);
-                    assert!(
-                        got[0] == as_stored(&wanted),
-                        "{operation}, {count} rows of {width} from {first} in {rows}"
-                    );
-                }
+    for (width, count, rows) in [
+        (256, 1, 32),
+        (128, 5, 16),
+        (64, 16, 16),
+        (16, 3, 48),
+        (3, 40, 90),
+    ] {
+        let program = program(&format!(
+            "give x half {width} x {count}\ngive places whole {count} x 1 below {rows}\ngive memory half {width} x {rows}\nmemory[rows places] = x * 1"
+        ));
+        for way in all_ways(&device, &program) {
+            for first in [0, 1.min(rows - count), rows - count] {
+                let x = random.of_kind(width * count, Numbers::Spread);
+                let before = random.of_kind(width * rows, Numbers::Spread);
+                let places: Vec<f32> = (first..first + count).map(|p| p as f32).collect();
+                let mut wanted = before.clone();
+                wanted[first * width..][..count * width].copy_from_slice(&x);
+                let given: [(&str, &[f32]); 3] =
+                    [("x", &x), ("places", &places), ("memory", &before)];
+                let got = way.run(&device, &given);
+                assert!(
+                    got[0] == wanted,
+                    "{count} rows of {width} from {first} in {rows}"
+                );
             }
         }
     }
@@ -957,43 +923,47 @@ fn stores_change_only_their_rows() {
 
 #[test]
 fn chosen_rows_are_the_ones_of_the_table() {
-    let device = Device::open().unwrap();
+    let device = card();
     let mut random = Random(19);
     for (width, given, rows) in [(256, 40, 1), (3072, 5, 9), (12, 300, 7)] {
         let program = program(&format!(
-            "give table half {width} x {given}\ngive chosen whole 1 x {rows} below {given}\nwant y = chosen_rows(table, chosen)"
+            "give table half {width} x {given}\ngive chosen whole 1 x {rows} below {given}\nwant y = table[rows chosen] * 1"
         ));
         let table = random.of_kind(width * given, Numbers::Spread);
-        let mut chosen = places(&mut random, rows, given);
+        let mut chosen: Vec<f32> = (0..rows).map(|_| random.below(given) as f32).collect();
         chosen[rows - 1] = given as f32 - 1.0;
         let wanted: Vec<f32> = chosen
             .iter()
             .flat_map(|p| table[*p as usize * width..][..width].to_vec())
             .collect();
-        for way in ways(&program) {
-            let got = ready(&device, &program, &way)
-                .run(&device, &[("table", &table), ("chosen", &chosen)]);
+        for way in all_ways(&device, &program) {
+            let got = way.run(&device, &[("table", &table), ("chosen", &chosen)]);
             assert!(got[0] == wanted, "{rows} rows of {width} among {given}");
         }
     }
+}
+
+/// Places in a row of `below` numbers, as a value of whole numbers holds them.
+fn places(random: &mut Random, count: usize, below: usize) -> Vec<f32> {
+    (0..count).map(|_| random.below(below) as f32).collect()
 }
 
 /// Programs where kernels and formulas read small numbers in different ways.
 fn small_programs(kind: &str) -> Vec<String> {
     let give = |row: usize, rows: usize| {
         format!(
-            "give powers power {row} x {}\ngive small {kind} {row} x {rows} scaled by powers\n",
-            rows / 32
+            "give powers power {} x {rows}\ngive small {kind} {row} x {rows} scaled by powers\n",
+            row / 32
         )
     };
     vec![
         // Four numbers at a time, one at a time, a sum, a part of a row, and chosen places.
         format!("{}want y = small * 1", give(256, 64)),
-        format!("{}want y = small * 1", give(6, 64)),
+        format!("{}want y = small * 1", give(32, 64)),
         // Six powers, which do not fill two words of 32 bits.
-        format!("{}want y = small * 1", give(6, 32)),
-        format!("{}want y = sum(small)", give(16, 64)),
-        format!("{}want y = small[3 to 8] * 1", give(16, 64)),
+        format!("{}want y = small * 1", give(64, 3)),
+        format!("{}want y = sum(small)", give(32, 64)),
+        format!("{}want y = small[3 to 8] * 1", give(32, 64)),
         // Each thread takes another number of the four that one read gives.
         format!(
             "give q half 256 x 32\ngive keep single 2 x 32\ngive state single 128 x 128\n{}want y, state = linear_attention(q, q, small, keep, keep, state)",
@@ -1005,20 +975,20 @@ fn small_programs(kind: &str) -> Vec<String> {
             give(256, 64)
         ),
         format!(
-            "{}give chosen whole 3 x 64 below 16\nwant y = small[chosen] * 1",
-            give(16, 64)
+            "{}give chosen whole 3 x 64 below 32\nwant y = small[chosen] * 1",
+            give(32, 64)
         ),
         format!(
-            "{}give chosen whole 1 x 5 below 64\nwant y = chosen_rows(small, chosen)",
+            "{}give chosen whole 1 x 5 below 64\nwant y = small[rows chosen] * 1",
             give(256, 64)
         ),
         format!(
             "give x half 64 x 4\n{}want y = matrix_product(x, small)",
-            give(16, 256)
+            give(64, 64)
         ),
         format!(
-            "give x half 64 x 3\n{}give chosen whole 2 x 3 below 4\nwant y = chosen_product(x, small, chosen, columns = 64)",
-            give(16, 1024)
+            "give x half 64 x 3\n{}give chosen whole 2 x 3 below 4\nwant y = matrix_product(x[rows repeated 2], small[rows chosen by 64], matrices = 6)",
+            give(64, 256)
         ),
     ]
 }
@@ -1026,7 +996,7 @@ fn small_programs(kind: &str) -> Vec<String> {
 /// Small numbers give the same bits as the numbers of 16 bits that they stand for.
 #[test]
 fn small_numbers_are_read_like_the_halves_they_stand_for() {
-    let device = Device::open().unwrap();
+    let device = card();
     let mut random = Random(21);
     for kind in ["quarter", "eighth"] {
         for text in small_programs(kind) {
@@ -1060,7 +1030,6 @@ fn small_numbers_are_read_like_the_halves_they_stand_for() {
                 })
                 .collect();
             let find = |name: &str| &given.iter().find(|g| g.0 == name).unwrap().1;
-            let row = small.values[small.named("small").unwrap()].row as usize;
             let decoded: Vec<f32> = find("small")
                 .iter()
                 .enumerate()
@@ -1069,7 +1038,7 @@ fn small_numbers_are_read_like_the_halves_they_stand_for() {
                         "quarter" => quarter(*code as u8).unwrap(),
                         _ => eighth(*code as u8),
                     };
-                    let scale = power(find("powers")[i / row / 32 * row + i % row] as u8);
+                    let scale = power(find("powers")[i / SHARED as usize] as u8);
                     trognon_vulkan::half::to(trognon_vulkan::half::from(
                         (number * scale.unwrap()) as f32,
                     ))
@@ -1089,8 +1058,8 @@ fn small_numbers_are_read_like_the_halves_they_stand_for() {
                     )
                 })
                 .collect();
-            let large_ways = ways(&large);
-            for way in ways(&small) {
+            let large_ways = ways_with(&large, device.features());
+            for way in ways_with(&small, device.features()) {
                 // The same kernels with the same settings, on halves.
                 let same = large_ways.iter().find(|w| {
                     let pairs = w.iter().zip(&way);
@@ -1104,6 +1073,141 @@ fn small_numbers_are_read_like_the_halves_they_stand_for() {
                     all.concat().iter().map(of).collect()
                 };
                 assert!(bits(&got) == bits(&wanted), "{text}\n{:?}", way[0].kernels);
+            }
+        }
+    }
+}
+
+/// The numbers of each value that the steps say they need, then those that they say they give.
+type Said = [BTreeSet<(String, u32)>; 2];
+
+fn said(schedule: &Schedule, steps: &[Step], at: &Sizes, said: &mut Said) {
+    // The values of these programs are read whole.
+    let whole = |value: &str, _: u32, _: u32| panic!("a place in `{value}`");
+    let mut add = |which: usize, piece: &Piece, from: &Expression, columns: u32| {
+        let value = schedule.values.iter().find(|v| v.name == piece.value);
+        let value = value.unwrap();
+        let trognon_gen::schedule::Place::Memory { rows } = value.place else {
+            panic!("`{}` is not in memory", value.name)
+        };
+        let row = piece.row.floor(at, &whole);
+        // Nothing is past the end of a row, or after the last row.
+        let from = from.floor(at, &whole);
+        for r in row..rows.min(row + piece.rows) {
+            let columns = from..value.row.min(from + columns);
+            said[which].extend(columns.map(|c| (piece.value.clone(), r * value.row + c)));
+        }
+    };
+    for step in steps {
+        match step {
+            Step::Needs { piece, kept } => {
+                add(0, piece, &piece.column, piece.columns);
+                add(0, piece, &kept.from, kept.columns);
+            }
+            Step::Gives(piece) => add(1, piece, &piece.column, piece.columns),
+            _ => {}
+        }
+    }
+    for step in steps {
+        if let Step::Each {
+            index,
+            from,
+            to,
+            by,
+            steps,
+        } = step
+        {
+            for i in (*from..*to).step_by(*by as usize) {
+                let mut at = at.clone();
+                at.insert(index.clone(), i.to_string());
+                self::said(schedule, steps, &at, said);
+            }
+        }
+    }
+}
+
+/// ADR 0031: a false declaration gives wrong results once the kernel is joined. One group runs
+/// alone, twice, and between the two everything that it does not say it needs changes. What it
+/// gives has to stay the same, and it must write all of it and nothing else.
+#[test]
+fn a_kernel_reads_and_writes_what_it_says() {
+    let device = card();
+    let mut random = Random(41);
+    let known = Known::own();
+    let sizes = [1, 2, 3, 4, 16, 32, 64, 128, 256, 512];
+    // Only the kernels that this card can run.
+    let able = |k: &&trognon_gen::kernel::Kernel| {
+        k.uses
+            .iter()
+            .all(|u| device.features().contains(&u.as_str()))
+    };
+    for kernel in known.kernels.iter().filter(able) {
+        let programs = std::iter::repeat_with(|| draw(kernel.operation(), &mut random, &sizes).1);
+        let programs = programs.take(3000).filter(|p| {
+            let count = |id: &usize| p.values[*id].row * p.values[*id].rows;
+            !kernel.works(p, 0).is_empty() && p.given.iter().map(count).sum::<u32>() < 200_000
+        });
+        let programs: Vec<_> = programs.take(3).collect();
+        assert!(!programs.is_empty(), "{}", kernel.name);
+        for program in programs {
+            for work in kernel.works(&program, 0) {
+                let mut at = Sizes::new();
+                for (index, count) in &work.groups {
+                    let one = (random.share() * *count as f32) as u32;
+                    at.insert(index.clone(), one.to_string());
+                }
+                let same = |name: &str| name.to_string();
+                let group = |name: &str| at.get(name)?.parse().ok().map(Expression::Number);
+                let change = Change {
+                    kernel: &same,
+                    value: &same,
+                    name: &group,
+                    size: &|n: &u32| Some(*n),
+                };
+                let mut one = change.schedule(&work.alone()).unwrap();
+                one.groups.iter_mut().for_each(|g| g.1 = 1);
+                let mut read_and_written = Said::default();
+                said(&one, &one.steps, &Sizes::new(), &mut read_and_written);
+                let [needs, gives] = read_and_written;
+                let all = |random: &mut Random| -> Vec<Vec<f32>> {
+                    let of = |v: &trognon_gen::program::Value| {
+                        let count = (v.row * v.rows) as usize;
+                        match v.below {
+                            Some(below) => places(random, count, below as usize),
+                            None => random.halves(count, 1.0),
+                        }
+                    };
+                    program.values.iter().map(of).collect()
+                };
+                let first = all(&mut random);
+                let mut second = all(&mut random);
+                for (id, value) in program.values.iter().enumerate() {
+                    for (i, x) in second[id].iter_mut().enumerate() {
+                        if needs.contains(&(value.name.clone(), i as u32)) {
+                            *x = first[id][i];
+                        }
+                    }
+                }
+                let ready = ready(&device, &program, &[one]);
+                let run = |numbers: &[Vec<f32>]| {
+                    let names = program.values.iter().map(|v| v.name.as_str());
+                    let given: Vec<_> = names.zip(numbers.iter().map(|n| &n[..])).collect();
+                    ready.run(&device, &given)
+                };
+                let (one, two) = (run(&first), run(&second));
+                for (r, id) in program.results.iter().enumerate() {
+                    let name = &program.values[*id].name;
+                    for i in 0..one[r].len() {
+                        let what = format!("{}, number {i} of `{name}`", kernel.name);
+                        let left = one[r][i] == first[*id][i] && two[r][i] == second[*id][i];
+                        if gives.contains(&(name.clone(), i as u32)) {
+                            let same = one[r][i].to_bits() == two[r][i].to_bits();
+                            assert!(same, "{what} depends on something it does not say");
+                        } else {
+                            assert!(left, "{what} is written, and it does not say so");
+                        }
+                    }
+                }
             }
         }
     }

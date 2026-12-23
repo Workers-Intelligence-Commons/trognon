@@ -168,7 +168,7 @@ fn a_written_schedule_reads_back_the_same() {
     }
 }
 
-/// A new file that nobody added to the list would be ignored without a word.
+/// Trognon ignores a new file that nobody added to the list, and nothing else would say so.
 #[test]
 fn every_operation_and_kernel_in_the_folders_is_known() {
     let texts = |folder: &str| -> Vec<String> {
@@ -185,7 +185,7 @@ fn every_operation_and_kernel_in_the_folders_is_known() {
     for text in kernels {
         let kernel = Kernel::parse(&text, &Known::own().operations).unwrap();
         // A kernel that uses an unknown feature would never run.
-        let feature = |u: &String| glsl::FEATURES.iter().any(|f| f.0 == u);
+        let feature = |u: &String| glsl::FEATURES.iter().any(|f| f == u);
         assert!(kernel.uses.iter().all(feature), "{text}");
         let known = |k: &Kernel| format!("{k:?}") == format!("{kernel:?}");
         assert!(Known::own().kernels.iter().any(known), "{text}");
@@ -196,7 +196,7 @@ fn every_operation_and_kernel_in_the_folders_is_known() {
 #[test]
 fn a_schedule_with_small_numbers_is_read_back_the_same() {
     let program = program(
-        "give x half 512 x 4\ngive powers power 16 x 1024\ngive right eighth 16 x 32768 scaled by powers\nwant y = rms_norm(matrix_product(x, right), right_scale, floor = 0.1)"
+        "give x half 512 x 4\ngive powers power 16 x 1024\ngive right eighth 512 x 1024 scaled by powers\nwant y = rms_norm(matrix_product(x, right), right_scale, floor = 0.1)"
             .replace("give x", "give right_scale half 1024 x 1\ngive x")
             .as_str(),
     );
@@ -206,7 +206,8 @@ fn a_schedule_with_small_numbers_is_read_back_the_same() {
     }
 }
 
-/// A kernel that hands the whole array to an instruction would take the codes for numbers.
+/// A kernel that gives the whole array to an instruction would read the codes of small numbers as
+/// if they were numbers of 16 bits.
 #[test]
 fn small_numbers_only_go_to_kernels_that_read_each_number() {
     let with = |kind: &str| {
@@ -217,12 +218,9 @@ fn small_numbers_only_go_to_kernels_that_read_each_number() {
         let sources = ways.iter().map(|s| s.kernels[0].source.clone());
         sources.collect::<std::collections::BTreeSet<_>>()
     };
-    assert_eq!(with("half 16 x 32768").len(), 2);
-    let small = with("eighth 16 x 32768 scaled by powers");
-    assert_eq!(
-        small.into_iter().collect::<Vec<_>>(),
-        ["matrix_product_plain"]
-    );
+    assert_eq!(with("half 512 x 1024").len(), 2);
+    let small = with("eighth 512 x 1024 scaled by powers");
+    assert_eq!(small.into_iter().collect::<Vec<_>>(), ["matrix_product"]);
 }
 
 /// When an operation takes the same value twice, a schedule still describes this value once.

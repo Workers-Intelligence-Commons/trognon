@@ -1,8 +1,12 @@
 trognon operation 1
-# The places of the `count` largest numbers of each row, counted from 0, in any order. Between two
-# equal numbers, the first place wins. A number that is not valid can be chosen or not.
+# The places of the `count` largest numbers of each row, counted from 0, among its first numbers.
+# `among` says how many numbers those are, for each row. When there are fewer than `count`, all are
+# chosen. In each row of the result, the chosen places come first, in any order, and the rest is 0.
+# Between two equal numbers, the first place is chosen first. A number that is not valid can be
+# chosen or not.
 operation choose
 takes input single width x rows
+takes among whole 1 x rows below width + 1
 number count
 size left = width - count
 gives places whole count x rows below width

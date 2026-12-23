@@ -11,18 +11,33 @@
 //!
 //! `y = x / (1 + exp(-x))` is a formula, calculated on each number. Its values have the same size,
 //! except that a single row serves for every row, and a single number in a row for the whole row.
-//! In a formula, `x[8 to 24]` is the part of each row that holds the numbers 8 to 23, counted
-//! from 0. A formula gives `half` numbers, or `single` ones with `single( )` around it.
+//! A formula gives `half` numbers, or `single` ones with `single( )` around it.
 //!
 //! `give chosen whole 10 x 4 below 512` is a value of whole numbers, from 0 to 511, which say
-//! places in other values. In a formula, each row of `x[chosen]` holds the numbers of the same row
-//! of `x` that are at the places in this row of `chosen`.
+//! places in other values. Operations and formulas can read a value in other ways than whole:
 //!
-//! `give right eighth 16 x 49152 scaled by powers` is a value of numbers of 4 bits, and `quarter`
-//! stands for numbers of 8 bits. `give powers power 16 x 1536`, on a line before, holds one power
-//! of two for each group of 32 numbers that follow one another in a column. An operation or a
+//! ```text
+//! x[8 to 24]                the numbers 8 to 23 of each row, counted from 0
+//! x[chosen]                 of each row, the numbers at the places in the same row of `chosen`
+//! x[rows chosen]            the rows at the places in `chosen`, which are taken row after row
+//! x[rows chosen by 64]      the same, where a place counts for 64 rows that follow one another
+//! x[rows repeated 5]        each row 5 times, one after the other
+//! x[rows chosen][8 to 24]   both
+//! ```
+//!
+//! When `x` has a single row, `x[chosen]` reads it for each row of `chosen`. When `chosen` has a
+//! single row, its places serve for each row of `x`.
+//!
+//! `memory[rows places] = ...` puts each row of the result at its place in a value that comes from
+//! outside. The other rows stay as they are, and the lines after it read the changed value. Two
+//! places must not be the same. Trognon does not check it.
+//!
+//! `give right eighth 64 x 1024 scaled by powers` is a value of numbers of 4 bits, and `quarter`
+//! stands for numbers of 8 bits. `give powers power 2 x 1024`, on a line before, holds one power
+//! of two for each group of 32 numbers that follow one another in a row. An operation or a
 //! formula that reads `half` numbers can read such a value. Each number is then multiplied by its
-//! power, which gives a `half` number. The number of rows is a multiple of 32.
+//! power, which gives a `half` number. The number of numbers in a row must be a
+//! multiple of 32.
 //!
 //! In a formula, `sum(x)` is the sum of all the numbers of each row of `x`.
 //!
@@ -38,9 +53,9 @@
 use crate::{
     formula::{self, DEEPEST},
     mistake::{Misfit, Mistake, MistakeKind, MistakeKind::*, Place, Side, close},
-    operation::{Operation, Operations, Own, PLACE, Port, Role, Shape, Unfit, kind},
-    schedule::{Kind, SHARED},
-    text::{Expression, Line, Sizes, Wrong, lines},
+    operation::{Operation, Operations, Own, Port, Role, Shape, Unfit, kind},
+    schedule::{self, Kind, SHARED},
+    text::{Expression, Line, Sign, Sizes, Wrong, lines},
 };
 use std::{ops::Range, sync::Arc};
 
@@ -68,12 +83,57 @@ impl Value {
     }
 }
 
+/// What an operation reads of a value, or where it puts its result, when it is not the whole
+/// value from its start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct View {
+    pub rows: Option<Rows>,
+    pub columns: Option<Columns>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rows {
+    /// The places are in this value. Each counts for `of` rows.
+    Chosen {
+        by: Id,
+        of: u32,
+    },
+    Repeated(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Columns {
+    Part { from: u32, count: u32 },
+    Chosen(Id),
+}
+
+impl View {
+    pub fn is_whole(&self) -> bool {
+        *self == View::default()
+    }
+
+    /// The values that hold its places.
+    pub fn places(&self) -> impl Iterator<Item = Id> {
+        let rows = match self.rows {
+            Some(Rows::Chosen { by, .. }) => Some(by),
+            _ => None,
+        };
+        let columns = match self.columns {
+            Some(Columns::Chosen(by)) => Some(by),
+            _ => None,
+        };
+        rows.into_iter().chain(columns)
+    }
+}
+
 /// An operation on the values of a program.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Applied {
     pub operation: Arc<Operation>,
     /// One for each port of the operation.
     pub values: Vec<Id>,
+    /// How it reads or puts each of them.
+    pub views: Vec<View>,
     /// The sizes that the values fix, and the numbers that the program gives.
     pub sizes: Sizes,
 }
@@ -91,8 +151,22 @@ impl Applied {
         self.values(Role::Takes)
     }
 
+    /// The values that say places are read too.
     pub fn reads(&self) -> Vec<Id> {
-        self.values(Role::Gives)
+        let places = self.views.iter().flat_map(View::places);
+        self.values(Role::Gives).into_iter().chain(places).collect()
+    }
+
+    /// Everything that it reads or writes.
+    pub fn touches(&self) -> Vec<Id> {
+        [self.reads(), self.writes()].concat()
+    }
+
+    /// Whether it reads or writes this value from its start to its end, and nowhere else.
+    pub fn is_whole(&self, value: Id) -> bool {
+        let mut all = self.values.iter().zip(&self.views);
+        all.all(|(v, view)| *v != value || view.is_whole())
+            && !self.views.iter().flat_map(View::places).any(|p| p == value)
     }
 }
 
@@ -155,12 +229,110 @@ impl Program {
         self.values.iter().position(|v| v.name == name)
     }
 
+    /// The numbers in a row, and the rows, that an operation finds in a value.
+    pub fn viewed(&self, value: Id, view: &View) -> [Option<u32>; 2] {
+        let value = &self.values[value];
+        let row = match view.columns {
+            None => value.row,
+            Some(Columns::Part { count, .. }) => count,
+            Some(Columns::Chosen(by)) => self.values[by].row,
+        };
+        let rows = match view.rows {
+            None => Some(value.rows),
+            Some(Rows::Repeated(count)) => value.rows.checked_mul(count),
+            Some(Rows::Chosen { by, of }) => {
+                let by = &self.values[by];
+                by.row.checked_mul(by.rows).and_then(|n| n.checked_mul(of))
+            }
+        };
+        // A single row serves for every row of places.
+        let rows = match view.columns {
+            Some(Columns::Chosen(by)) if rows == Some(1) => Some(self.values[by].rows),
+            _ => rows,
+        };
+        [Some(row), rows]
+    }
+
+    /// These values as a schedule describes them in memory, each once. The one that holds the powers
+    /// of two of another comes before it.
+    pub fn memory(&self, values: &[Id]) -> Vec<schedule::Value> {
+        let mut found: Vec<schedule::Value> = vec![];
+        for id in values {
+            let value = &self.values[*id];
+            let powers = value.scaled.as_deref().and_then(|p| self.named(p));
+            for id in powers.into_iter().chain([*id]) {
+                let value = &self.values[id];
+                if found.iter().all(|v| v.name != value.name) {
+                    found.push(schedule::Value {
+                        name: value.name.clone(),
+                        place: schedule::Place::Memory { rows: value.rows },
+                        kind: value.kind,
+                        row: value.row,
+                        below: value.below,
+                        scaled: value.scaled.clone(),
+                    });
+                }
+            }
+        }
+        found
+    }
+
+    /// Where a number of the view is in the value.
+    pub fn place(
+        &self,
+        value: Id,
+        view: &View,
+        row: &Expression,
+        column: &Expression,
+    ) -> [Expression; 2] {
+        let number = Expression::Number;
+        let pair = |a: &Expression, sign, b| Expression::pair(a.clone(), sign, b);
+        let read = |by: Id, row, column| {
+            Expression::Read(Box::new((self.values[by].name.clone(), row, column)))
+        };
+        let at_column = match view.columns {
+            None => column.clone(),
+            Some(Columns::Part { from, .. }) => pair(column, Sign::Plus, number(from)),
+            Some(Columns::Chosen(by)) if self.values[by].rows == 1 => {
+                read(by, number(0), column.clone())
+            }
+            Some(Columns::Chosen(by)) => read(by, row.clone(), column.clone()),
+        };
+        let single = View {
+            columns: None,
+            ..*view
+        };
+        let row = match view.columns {
+            Some(Columns::Chosen(by))
+                if self.values[by].rows > 1 && self.viewed(value, &single)[1] == Some(1) =>
+            {
+                &number(0)
+            }
+            _ => row,
+        };
+        let at_row = match view.rows {
+            None => row.clone(),
+            Some(Rows::Repeated(count)) => pair(row, Sign::Over, number(count)),
+            Some(Rows::Chosen { by, of }) => {
+                let (place, across) = (pair(row, Sign::Over, number(of)), self.values[by].row);
+                let first = read(
+                    by,
+                    pair(&place, Sign::Over, number(across)),
+                    pair(&place, Sign::Rest, number(across)),
+                );
+                let first = Expression::pair(first, Sign::Times, number(of));
+                Expression::pair(first, Sign::Plus, pair(row, Sign::Rest, number(of)))
+            }
+        };
+        [at_row, at_column]
+    }
+
     /// The operations that give a value to another one, when nothing else ever needs it.
     pub fn passages(&self) -> Vec<Passage> {
         let mut found = vec![];
         for (from, operation) in self.operations.iter().enumerate() {
             for value in operation.writes() {
-                let uses = |o: &Applied| o.values.contains(&value);
+                let uses = |o: &Applied| o.touches().contains(&value);
                 let users: Vec<_> = (0..self.operations.len())
                     .filter(|o| uses(&self.operations[*o]))
                     .collect();
@@ -168,6 +340,8 @@ impl Program {
                     && a == from
                     && !operation.reads().contains(&value)
                     && !self.operations[b].writes().contains(&value)
+                    && operation.is_whole(value)
+                    && self.operations[b].is_whole(value)
                     && !self.results.contains(&value)
                 {
                     found.push(Passage { from, to: b, value });
@@ -185,10 +359,16 @@ pub struct Passage {
     pub value: Id,
 }
 
+/// The name of a result, its words, and where it goes in a value that has this name.
+type Named = (String, Range<usize>, View);
+
+/// A value that an operation takes, how it reads it, and the words that say so.
+type Taken = (Id, View, Range<usize>);
+
 impl Reader<'_> {
     fn line(&mut self, line: &mut Line) -> Result<(), Wrong> {
         // `give` and `want` can also be names, before a sign.
-        let word = |line: &Line| !line.then("=") && !line.then(",");
+        let word = |line: &Line| !["=", ",", "["].iter().any(|s| line.then(s));
         if word(line) && line.is("give") {
             let name = line.name()?;
             let place = line.place(line.at() - 1..line.at());
@@ -212,9 +392,9 @@ impl Reader<'_> {
             });
             let below = below.transpose()?;
             let scaled = if kind.is_scaled() {
-                if !rows.is_multiple_of(SHARED) {
-                    let many = Expected(format!("a number of rows that is a multiple of {SHARED}"));
-                    return Err(line.wrong(from + 2..from + 3, many));
+                if !row.is_multiple_of(SHARED) {
+                    let many = Expected(format!("a row whose length is a multiple of {SHARED}"));
+                    return Err(line.wrong(from..from + 1, many));
                 }
                 Some(self.powers(line, &name, [row, rows])?)
             } else {
@@ -239,13 +419,19 @@ impl Reader<'_> {
         let mut names = vec![];
         loop {
             let at = line.at();
-            names.push((line.name()?, at..at + 1));
+            let name = line.name()?;
+            let view = if line.then_sign() && line.has("[") && !line.then("=") {
+                self.target(line, &name, at)?
+            } else {
+                View::default()
+            };
+            names.push((name, at..line.at(), view));
             if !line.is(",") {
                 break;
             }
         }
         if wanted && line.is_done() {
-            for (name, words) in &names {
+            for (name, words, _) in &names {
                 let value = self.value(name).map_err(|k| line.wrong(words.clone(), k))?;
                 self.want(value);
             }
@@ -271,7 +457,7 @@ impl Reader<'_> {
     }
 
     /// The name after `scaled by`, once its value is known to hold one power of two for each group
-    /// of [`SHARED`] numbers in a column.
+    /// of [`SHARED`] numbers that follow one another in a row.
     fn powers(&self, line: &mut Line, name: &str, [row, rows]: [u32; 2]) -> Result<String, Wrong> {
         line.expect("scaled")?;
         line.expect("by")?;
@@ -289,8 +475,8 @@ impl Reader<'_> {
             return Err(line.wrong(words, kind));
         }
         for (side, found, needed, from) in [
-            (Side::Row, value.row, row, row),
-            (Side::Rows, value.rows, rows / SHARED, rows),
+            (Side::Row, value.row, row / SHARED, row),
+            (Side::Rows, value.rows, rows, rows),
         ] {
             if found != needed {
                 let size = Misfit {
@@ -334,12 +520,126 @@ impl Reader<'_> {
         }
     }
 
+    /// Reads where a result goes in a value that comes from outside, when brackets come next.
+    fn target(&self, line: &mut Line, name: &str, at: usize) -> Result<View, Wrong> {
+        if !line.is("[") {
+            return Ok(View::default());
+        }
+        let words = at..line.at() - 1;
+        let id = self.value(name).map_err(|kind| line.wrong(words, kind))?;
+        let from = line.at() - 1;
+        let view = self.view(line, id, at, from)?;
+        if !matches!((view.rows, view.columns), (Some(Rows::Chosen { .. }), None)) {
+            let kind = Expected("the rows where the result goes, as in `[rows places]`,".into());
+            return Err(line.wrong(from..line.at(), kind));
+        }
+        Ok(view)
+    }
+
+    /// Reads what comes in brackets after a value whose words start at `at`. The first bracket, if
+    /// any, is at `from`, and can be read already.
+    fn view(&self, line: &mut Line, id: Id, at: usize, from: usize) -> Result<View, Wrong> {
+        let mut view = View::default();
+        let value = &self.program.values[id];
+        let named = line.words(at..from).to_string();
+        let mut open = line.at() > from;
+        while open || line.is("[") {
+            open = false;
+            let start = line.at();
+            let rows = line.then_name() && line.is("rows");
+            if if rows {
+                view.rows.is_some()
+            } else {
+                view.columns.is_some()
+            } {
+                let kind = Expected("one choice of rows and one of numbers".to_string());
+                return Err(line.wrong(start..start + 1, kind));
+            }
+            if rows && !line.then("]") && !line.then("by") && line.is("repeated") {
+                let count = size(line)?;
+                line.expect("]")?;
+                view.rows = Some(Rows::Repeated(count));
+                continue;
+            }
+            if !rows && line.then_number() {
+                let first = line.whole()?;
+                line.expect("to")?;
+                let to = line.whole()?;
+                line.expect("]")?;
+                if first >= to || to > value.row {
+                    let row = value.row;
+                    return Err(line.wrong(at..line.at(), WrongPart { name: named, row }));
+                }
+                let count = to - first;
+                view.columns = Some(Columns::Part { from: first, count });
+                continue;
+            }
+            let words = line.at()..line.at() + 1;
+            let name = line.name()?;
+            let by = self
+                .value(&name)
+                .map_err(|kind| line.wrong(words.clone(), kind))?;
+            let of = if rows && line.is("by") {
+                size(line)?
+            } else {
+                1
+            };
+            line.expect("]")?;
+            let places = &self.program.values[by];
+            let operation = line.words(at..line.at()).to_string();
+            let Some(below) = places.below else {
+                let kind = WrongType {
+                    operation,
+                    value: name,
+                    found: places.kind,
+                    needed: Kind::Whole,
+                };
+                return Err(line.wrong(words, kind));
+            };
+            let (side, count) = match rows {
+                true => (Side::Rows, value.rows),
+                false => (Side::Row, value.row),
+            };
+            if below > count / of || (rows && !count.is_multiple_of(of)) {
+                let size = Misfit {
+                    value: name,
+                    inside: false,
+                    side: Side::Below,
+                    found: below,
+                    needed: count.is_multiple_of(of).then_some(count / of),
+                    formula: (of > 1).then(|| format!("{count} / {of}")),
+                    because: vec![(named, side, count)],
+                };
+                return Err(line.wrong(words, WrongSize { operation, size }));
+            }
+            if rows {
+                view.rows = Some(Rows::Chosen { by, of });
+            } else {
+                view.columns = Some(Columns::Chosen(by));
+            }
+        }
+        let [_, rows] = self.program.viewed(id, &view);
+        let words = at..line.at();
+        let Some(rows) = rows else {
+            return Err(line.wrong(words, TooLarge(format!("the size of `{named}`"))));
+        };
+        if let Some(Columns::Chosen(by)) = view.columns {
+            let places = &self.program.values[by];
+            if places.rows != 1 && places.rows != rows {
+                let first = (named, value.row, rows);
+                let other = (places.name.clone(), places.row, places.rows);
+                return Err(line.wrong(words, Uneven { first, other }));
+            }
+        }
+        Ok(view)
+    }
+
     /// Reads an operation or a formula, up to the end of its part of the line. What it takes
     /// and gives is said at `call`.
     fn right(
         &mut self,
         line: &mut Line,
-        names: &[(String, Range<usize>)],
+        names: &[Named],
         wanted: bool,
         depth: usize,
     ) -> Result<(Vec<Id>, Vec<Id>), Wrong> {
@@ -355,7 +655,7 @@ impl Reader<'_> {
     fn formula(
         &mut self,
         line: &mut Line,
-        names: &[(String, Range<usize>)],
+        names: &[Named],
         wanted: bool,
         depth: usize,
         adds: bool,
@@ -365,11 +665,7 @@ impl Reader<'_> {
         if single {
             line.expect("(")?;
         }
-        let mut taken: Vec<(Id, Range<usize>)> = vec![];
-        // Of each value, the first number of a row that is read, and how many.
-        let mut parts: Vec<(u32, u32)> = vec![];
-        // The value that says which numbers are read instead, with its words.
-        let mut places: Vec<Option<(Id, Range<usize>)>> = vec![];
+        let mut taken: Vec<Taken> = vec![];
         let formula = formula::read(line, depth, &mut |line, depth| {
             let at = line.at();
             let id = if line.then("(") && line.is("sum") {
@@ -381,9 +677,6 @@ impl Reader<'_> {
                 let value = line.name()?;
                 self.value(&value)?
             };
-            let row = self.program.values[id].row;
-            let mut part = (0, row);
-            let mut place = None;
             let named = line.words(at..line.at()).to_string();
             if self.program.values[id].kind == Kind::Whole {
                 return Err(line.wrong(at..line.at(), WholeNumbers(named)));
@@ -391,56 +684,10 @@ impl Reader<'_> {
             if self.program.values[id].kind == Kind::Power {
                 return Err(line.wrong(at..line.at(), Powers(named)));
             }
-            if line.is("[") && !line.then_number() {
-                let from = line.at();
-                let name = line.name()?;
-                let chosen = self.value(&name)?;
-                let words = from..line.at();
-                line.expect("]")?;
-                let value = &self.program.values[chosen];
-                let Some(below) = value.below else {
-                    let kind = WrongType {
-                        operation: line.words(at..line.at()).to_string(),
-                        value: name,
-                        found: value.kind,
-                        needed: Kind::Whole,
-                    };
-                    return Err(line.wrong(words, kind));
-                };
-                if below > row {
-                    let size = Misfit {
-                        value: name,
-                        inside: false,
-                        side: Side::Below,
-                        found: below,
-                        needed: Some(row),
-                        formula: None,
-                        because: vec![(named, Side::Row, row)],
-                    };
-                    let operation = "formula".to_string();
-                    return Err(line.wrong(words, WrongSize { operation, size }));
-                }
-                part = (0, value.row);
-                place = Some((chosen, words));
-            } else if line.words(line.at() - 1..line.at()) == "[" {
-                let from = line.whole()?;
-                line.expect("to")?;
-                let to = line.whole()?;
-                line.expect("]")?;
-                if from >= to || to > row {
-                    let words = at..line.at();
-                    return Err(line.wrong(words, WrongPart { name: named, row }));
-                }
-                part = (from, to - from);
-            }
-            let chosen = |p: &Option<(Id, Range<usize>)>| p.as_ref().map(|p| p.0);
-            let same = |i: &usize| {
-                (taken[*i].0, parts[*i], chosen(&places[*i])) == (id, part, chosen(&place))
-            };
-            Ok((0..taken.len()).find(same).unwrap_or_else(|| {
-                taken.push((id, at..line.at()));
-                parts.push(part);
-                places.push(place);
+            let view = self.view(line, id, at, line.at())?;
+            let same = |t: &Taken| (t.0, t.1) == (id, view);
+            Ok(taken.iter().position(same).unwrap_or_else(|| {
+                taken.push((id, view, at..line.at()));
                 taken.len() - 1
             }))
         })?;
@@ -452,22 +699,9 @@ impl Reader<'_> {
             let kind = Expected("a value, or a formula that holds one,".to_string());
             return Err(line.wrong(all, kind));
         }
-        // The places are values that it reads too, after the others.
-        let mut ports: Vec<String> = (0..taken.len()).map(|i| format!("in_{i}")).collect();
-        for (i, place) in places.into_iter().enumerate() {
-            if let Some((id, words)) = place {
-                parts.push((0, self.program.values[id].row));
-                ports.push(format!("in_{i}{PLACE}"));
-                taken.push((id, words));
-            }
-        }
         // The first value that has more than one number in a row, or more than one row.
         let size = |i: usize, rows: bool| {
-            if rows {
-                self.program.values[taken[i].0].rows
-            } else {
-                parts[i].1
-            }
+            self.program.viewed(taken[i].0, &taken[i].1)[rows as usize].expect("a size that fits")
         };
         let mut result = [1, 1];
         for (rows, result) in [false, true].into_iter().zip(&mut result) {
@@ -478,12 +712,12 @@ impl Reader<'_> {
             let other = (0..taken.len()).find(|i| ![1, *result].contains(&size(*i, rows)));
             if let Some(other) = other {
                 let whole = |i: usize| {
-                    let name = line.words(taken[i].1.clone()).to_string();
+                    let name = line.words(taken[i].2.clone()).to_string();
                     (name, size(i, false), size(i, true))
                 };
                 let (first, other) = (whole(first), whole(other));
-                let words = taken.iter().find(|t| line.words(t.1.clone()) == other.0);
-                return Err(line.wrong(words.unwrap().1.clone(), Uneven { first, other }));
+                let words = taken.iter().find(|t| line.words(t.2.clone()) == other.0);
+                return Err(line.wrong(words.unwrap().2.clone(), Uneven { first, other }));
             }
         }
         let added = adds.then_some(result[0]);
@@ -498,8 +732,8 @@ impl Reader<'_> {
             rows: Expression::Number(rows),
             below: below.map(Expression::Number),
         };
-        let values = ports.into_iter().zip(&taken).enumerate();
-        let values = values.map(|(i, (name, (id, _)))| {
+        let values = taken.iter().enumerate().map(|(i, (id, ..))| {
+            let name = format!("in_{i}");
             let size = [size(i, false), size(i, true)];
             let value = &self.program.values[*id];
             port(name, Role::Takes, value.kind.read_as(), size, value.below)
@@ -516,11 +750,7 @@ impl Reader<'_> {
             ports,
             numbers: vec![],
             sizes: vec![],
-            formula: Some(Own {
-                formula,
-                firsts: parts.iter().map(|p| p.0).collect(),
-                added,
-            }),
+            formula: Some(Own { formula, added }),
         };
         let words = [all.clone(), all];
         let operation = Arc::new(operation);
@@ -532,7 +762,7 @@ impl Reader<'_> {
     fn call(
         &mut self,
         line: &mut Line,
-        names: &[(String, Range<usize>)],
+        names: &[Named],
         wanted: bool,
         depth: usize,
     ) -> Result<(Vec<Id>, Vec<Id>), Wrong> {
@@ -552,7 +782,7 @@ impl Reader<'_> {
         }
         line.expect("(")?;
         // Each value that it takes, with its words.
-        let mut taken: Vec<(Id, Range<usize>)> = vec![];
+        let mut taken: Vec<Taken> = vec![];
         let mut numbers = Sizes::new();
         while !line.is(")") {
             if !(taken.is_empty() && numbers.is_empty()) && !line.is(",") {
@@ -576,13 +806,21 @@ impl Reader<'_> {
                 line.expect("=")?;
                 numbers.insert(number, line.number()?);
             } else {
-                let id = if line.then_alone() && !line.then_number() {
-                    let value = line.name()?;
-                    self.value(&value)?
+                let calls = line.then("(") || line.then(".");
+                let word = formula::WORDS.contains(&line.words(at..at + 1));
+                let (id, view) = if !line.then_operand() || calls && word {
+                    let id = self.right(line, &[], false, depth + 1)?.0[0];
+                    (id, View::default())
                 } else {
-                    self.right(line, &[], false, depth + 1)?.0[0]
+                    let id = if calls {
+                        self.call(line, &[], false, depth + 1)?.0[0]
+                    } else {
+                        let value = line.name()?;
+                        self.value(&value)?
+                    };
+                    (id, self.view(line, id, at, line.at())?)
                 };
-                taken.push((id, at..line.at()));
+                taken.push((id, view, at..line.at()));
             }
         }
         let all = start..line.at();
@@ -625,9 +863,9 @@ impl Reader<'_> {
         line: &Line,
         operation: Arc<Operation>,
         sizes: Sizes,
-        taken: &[(Id, Range<usize>)],
+        taken: &[Taken],
         [title, all]: [Range<usize>; 2],
-        names: &[(String, Range<usize>)],
+        names: &[Named],
         wanted: bool,
     ) -> Result<(Vec<Id>, Vec<Id>), Wrong> {
         let name = operation.name.clone();
@@ -648,7 +886,7 @@ impl Reader<'_> {
         if !right {
             let changed = changes
                 .iter()
-                .map(|t| line.words(taken[*t].1.clone()).to_string());
+                .map(|t| line.words(taken[*t].2.clone()).to_string());
             let kind = WrongResults {
                 operation: name,
                 gives: gives
@@ -668,28 +906,34 @@ impl Reader<'_> {
         // Before the results, whose names can also be wrong.
         for (taken_at, given) in changes.iter().zip(&names[names.len().min(gives.len())..]) {
             let value = self.program.values[ids[*taken_at]].name.clone();
-            if value.is_empty() || value != given.0 {
+            let whole = taken[*taken_at].1.is_whole() && given.2.is_whole();
+            if value.is_empty() || value != given.0 || !whole {
                 let kind = ChangedName {
                     operation: name,
-                    name: line.words(taken[*taken_at].1.clone()).to_string(),
+                    name: line.words(taken[*taken_at].2.clone()).to_string(),
                 };
                 return Err(line.wrong(given.1.clone(), kind));
             }
-            let mut same = (0..ids.len()).filter(|i| ids[*i] == ids[*taken_at]);
-            if let Some(again) = same.nth(1) {
+            let id = ids[*taken_at];
+            let uses = |t: &Taken| t.0 == id || t.1.places().any(|p| p == id);
+            if let Some(again) = (0..ids.len()).filter(|i| uses(&taken[*i])).nth(1) {
                 let kind = ChangedTwice {
                     operation: name,
                     name: value,
                 };
-                return Err(line.wrong(taken[again].1.clone(), kind));
+                return Err(line.wrong(taken[again].2.clone(), kind));
             }
         }
         let mut results = vec![];
+        let mut changed: Vec<Id> = changes.iter().map(|t| ids[*t]).collect();
+        let mut targets = vec![];
         for (i, port) in gives.iter().enumerate() {
-            let (name, words) = names
-                .get(i)
-                .cloned()
-                .unwrap_or((String::new(), all.clone()));
+            let (name, words, target) =
+                names
+                    .get(i)
+                    .cloned()
+                    .unwrap_or((String::new(), all.clone(), View::default()));
+            targets.push(target);
             let size = |size: &Expression| {
                 let large = || TooLarge(format!("the size of `{}`", port.name));
                 size.size(&sizes)
@@ -708,38 +952,45 @@ impl Reader<'_> {
             }
             let place = line.place(words.clone());
             // A formula reads each number before it writes it, unless it reads other numbers of
-            // the same row too.
-            let in_place = |i: &usize| {
-                let size = &self.program.values[ids[*i]];
-                let whole = [&size.row, &size.rows].map(|n| Expression::Number(*n));
-                let place = format!("{}{PLACE}", takes[*i].name);
-                let chosen = takes.iter().any(|t| t.name == place);
-                operation.formula.is_some()
-                    && !chosen
-                    && [&takes[*i].row, &takes[*i].rows] == whole.each_ref()
-            };
-            let read = (0..ids.len()).filter(|i| !in_place(i)).map(|i| ids[i]);
-            let read: Vec<Id> = read.collect();
+            // the value too.
+            let in_place =
+                |t: &&Taken| operation.formula.is_some() && t.1.is_whole() && target.is_whole();
+            let read = taken.iter().filter(|t| !in_place(t)).map(|t| t.0);
+            let places = taken.iter().flat_map(|t| t.1.places());
+            let read: Vec<Id> = read.chain(places).collect();
+            if !target.is_whole() {
+                let id = self.put(value, &target, &read);
+                let id = id.map_err(|kind| line.wrong(words, kind))?;
+                results.push(id);
+                changed.push(id);
+                continue;
+            }
             let result = self.result(value, place, &read, wanted);
             results.push(result.map_err(|kind| line.wrong(words, kind))?);
         }
-        let changed: Vec<Id> = changes.iter().map(|t| ids[*t]).collect();
         self.changed.extend(&changed);
-        let (mut taken, mut made) = (ids.into_iter(), results.iter().copied());
+        let (mut read, mut made) = (ids.into_iter(), results.iter().copied());
         let ports = operation.ports.iter();
         let values = ports
             .map(|p| {
                 if p.role == Role::Gives {
                     made.next()
                 } else {
-                    taken.next()
+                    read.next()
                 }
                 .unwrap()
             })
             .collect();
+        let (mut taken, mut targets) = (taken.iter().map(|t| t.1), targets.into_iter());
+        let views = operation.ports.iter().map(|p| match p.role {
+            Role::Gives => targets.next().unwrap(),
+            _ => taken.next().unwrap(),
+        });
+        let views = views.collect();
         self.program.operations.push(Applied {
             operation,
             values,
+            views,
             sizes,
         });
         Ok((results, changed))
@@ -751,16 +1002,18 @@ impl Reader<'_> {
         line: &Line,
         operation: &Operation,
         takes: &[&Port],
-        taken: &[(Id, Range<usize>)],
+        taken: &[Taken],
         numbers: &Sizes,
     ) -> Result<Sizes, Wrong> {
         let given: Vec<_> = takes
             .iter()
             .zip(taken)
-            .map(|(port, (id, words))| {
-                let value = &self.program.values[*id];
-                let name = line.words(words.clone());
-                (*port, (name, value.shape()))
+            .map(|(port, (id, view, words))| {
+                let (kind, _, _, below) = self.program.values[*id].shape();
+                let [row, rows] = self.program.viewed(*id, view);
+                let size = "a size that fits";
+                let shape = (kind, row.expect(size), rows.expect(size), below);
+                (*port, (line.words(words.clone()), shape))
             })
             .collect();
         operation.fit(&given, numbers).map_err(|unfit| {
@@ -778,8 +1031,33 @@ impl Reader<'_> {
                     (port, kind)
                 }
             };
-            line.wrong(taken[port].1.clone(), kind)
+            line.wrong(taken[port].2.clone(), kind)
         })
+    }
+
+    /// The value where the rows of a result go, which comes from outside.
+    fn put(&mut self, result: Value, view: &View, taken: &[Id]) -> Result<Id, MistakeKind> {
+        let id = self.value(&result.name)?;
+        if !self.program.given.contains(&id) {
+            return Err(NameTaken(result.name));
+        }
+        if taken.contains(&id) {
+            return Err(Overwritten(result.name));
+        }
+        let before = &self.program.values[id];
+        let [row, rows] = self
+            .program
+            .viewed(id, view)
+            .map(|n| n.expect("a size that fits"));
+        let found = (before.kind, row, rows, before.below);
+        if found != result.shape() {
+            return Err(OtherRows {
+                name: result.name.clone(),
+                found,
+                needed: result.shape(),
+            });
+        }
+        Ok(id)
     }
 
     /// The place of a result: a new one, or the one of a value that comes from outside.

@@ -4,7 +4,6 @@ trognon kernel 1
 # Trognon has a kernel of this name too.
 kernel mix width=width
 does lab.reverse
-by 4 input result
 size parts = width / 256
 
 mix.input(row, column) = input[row, column]
@@ -19,7 +18,7 @@ gives result[r, c] 1 x 256 in turn
 
 code
 void $piece(uint row, uint column) {
-    uint last = $width - 4 - column - 4 * gl_LocalInvocationIndex;
-    vec4 numbers = vec4($input_array[$input_at(row, last)]);
-    $result_array[$result_after(row, column, gl_LocalInvocationIndex)] = f16vec4(numbers.wzyx);
+    uint last = ($width - column) / 4 - 1 - gl_LocalInvocationIndex;
+    vec4 numbers = $input4(row, last);
+    $result_mine_put(row, column, 256, numbers.wzyx);
 }

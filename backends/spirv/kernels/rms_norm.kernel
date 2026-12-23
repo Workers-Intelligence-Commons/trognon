@@ -1,46 +1,71 @@
 trognon kernel 1
-# result(row, column) = input(row, column) * scale(column) / root mean square of the row,
-# when the whole row is one group.
+# result(row, column) = input(row, column) * scale(column) / root of (mean + floor), where `mean` is
+# the mean of the squares of its part of the row
 #
-# `begin`, then `add` for each piece of 256 numbers of the row, then `finish`,
-# then `piece` for each piece. `width` is the length of the row and `floor` the
-# small number added to the mean of its squares.
+# A group does `block` numbers of a row: the whole row, or 256 numbers when they hold whole parts
+# shared between threads that follow one another.
+#
+# `begin`, then `add` for each piece of 256 numbers of the block, then `finish`, then `piece` for each
+# piece. A thread adds the squares of its own numbers for each part that they belong to.
 
-kernel rms_norm width=width floor=floor
+kernel rms_norm block=block part=group parts=parts_here split=split floor=floor
 does rms_norm
-by 4 input scale result
-only groups = 1
-size parts = width / 256
+try split 0 1
+only split * (256 % group) = 0
+only split * (group % 4) = 0
+size block = split * 256 + (1 - split) * width
+size blocks = width / block
+size parts_here = block / group
 
 rms_norm.input(row, column) = input[row, column]
 rms_norm.scale(column) = scale[0, column]
 rms_norm.result(row, column) -> result[row, column]
 
-groups row rows
+groups row rows at blocks
 rms_norm.begin
-each column 0 width 256
-    needs input[row, column] 1 x 256 in turn keeps width from 0
-    rms_norm.add row, column
+each column 0 block 256
+    needs input[row, at * block + column] 1 x 256 in turn keeps block from at * block
+    rms_norm.add row, at * block, column
 end
 rms_norm.finish
-each column 0 width 256
-    rms_norm.piece row, column
-    gives result[row, column] 1 x 256 in turn
+each column 0 block 256
+    needs scale[0, at * block + column] 1 x 256 in turn
+    rms_norm.piece row, at * block, column
+    gives result[row, at * block + column] 1 x 256 in turn
 end
 
 code
-float $sum;
+float $sums[$parts];
 
-void $begin() { $sum = 0.0; }
+// The part of a number of the block.
+uint $of(uint place) { return $parts == 1 ? 0 : min(place, $block - 1) / $part; }
 
-void $add(uint row, uint column) {
-    vec4 x = vec4($input_array[$input_after(row, column, gl_LocalInvocationIndex)]);
-    $sum += dot(x, x);
+void $begin() {
+    for (uint p = 0; p < $parts; p++) $sums[p] = 0.0;
 }
 
-void $finish() { $sum = inversesqrt(subgroupAdd($sum) / float($width) + $floor); }
+void $add(uint row, uint first, uint column) {
+    vec4 x = $input_mine(row, first + column, 256);
+    uint place = column + 4 * gl_LocalInvocationIndex;
+    if ($part % 4 == 0 || $parts == 1) $sums[$of(place)] += dot(x, x);
+    else [[unroll]] for (uint e = 0; e < 4; e++) $sums[$of(place + e)] += x[e] * x[e];
+}
 
-void $piece(uint row, uint column) {
-    vec4 x = vec4($input_array[$input_after(row, column, gl_LocalInvocationIndex)]) * $sum;
-    $result_array[$result_after(row, column, gl_LocalInvocationIndex)] = f16vec4(x * vec4($scale_array[$scale_after(column, gl_LocalInvocationIndex)]));
+void $finish() {
+#if $split == 1
+    uint mine = $of(4 * gl_LocalInvocationIndex);
+    $sums[mine] = 1.0 / trognon_sqrt(trognon_add($sums[mine], max($part / 4, 1)) / float($part) + $floor);
+#else
+    for (uint p = 0; p < $parts; p++)
+        $sums[p] = 1.0 / trognon_sqrt(trognon_add($sums[p], 64) / float($part) + $floor);
+#endif
+}
+
+void $piece(uint row, uint first, uint column) {
+    uint place = column + 4 * gl_LocalInvocationIndex;
+    vec4 by;
+    if ($part % 4 == 0 || $parts == 1) by = vec4($sums[$of(place)]);
+    else [[unroll]] for (uint e = 0; e < 4; e++) by[e] = $sums[$of(place + e)];
+    vec4 x = $input_mine(row, first + column, 256) * by;
+    $result_mine_put(row, first + column, 256, x * $scale_mine(first + column, 256));
 }

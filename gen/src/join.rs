@@ -77,19 +77,15 @@ impl Draft {
         forget(&mut self.work.steps, value);
     }
 
-    /// Nothing when the two read the same value by different numbers at once.
-    fn absorb(&mut self, other: Draft) -> Option<()> {
+    fn absorb(&mut self, other: Draft) {
         self.work.kernels.extend(other.work.kernels);
         self.work.links.extend(other.work.links);
         for value in other.work.values {
-            match self.work.values.iter().find(|v| v.name == value.name) {
-                Some(same) if same.kind != value.kind => return None,
-                Some(_) => {}
-                None => self.work.values.push(value),
+            if self.work.values.iter().all(|v| v.name != value.name) {
+                self.work.values.push(value);
             }
         }
         self.operations.extend(other.operations);
-        Some(())
     }
 
     /// Places `giver`, which works on demand, before the point where this kernel needs `value`.
@@ -131,7 +127,7 @@ impl Draft {
             let corner = cut(&mut self.work, &needed, &given, &make)?;
             (Place::Here { rows: given.rows }, corner)
         };
-        self.absorb(giver.clone())?;
+        self.absorb(giver.clone());
         self.keep(value, place, columns, [&corner, &from]);
         Some(())
     }
@@ -159,7 +155,7 @@ impl Draft {
         let mut made = user.work.asked(&given.row, &given.column)?;
         replace(&mut made, value, &[]);
         after(&mut self.work.steps, value, &made);
-        self.absorb(user.clone())?;
+        self.absorb(user.clone());
         self.keep(
             value,
             Place::Own,
@@ -236,7 +232,7 @@ fn after(steps: &mut Vec<Step>, value: &str, then: &[Step]) {
 }
 
 /// Removes what is said of a value to join it.
-fn forget(steps: &mut Vec<Step>, value: &str) {
+pub(crate) fn forget(steps: &mut Vec<Step>, value: &str) {
     steps.retain(
         |s| !matches!(s, Step::Needs { piece, .. } | Step::Gives(piece) if piece.value == value),
     );

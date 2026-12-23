@@ -69,7 +69,7 @@ fn code(kind: &MistakeKind) -> i32 {
         NothingWanted => 114,
         TooLarge(_) | TooMuchMemory(_) => 115,
         OtherBeside { .. } => 116,
-        OtherPlace { .. } => 117,
+        OtherPlace { .. } | OtherRows { .. } => 117,
         TooDeep => 118,
         NoPrefix(_) => 119,
         NeverGiven(_) => 201,
@@ -80,6 +80,7 @@ fn code(kind: &MistakeKind) -> i32 {
         | LooseEnd
         | NoGroups
         | NoCode(_)
+        | NotDescribed { .. }
         | NoOperation => 120,
     }
 }

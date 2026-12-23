@@ -500,12 +500,12 @@ fn the_first_mistake_is_the_one_told() {
 /// The formula is one of the operation, and the text does not name what it calculates.
 #[test]
 fn a_size_that_cannot_be_is_explained() {
-    let text = "trognon program 1\ngive a half 32 x 4\ngive b half 16 x 37\nwant c = matrix_product(a, b)\n";
+    let text = "trognon program 1\ngive a half 32 x 4\ngive b half 32 x 37\nwant c = matrix_product(a, b, matrices = 2)\n";
     let mistake = read(text).unwrap_err();
     assert_eq!(mistake.words(), "b");
     assert_eq!(
         mistake.kind.to_string(),
-        "`b` has 37 rows and `a` has 32 numbers in a row, so `columns`, a size of `matrix_product`, would have to be 37 / 32 x 16, which is not a possible size"
+        "`b` has 37 rows, so `columns`, a size of `matrix_product`, would have to be 37 / 2, which is not a possible size"
     );
 }
 
@@ -561,10 +561,11 @@ fn a_replaced_value_cannot_be_used_again() {
 
 const CHOICE: &str = "trognon program 1
 give notes single 512 x 4
+give among whole 1 x 4 below 513
 give x half 16 x 4
 give right half 16 x 8192
-chosen = choose(notes, count = 10)
-want y = chosen_product(x, right, chosen, columns = 16)
+chosen = choose(notes, among, count = 10)
+want y = matrix_product(x[rows repeated 10], right[rows chosen by 16], matrices = 40)
 want share = notes[chosen] / sum(notes[chosen])
 ";
 
@@ -583,63 +584,63 @@ fn a_mistake_in_a_choice_says_what_is_wrong() {
         (
             "count = 10",
             "count = 0",
-            5,
-            "choose(notes, count = 0)",
+            6,
+            "choose(notes, among, count = 0)",
             "`places` would hold no number at all",
         ),
         (
-            "columns = 16",
-            "columns = 32",
-            6,
+            "chosen by 16",
+            "chosen by 32",
+            7,
             "chosen",
-            "`x` has 16 numbers in a row and `chosen` has numbers below 512, so `right` needs 16384 rows (32 / 16 x 16 x 512), but it has 8192",
+            "`right` has 8192 rows, so `chosen` needs numbers below 256 (8192 / 32), but its numbers are below 512",
         ),
         (
             "count = 10",
             "count = 513",
-            5,
+            6,
             "notes",
             "`notes` has 512 numbers in a row, so `left`, a size of `choose`, would have to be 512 - 513, which is not a possible size",
         ),
         (
-            "want y = chosen_product(x, right, chosen, columns = 16)",
+            "want y = matrix_product(x[rows repeated 10], right[rows chosen by 16], matrices = 40)",
             "want y = 2 * chosen",
-            6,
+            7,
             "chosen",
             "`chosen` holds whole numbers, which can only say what to read in another value, for example in `x[chosen]`",
         ),
         (
-            "want y = chosen_product(x, right, chosen, columns = 16)",
+            "want y = matrix_product(x[rows repeated 10], right[rows chosen by 16], matrices = 40)",
             "want y = 2 * x[chosen]",
-            6,
+            7,
             "chosen",
             "`x` has 16 numbers in a row, so `chosen` needs numbers below 16, but its numbers are below 512",
         ),
         (
-            "want y = chosen_product(x, right, chosen, columns = 16)",
+            "want y = matrix_product(x[rows repeated 10], right[rows chosen by 16], matrices = 40)",
             "want y = 2 * notes[x]",
-            6,
+            7,
             "x",
             "`notes[x]` needs `x` to be `whole`, but it is `half`",
         ),
         (
-            "want y = chosen_product(x, right, chosen, columns = 16)",
-            "want y = chosen_product(x, right, x, columns = 16)",
-            6,
+            "want y = matrix_product(x[rows repeated 10], right[rows chosen by 16], matrices = 40)",
+            "want y = 2 * right[rows x]",
+            7,
             "x",
-            "`chosen_product` needs `x` to be `whole`, but it is `half`",
+            "`right[rows x]` needs `x` to be `whole`, but it is `half`",
         ),
         (
             "give x half 16 x 4",
             "give x whole 16 x 4",
-            3,
+            4,
             "",
             "`below` is expected here",
         ),
         (
             "sum(notes[chosen])",
             "sum(notes[chosen]",
-            7,
+            8,
             "",
             "`)` is expected here",
         ),
@@ -660,10 +661,10 @@ fn a_mistake_in_a_choice_says_what_is_wrong() {
 fn a_changed_value_can_be_read_again() {
     let text = "trognon program 1
 give x half 256 x 1
-give first whole 1 x 1 below 32
+give places whole 1 x 1 below 32
 give memory half 256 x 32
 before = memory[0 to 256] * 2
-memory = store(x, first, memory)
+memory[rows places] = x
 want after = memory + before
 ";
     let program = read(text).unwrap();
@@ -677,7 +678,7 @@ want after = memory + before
 const SCALED: &str = "trognon program 1
 give x half 512 x 4
 give powers power 16 x 1024
-give right eighth 16 x 32768 scaled by powers
+give right eighth 512 x 1024 scaled by powers
 want y = matrix_product(x, right)
 want z = right[0 to 8] * 2
 ";
@@ -688,7 +689,7 @@ fn an_operation_reads_small_numbers_like_the_others() {
     let value = |name: &str| &program.values[program.named(name).unwrap()];
     assert_eq!(value("right").scaled.as_deref(), Some("powers"));
     assert_eq!(value("y").shape(), (Kind::Half, 1024, 4, None));
-    assert_eq!(value("z").shape(), (Kind::Half, 8, 32768, None));
+    assert_eq!(value("z").shape(), (Kind::Half, 8, 1024, None));
     read(&SCALED.replace("eighth", "quarter")).unwrap();
 }
 
@@ -711,18 +712,18 @@ fn a_mistake_in_small_numbers_says_what_is_wrong() {
             "no value is named `power`. Did you mean `powers`?",
         ),
         (
-            "16 x 32768",
-            "16 x 32770",
+            "512 x 1024",
+            "500 x 1024",
             4,
-            "32770",
-            "a number of rows that is a multiple of 32 is expected here",
+            "500",
+            "a row whose length is a multiple of 32 is expected here",
         ),
         (
             "power 16 x 1024",
             "power 16 x 1000",
             4,
             "powers",
-            "`right` has 32768 rows, so `powers` needs 1024 rows (32768 / 32), but it has 1000",
+            "`right` has 1024 rows, so `powers` needs 1024 rows, but it has 1000",
         ),
         (
             "matrix_product(x, right)",
@@ -747,5 +748,102 @@ fn a_mistake_in_small_numbers_says_what_is_wrong() {
             mistake.kind.to_string(),
         );
         assert_eq!(told, (line, words.to_string(), message.to_string()));
+    }
+}
+
+const VIEWS: &str = "trognon program 1
+give x half 64 x 6
+give rows whole 2 x 2 below 3
+give table whole 5 x 1 below 64
+want y = x[rows rows by 2] * 1
+";
+
+/// What each way to read gives: its numbers in a row, and its rows.
+#[test]
+fn a_view_has_the_sizes_of_what_it_shows() {
+    for (view, row, rows) in [
+        ("x[rows rows]", 64, 4),
+        ("x[rows rows by 2]", 64, 8),
+        ("x[rows repeated 5]", 64, 30),
+        ("x[8 to 24]", 16, 6),
+        ("x[table]", 5, 6),
+        ("x[rows rows by 2][8 to 24]", 16, 8),
+        ("x[table][rows repeated 2]", 5, 12),
+    ] {
+        let program =
+            read(&VIEWS.replace("x[rows rows by 2]", view)).unwrap_or_else(|m| panic!("{m}"));
+        let y = &program.values[program.named("y").unwrap()];
+        assert_eq!((y.row, y.rows), (row, rows), "{view}");
+    }
+    // A single row serves for every row of places.
+    let one = "trognon program 1\ngive line half 64 x 1\ngive places whole 5 x 3 below 64\nwant y = line[places] * 1\n";
+    let program = read(one).unwrap();
+    let y = &program.values[program.named("y").unwrap()];
+    assert_eq!((y.row, y.rows), (5, 3));
+}
+
+#[test]
+fn a_mistake_in_a_view_says_what_is_wrong() {
+    for (from, to, words, message) in [
+        // Three blocks of three rows do not fit in six rows.
+        (
+            "by 2",
+            "by 3",
+            "rows",
+            "`x` has 6 rows, so `rows` needs numbers below 2 (6 / 3), but its numbers are below 3",
+        ),
+        (
+            "by 2",
+            "by 4",
+            "rows",
+            "`x` has 6 rows, so `rows` would have to be 6 / 4, which is not a possible size",
+        ),
+        (
+            "x[rows rows by 2]",
+            "x[60 to 65]",
+            "x[60 to 65]",
+            "`x` has 64 numbers in a row, so a part of it is for example `x[0 to 64]`",
+        ),
+        (
+            "x[rows rows by 2]",
+            "x[rows x]",
+            "x",
+            "`x[rows x]` needs `x` to be `whole`, but it is `half`",
+        ),
+        (
+            "x[rows rows by 2]",
+            "x[1 to 2][3 to 4]",
+            "3",
+            "one choice of rows and one of numbers is expected here",
+        ),
+        (
+            "want y = x[rows rows by 2]",
+            "x[1 to 2] = x",
+            "[1 to 2]",
+            "the rows where the result goes, as in `[rows places]`, is expected here",
+        ),
+        (
+            "want y = x[rows rows by 2] * 1",
+            "x[rows rows] = x[rows repeated 2] * 1",
+            "x[rows rows]",
+            "this result cannot take the place of `x`, because its own calculation reads `x`",
+        ),
+        (
+            "want y = x[rows rows by 2] * 1",
+            "x[rows rows] = x[rows rows] * 1",
+            "x[rows rows]",
+            "this result cannot take the place of `x`, because its own calculation reads `x`",
+        ),
+        (
+            "want y = x[rows rows by 2] * 1",
+            "give z half 64 x 3\nx[rows rows] = z",
+            "x[rows rows]",
+            "this result is half 64 x 3, but the rows of `x` where it goes are half 64 x 4",
+        ),
+    ] {
+        assert!(VIEWS.contains(from), "{from}");
+        let mistake = read(&VIEWS.replace(from, to)).unwrap_err();
+        let told = (mistake.words(), mistake.kind.to_string());
+        assert_eq!(told, (words.to_string(), message.to_string()));
     }
 }

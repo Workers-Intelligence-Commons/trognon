@@ -1,7 +1,7 @@
 trognon operation 1
 # Each row of the result is the sum of `count` rows of `streams`, which follow one another,
 # each multiplied by its weight.
-# Each number is a dot product, so its specification is the one of `dot`.
+# Each number is a dot product, as in `matrix_product`.
 operation mix
 takes streams half width x count * rows
 takes weights single count x rows

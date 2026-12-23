@@ -2,30 +2,22 @@
 
 Status: followed, 2026-12-22.
 
-## Context
-
-Many models are published with weights of 8 or 4 bits. Such a small number can only take a few values. So in some formats, a group of numbers shares a power of two, stored beside them, and each number is multiplied by it. For example, Mistral 5 Nano has its experts in 4 bits, with one power of two for 32 numbers.
-
-A program could only give numbers of 16 and 32 bits. The software that uses Trognon would have to turn the weights into 16 bits first, and weights of 4 bits would then take about four times as much memory. Reading them also takes more time, and the memory often limits the speed of a model that writes one token at a time.
-
-An operation for each format would multiply the operations and their kernels, which Trognon keeps as few as it can ([ADR 0030](0030-more-ceremony-is-accepted-for-fewer-kernels-and-more-speed.md)).
-
 ## Decision
 
-The format of the numbers belongs to the value that a program gives. The operations stay the same, whatever the format of the numbers they read.
+The value that a program gives must say how its numbers are stored. The operations must stay the same, however the numbers are stored.
 
-An operation that takes numbers of 16 bits can read smaller ones. Each small number stands for its product with its power of two, as a number of 16 bits. This product stays exact, unless it is too large or too small for 16 bits. So the result and the accepted error are those of the same operation on these numbers.
+An operation that takes numbers of 16 bits can also read numbers of 8 or 4 bits. Some numbers next to each other can share one multiplier, which must be a power of two. Trognon multiplies each of them by it and gives the kernel a number of 16 bits. This number is exact, unless it is too large or too small for 16 bits. The result and the accepted error are those of the same operation on these numbers.
 
-The formats are those of a published standard, so that Trognon can read the weights of published models without changing their numbers.
+Trognon must use the formats of a published standard. It can then read the weights of published models without changing their numbers.
 
-A result of an operation never has one of these small formats.
+An operation must never give a result in 8 or 4 bits.
 
 ## Consequences
 
-Nobody has to write a new kernel to read a new format, as long as a kernel that suits it exists.
+Nobody has to write a new kernel to read a new format, if one of the kernels can read it.
 
-Some kernels cannot read small numbers, for example those made of instructions that take whole blocks of 16-bit numbers from the memory. With small numbers, Trognon chooses among the others, which can be slower at the calculation itself.
+Some kernels can only read numbers of 16 bits. For smaller numbers, Trognon chooses one of the others, which can be slower.
 
-A model whose weights are scaled in another way can need its weights arranged again, or a new word in the language.
+If the weights of a model are stored in another way, people may have to arrange them again, or the language may need a new word.
 
-This record leaves out results in small formats, which could serve for training and for the numbers kept in the context.
+Results in 8 or 4 bits could be useful for training, and for what a model remembers of a text. This record does not allow them yet.

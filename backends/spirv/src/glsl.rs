@@ -1,18 +1,19 @@
 //! Turns a schedule into one shader in GLSL, and compiles it to SPIR-V.
 
-use crate::known::{self, Known};
+use crate::{
+    access,
+    known::{self, Known},
+};
 use std::{fmt::Write, io, process::Command};
 use trognon_gen::{
     formula::{self, Formula, Function, Sign, Written},
     kernel::Kernel,
-    operation::PLACE,
     parts::{self, Part},
     program::Program,
-    schedule::{self, Kind, Place, SHARED, Schedule, Step, Value},
-    text::Expression,
+    schedule::{self, Place, Schedule, Step},
 };
 
-/// Threads of a group, which are also one team of the graphics card.
+/// Threads of a group.
 pub const THREADS: u32 = 64;
 
 /// A loop of at most this many rounds is written out, round by round.
@@ -23,21 +24,55 @@ const WRITTEN_OUT: u32 = 16;
 /// driver takes minutes or never ends.
 const FEW_COPIES: u32 = 4;
 
-/// What only some cards have, with what a kernel that uses it asks of the compiler.
-pub const FEATURES: [(&str, &str); 2] = [
-    // Instructions that multiply matrices of 16 by 16 numbers.
-    (
-        "matrices",
-        "#extension GL_KHR_cooperative_matrix : require
-#extension GL_KHR_memory_scope_semantics : require
-",
-    ),
-    // Additions between a few threads that follow one another.
-    (
-        "clusters",
-        "#extension GL_KHR_shader_subgroup_clustered : require\n",
-    ),
+/// What only some cards have. The kernels name the ones that they need.
+pub const FEATURES: [&str; 3] = [
+    // Instructions that multiply matrices of 16 by 16 numbers, by a team of all the threads.
+    MATRICES,
+    // The threads of a group can be one team, which adds with instructions of its own.
+    TEAMS, // Calculations on numbers of 16 bits.
+    HALVES,
 ];
+pub const MATRICES: &str = "cooperative_matrices";
+pub const TEAMS: &str = "teams";
+pub const HALVES: &str = "halves";
+
+const WITH_MATRICES: &str = "#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+";
+
+const WITH_TEAMS: &str = "#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_clustered : require
+#define trognon_add(x, count) subgroupClusteredAdd(x, count)
+#define trognon_add_before(x) subgroupExclusiveAdd(x)
+";
+
+/// The same additions through the memory of the group, for every card.
+const WITHOUT_TEAMS: &str = "shared vec4 trognon_numbers[gl_WorkGroupSize.x];
+shared uint trognon_wholes[gl_WorkGroupSize.x];
+vec4 trognon_add(vec4 x, uint count) {
+    uint me = gl_LocalInvocationIndex;
+    trognon_numbers[me] = x;
+    barrier();
+    vec4 sum = vec4(0.0);
+    for (uint i = 0; i < count; i++) sum += trognon_numbers[me / count * count + i];
+    barrier();
+    return sum;
+}
+float trognon_add(float x, uint count) { return trognon_add(vec4(x, 0.0, 0.0, 0.0), count).x; }
+uint trognon_add_from(uint x, uint from, uint to) {
+    trognon_wholes[gl_LocalInvocationIndex] = x;
+    barrier();
+    uint sum = 0;
+    for (uint i = from; i < to; i++) sum += trognon_wholes[i];
+    barrier();
+    return sum;
+}
+uint trognon_add(uint x, uint count) {
+    uint from = gl_LocalInvocationIndex / count * count;
+    return trognon_add_from(x, from, from + count);
+}
+uint trognon_add_before(uint x) { return trognon_add_from(x, 0, gl_LocalInvocationIndex); }
+";
 
 /// Everything that a card with these features can do in a program, by one kernel or by a few joined.
 pub fn parts(known: &Known, program: &Program, features: &[&str]) -> Vec<Part> {
@@ -59,24 +94,6 @@ pub enum Refusal {
     Compiler { source: String, said: String },
     /// The compiler `glslang` could not be run.
     NoCompiler(io::Error),
-}
-
-/// The language has names of its own, so those of the schedule get a prefix.
-fn expression(expression: &Expression) -> String {
-    expression
-        .put(&|name| Some(Expression::Name(format!("i_{name}"))))
-        .to_string()
-}
-
-fn number_type(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Single => "float",
-        Kind::Whole => "uint",
-        Kind::Half => "float16_t",
-        Kind::Half4 => "f16vec4",
-        // A word holds four codes of 8 bits, or eight of 4 bits.
-        Kind::Quarter | Kind::Quarter4 | Kind::Eighth | Kind::Eighth4 | Kind::Power => "uint",
-    }
 }
 
 fn indexes<'a>(steps: &'a [Step], found: &mut Vec<&'a str>) {
@@ -114,7 +131,7 @@ fn copies(steps: &[Step], name: &str) -> u32 {
     steps.iter().map(copied).sum()
 }
 
-fn body(steps: &[Step], code: &mut String) {
+fn body(schedule: &Schedule, steps: &[Step], code: &mut String) {
     for step in steps {
         match step {
             // These only serve to join.
@@ -125,7 +142,8 @@ fn body(steps: &[Step], code: &mut String) {
                 part,
                 arguments,
             } => {
-                let given: Vec<_> = arguments.iter().map(|a| expression(a)).collect();
+                let given = arguments.iter();
+                let given: Vec<_> = given.map(|a| access::expression(schedule, a)).collect();
                 writeln!(code, "{kernel}_{part}({});", given.join(", ")).unwrap();
             }
             Step::Each {
@@ -149,7 +167,7 @@ fn body(steps: &[Step], code: &mut String) {
                 )
                 .unwrap();
                 writeln!(code, "i_{index} = {from} + n_{index} * {by};").unwrap();
-                body(steps, code);
+                body(schedule, steps, code);
                 code.push_str("}\n");
             }
         }
@@ -165,17 +183,8 @@ pub fn buffers(schedule: &Schedule) -> Vec<&str> {
     memory.map(|v| v.name.as_str()).collect()
 }
 
-/// The hyperbolic tangent of the card loses its precision near zero, where a few terms of its
-/// series are enough.
-const TANH: &str = "float precise_tanh(float x) {
-    float s = x * x;
-    float near = x * (1.0 + s * (-1.0 / 3.0 + s * (2.0 / 15.0 + s * (-17.0 / 315.0 + s * (62.0 / 2835.0)))));
-    return abs(x) < 0.25 ? near : tanh(clamp(x, -20.0, 20.0));
-}
-vec4 precise_tanh(vec4 x) {
-    return vec4(precise_tanh(x.x), precise_tanh(x.y), precise_tanh(x.z), precise_tanh(x.w));
-}
-";
+/// The mathematical functions that kernels and formulas call.
+const MATH: &str = include_str!("math.glsl");
 
 /// The formula in the language of the card, where `kind` is one number or four.
 fn formula_code(formula: &Written, kind: &str) -> String {
@@ -197,10 +206,10 @@ fn formula_code(formula: &Written, kind: &str) -> String {
         }
         Formula::Of(function, a) => {
             let word = match function {
-                Function::Exp => "exp",
-                Function::Log => "log",
-                Function::Sqrt => "sqrt",
-                Function::Tanh => "precise_tanh",
+                Function::Exp => "trognon_exp",
+                Function::Log => "trognon_log",
+                Function::Sqrt => "trognon_sqrt",
+                Function::Tanh => "trognon_tanh",
             };
             format!("{word}({})", of(a))
         }
@@ -208,286 +217,93 @@ fn formula_code(formula: &Written, kind: &str) -> String {
 }
 
 /// The code of a kernel that no file holds. `piece` does 256 numbers of a row, four for each
-/// thread. `each` does one for each thread, counted from the first of the value.
-fn code_of(
-    schedule: &Schedule,
-    kernel: &schedule::Kernel,
-    ports: &[String],
-    formula: &Written,
-) -> String {
-    let link = |port: &str| {
-        let mut links = schedule.links.iter();
-        links.find(|l| l.kernel == kernel.name && l.port == port)
+/// thread. `rows` does several short rows, one number for each thread. `total` adds the numbers of
+/// one row.
+fn code_of(kernel: &schedule::Kernel, ports: &[String], formula: &Written) -> String {
+    let read = |kind: &str, call: &dyn Fn(&str) -> String| -> String {
+        let ports = ports.iter().enumerate();
+        let line =
+            |(i, port): (usize, &String)| format!("        {kind} in_{i} = {};\n", call(port));
+        ports.map(line).collect()
     };
-    let find = |port: &str| {
-        let link = link(port).expect("each value of a formula has its place");
-        let value = schedule.values.iter().find(|v| v.name == link.value);
-        // The same number of the row serves for all the threads.
-        let one = match link.at_column {
-            Expression::Number(column) => Some(column),
-            _ => None,
-        };
-        (value.unwrap(), one)
-    };
-    let mut code = String::new();
-    let mut each = String::new();
-    for (i, port) in ports.iter().enumerate() {
-        let (value, one) = find(port);
-        let array = format!("${port}_array");
-        let place = format!("{port}{PLACE}");
-        if link(&place).is_some() {
-            let at = |at: &str| format!("float({array}[${port}_at(row, ${place}_array[{at}])])");
-            let start = format!("${place}_at(row, column)");
-            writeln!(each, "    float in_{i} = {};", at(&start)).unwrap();
-            let four = match find(&place).1 {
-                Some(_) => format!("vec4({})", at(&start)),
-                None => {
-                    let of = |e| at(&format!("{start} + 4 * gl_LocalInvocationIndex + {e}"));
-                    format!("vec4({})", [0, 1, 2, 3].map(of).join(", "))
-                }
-            };
-            writeln!(code, "    vec4 in_{i} = {four};").unwrap();
-            continue;
-        }
-        writeln!(
-            each,
-            "    float in_{i} = float({array}[${port}_at(row, column)]);"
-        )
-        .unwrap();
-        let four = match (value.kind.read_as(), one) {
-            (Kind::Half4, Some(column)) => {
-                format!(
-                    "vec4(float({array}[${port}_at(row, column)][{}]))",
-                    column % 4
-                )
-            }
-            (Kind::Half4, None) => {
-                format!("vec4({array}[${port}_after(row, column, gl_LocalInvocationIndex)])")
-            }
-            (_, Some(_)) => format!("vec4(float({array}[${port}_at(row, column)]))"),
-            _ => {
-                let at = first_of_four(value, port);
-                format!(
-                    "vec4({array}[{at}], {array}[{at} + 1], {array}[{at} + 2], {array}[{at} + 3])"
-                )
-            }
-        };
-        writeln!(code, "    vec4 in_{i} = {four};").unwrap();
-    }
-    let (result, _) = find("result");
-    let kind = number_type(result.kind);
+    let each = read("float", &|port| format!("${port}(row, column)"));
+    let made = formula_code(formula, "float");
     if kernel.settings.contains_key("added") {
-        let made = formula_code(formula, "float");
         return format!(
             "void $total(uint row) {{
     float sum = 0.0;
     for (uint column = gl_LocalInvocationIndex; column < $added; column += {THREADS}) {{
-{each}    sum += {made};
+{each}        sum += {made};
     }}
-    sum = subgroupAdd(sum);
-    if (gl_LocalInvocationIndex == 0) $result_array[$result_at(row, 0)] = sum;
+    sum = trognon_add(sum, {THREADS});
+    if (gl_LocalInvocationIndex == 0) $result_put(row, 0, sum);
 }}
 "
         );
     }
-    if kernel.settings.contains_key("count") {
-        let made = formula_code(formula, "float");
+    if kernel.settings.contains_key("together") {
         return format!(
-            "void $each(uint part) {{
-    uint number = part * {THREADS} + gl_LocalInvocationIndex;
-    if (number >= $count) return;
-    uint row = number / $width, column = number % $width;
-{each}    $result_array[$result_at(row, column)] = {kind}({made});
+            "void $rows(uint first) {{
+    uint row = first + gl_LocalInvocationIndex / $width, column = gl_LocalInvocationIndex % $width;
+    if (gl_LocalInvocationIndex < $together * $width && row < $rows_of_all) {{
+{each}        $result_put(row, column, {made});
+    }}
 }}
 "
         );
     }
+    let four = read("vec4", &|port| {
+        format!("${port}_mine(row, column, {PIECE})")
+    });
     let made = formula_code(formula, "vec4");
-    let store = if result.kind == Kind::Half4 {
-        "$result_array[$result_after(row, column, gl_LocalInvocationIndex)] = f16vec4(made);"
-            .to_string()
-    } else {
-        let at = first_of_four(result, "result");
-        format!(
-            "[[unroll]] for (uint e = 0; e < 4; e++) $result_array[{at} + e] = {kind}(made[e]);"
-        )
-    };
     format!(
-        "void $piece(uint row, uint column) {{\n{code}    vec4 made = {made};\n    {store}\n}}\n"
+        "void $piece(uint row, uint column) {{\n{four}        $result_mine_put(row, column, {PIECE}, {made});\n}}\n"
     )
 }
 
-/// Where a thread finds its four numbers, in a value whose numbers are read one by one.
-fn first_of_four(value: &Value, port: &str) -> String {
-    if value.place == Place::Own {
-        "0".to_string()
-    } else {
-        format!("(${port}_at(row, column) + 4 * gl_LocalInvocationIndex)")
-    }
-}
+/// Numbers that a group does at once, four for each thread.
+const PIECE: u32 = 4 * THREADS;
 
-/// The functions that turn codes into the numbers they stand for, one code at a time or four side
-/// by side. The smallest quarters, whose exponent is 0, follow another formula, so they are
-/// calculated apart.
-const CODES: &str = "vec4 of_quarters(uint codes) {
-    uvec4 code = uvec4(codes, codes >> 8, codes >> 16, codes >> 24) & 255u;
-    vec4 size = uintBitsToFloat(((code & 127u) << 20) + 0x3c000000u);
-    size = mix(size, vec4(code & 7u) / 512.0, lessThan(code & 127u, uvec4(8)));
-    return mix(size, -size, greaterThan(code, uvec4(127)));
-}
-vec4 of_eighths(uint codes) {
-    uvec4 code = uvec4(codes, codes >> 4, codes >> 8, codes >> 12) & 15u;
-    vec4 size = vec4((uvec4(0xc8643210u) >> (4u * (code & 7u))) & 15u) * 0.5;
-    return mix(size, -size, greaterThan(code, uvec4(7)));
-}
-float of_quarter(uint code) {
-    uint size = code & 127u;
-    float number = size < 8u ? float(size) / 512.0 : uintBitsToFloat((size << 20) + 0x3c000000u);
-    return uintBitsToFloat(floatBitsToUint(number) | (code & 128u) << 24);
-}
-float of_eighth(uint code) {
-    float number = float(0xc8643210u >> 4u * (code & 7u) & 15u) * 0.5;
-    return uintBitsToFloat(floatBitsToUint(number) | (code & 8u) << 28);
-}
-vec4 of_powers(uint codes) {
-    return uintBitsToFloat((uvec4(codes, codes >> 8, codes >> 16, codes >> 24) & 255u) << 23);
-}
-";
-
-/// The code that gives a kernel the numbers of a scaled value, in place of an array.
-fn reading(port: &str, value: &Value, powers: &str) -> String {
-    let (name, step) = (&value.name, value.row / value.kind.together());
-    let (words, codes) = match value.kind {
-        Kind::Quarter | Kind::Quarter4 => ("of_quarter", 8),
-        _ => ("of_eighth", 4),
-    };
-    let four = value.kind.together() == 4;
-    // A word holds 32 bits, so the numbers of one place start at some bit of it.
-    let word = |of: &str, at: &str, bits: u32| {
-        let wide = if four { 4 * bits } else { bits };
-        let many = 32 / wide;
-        format!("v_{of}[{at} / {many}] >> ({at} % {many} * {wide})")
-    };
-    let of = format!("uint of = at / {step} / {SHARED} * {step} + at % {step};");
-    let (code, power) = (word(name, "at", codes), word(powers, "of", 8));
-    if !four {
-        return format!(
-            "float16_t {port}_read(uint at) {{
-    {of}
-    return float16_t({words}({code}) * uintBitsToFloat(({power} & 255u) << 23));
-}}
-"
-        );
-    }
-    // A kernel can take a single one of the four. The second function then calculates only that.
-    format!(
-        "f16vec4 {port}_read(uint at) {{
-    {of}
-    return f16vec4({words}s({code}) * of_powers({power}));
-}}
-float16_t {port}_read(uint at, uint one) {{
-    {of}
-    float power = uintBitsToFloat((({power}) >> 8 * one & 255u) << 23);
-    return float16_t({words}(({code}) >> {codes} * one) * power);
-}}
-"
-    )
-}
-
-/// The code of a kernel where what was an array is a function: `a[b]` becomes `a_read(b)`, and
-/// `a[b][c]` becomes `a_read(b, c)`.
-fn with_reading(code: &str, port: &str) -> String {
-    let array = format!("${port}_array[");
-    let mut parts = code.split(array.as_str());
-    let mut made = parts.next().unwrap_or_default().to_string();
-    // What is inside the brackets can itself read this port, so several reads can be open at once.
-    // Each one has the number of brackets open inside it, and whether its second place has begun.
-    let mut open: Vec<(usize, bool)> = vec![];
-    for part in parts {
-        write!(made, "${port}_read(").unwrap();
-        open.push((0, false));
-        let mut letters = part.chars().peekable();
-        while let Some(letter) = letters.next() {
-            match (letter, open.last_mut()) {
-                ('[', Some((inside, _))) => *inside += 1,
-                (']', Some((0, second))) => {
-                    if !*second && letters.next_if_eq(&'[').is_some() {
-                        *second = true;
-                        made.push_str(", ");
-                    } else {
-                        open.pop();
-                        made.push(')');
-                    }
-                    continue;
-                }
-                (']', Some((inside, _))) => *inside -= 1,
-                _ => {}
-            }
-            made.push(letter);
-        }
-    }
-    made
-}
-
-pub fn write(known: &Known, schedule: &Schedule) -> Result<String, Refusal> {
+/// The shader of a schedule, for a card with these features.
+pub fn write(known: &Known, schedule: &Schedule, features: &[&str]) -> Result<String, Refusal> {
     let schedule = &schedule.alone();
+    let has = |feature| features.contains(&feature);
+    let halves = has(HALVES);
     let mut code = String::from(
         "#version 450
-#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
-#extension GL_KHR_shader_subgroup_arithmetic : require
 ",
     );
-    let uses = |feature: &str| {
-        let mut sources = schedule.kernels.iter().map(|k| &k.source);
-        sources.any(|s| {
-            known
-                .kernel(s)
-                .is_some_and(|k| k.uses.iter().any(|u| u == feature))
-        })
-    };
-    let used = FEATURES.iter().filter(|f| uses(f.0));
-    code.extend(used.map(|f| f.1));
+    if halves {
+        code.push_str("#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require\n");
+    }
+    let mut sources = schedule.kernels.iter().map(|k| known.kernel(&k.source));
+    if has(MATRICES) && sources.any(|k| k.is_some_and(|k| k.uses.iter().any(|u| u == MATRICES))) {
+        code.push_str(WITH_MATRICES);
+    }
     writeln!(code, "layout(local_size_x = {THREADS}) in;").unwrap();
+    code.push_str(if has(TEAMS) {
+        WITH_TEAMS
+    } else {
+        WITHOUT_TEAMS
+    });
     let mut binding = 0;
-    for Value {
-        name,
-        place,
-        kind,
-        row,
-        ..
-    } in &schedule.values
-    {
-        let kind_name = number_type(*kind);
-        match place {
+    for value in &schedule.values {
+        let declared = access::declaration(schedule, value, halves);
+        match value.place {
             Place::Memory { .. } => {
                 // Knowing what never changes, the compiler groups its reads instead of waiting for each.
-                let only_read = if schedule.links.iter().any(|l| l.value == *name && l.changes) {
-                    ""
-                } else {
-                    "readonly "
+                let changes = |l: &schedule::Link| l.value == value.name && l.changes;
+                let only_read = match schedule.links.iter().any(changes) {
+                    true => "",
+                    false => "readonly ",
                 };
-
-                writeln!(code, "layout(set = 0, binding = {binding}) restrict {only_read}buffer Memory{binding} {{ {kind_name} v_{name}[]; }};").unwrap();
+                writeln!(code, "layout(set = 0, binding = {binding}) restrict {only_read}buffer Memory{binding} {{ {declared} }};").unwrap();
                 binding += 1;
             }
-            Place::Own => {
-                writeln!(
-                    code,
-                    "{kind_name} v_{name}[{}];",
-                    row / kind.together() / THREADS
-                )
-                .unwrap();
-            }
-            Place::Here { rows } => {
-                writeln!(
-                    code,
-                    "shared {kind_name} v_{name}[{}];",
-                    rows * row / kind.together()
-                )
-                .unwrap();
-            }
+            Place::Own => writeln!(code, "{declared}").unwrap(),
+            Place::Here { .. } => writeln!(code, "shared {declared}").unwrap(),
         }
     }
     let mut names: Vec<&str> = schedule.groups.iter().map(|g| g.0.as_str()).collect();
@@ -495,73 +311,22 @@ pub fn write(known: &Known, schedule: &Schedule) -> Result<String, Refusal> {
     for name in &names {
         writeln!(code, "uint i_{name};").unwrap();
     }
-    for link in &schedule.links {
-        let value = schedule
-            .values
-            .iter()
-            .find(|v| v.name == link.value)
-            .unwrap();
-        let together = value.kind.together();
-        let port = format!("{}_{}", link.kernel, link.port);
-        let taken: Vec<_> = link.indexes.iter().map(|i| format!("uint i_{i}")).collect();
-        let (row, column) = (expression(&link.at_row), expression(&link.at_column));
-        // The threads share the packs of an own value in turn, so each one finds its own
-        // part of a row at the same place, whatever its number.
-        let own = value.place == Place::Own;
-        let (row, together) = if own {
-            ("0".to_string(), together * THREADS)
-        } else {
-            (row, together)
-        };
-        let step = value.row / together;
-        writeln!(code, "#define {port}_array v_{}", value.name).unwrap();
-        writeln!(code, "#define {port}_row {step}").unwrap();
-        writeln!(
-            code,
-            "uint {port}_at({}) {{ return ({row}) * {step} + ({column}) / {together}; }}",
-            taken.join(", ")
-        )
-        .unwrap();
-        // Four numbers further, `packs` times. The compiler cannot simplify the division of
-        // an index that differs between threads, so that part of the index stays out of it.
-        let given: Vec<_> = link.indexes.iter().map(|i| format!("i_{i}")).collect();
-        writeln!(
-            code,
-            "uint {port}_after({}, uint packs) {{ return {port}_at({}) + {}; }}",
-            taken.join(", "),
-            given.join(", "),
-            if own { "0" } else { "packs" }
-        )
-        .unwrap();
-    }
     if schedule.values.iter().any(|v| v.kind.is_scaled()) {
-        code.push_str(CODES);
+        code.push_str(access::CODES);
     }
     for link in &schedule.links {
-        let value = schedule.values.iter().find(|v| v.name == link.value);
-        if let Some((value, powers)) = value.and_then(|v| Some((v, v.scaled.as_ref()?))) {
-            let port = format!("{}_{}", link.kernel, link.port);
-            code.push_str(&reading(&port, value, powers));
-        }
+        code.push_str(&access::functions(schedule, link, halves));
     }
-    if schedule.kernels.iter().any(|k| k.formula.is_some()) {
-        code.push_str(TANH);
-    }
+    code.push_str(MATH);
     for (number, kernel) in schedule.kernels.iter().enumerate() {
         let source = known.kernel(&kernel.source);
-        let mut code_of_kernel = match &kernel.formula {
-            Some((ports, formula)) => code_of(schedule, kernel, ports, formula),
+        let code_of_kernel = match &kernel.formula {
+            Some((ports, formula)) => code_of(kernel, ports, formula),
             None => source
                 .ok_or_else(|| Refusal::UnknownSource(kernel.source.clone()))?
                 .code
                 .clone(),
         };
-        for link in schedule.links.iter().filter(|l| l.kernel == kernel.name) {
-            let mut values = schedule.values.iter();
-            if values.any(|v| v.name == link.value && v.kind.is_scaled()) {
-                code_of_kernel = with_reading(&code_of_kernel, &link.port);
-            }
-        }
         for (setting, value) in &kernel.settings {
             writeln!(code, "#define {}_{setting} {value}", kernel.name).unwrap();
         }
@@ -585,18 +350,24 @@ pub fn write(known: &Known, schedule: &Schedule) -> Result<String, Refusal> {
     for ((name, _), axis) in schedule.groups.iter().zip(["x", "y", "z"]) {
         writeln!(code, "i_{name} = gl_WorkGroupID.{axis};").unwrap();
     }
-    body(&schedule.steps, &mut code);
+    body(schedule, &schedule.steps, &mut code);
     code.push_str("}\n");
     Ok(code)
 }
 
-/// The bytes each group keeps for itself.
-pub fn group_memory(schedule: &Schedule) -> u32 {
-    let here = schedule.values.iter().filter_map(|v| match v.place {
-        Place::Here { rows } => Some(rows * v.row * v.kind.bits() / 8),
-        _ => None,
-    });
-    here.sum()
+/// The bytes each group keeps for itself, on a card with these features.
+pub fn group_memory(schedule: &Schedule, features: &[&str]) -> u32 {
+    let halves = features.contains(&HALVES);
+    let here = schedule
+        .values
+        .iter()
+        .map(|v| access::bytes(schedule, v, halves));
+    let added = if features.contains(&TEAMS) {
+        0
+    } else {
+        THREADS * 20
+    };
+    here.sum::<u32>() + added
 }
 
 /// How many groups run along each axis.

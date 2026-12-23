@@ -54,15 +54,9 @@ impl Port {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Own {
     pub formula: Written,
-    /// The first number of a row that it reads in each value.
-    pub firsts: Vec<u32>,
     /// The numbers of a row that are added, when it gives their sum.
     pub added: Option<u32>,
 }
-
-/// The end of the name of a port that holds places. The port with the start of this name is
-/// read there.
-pub const PLACE: &str = "_place";
 
 /// A type, how many numbers in a row, how many rows, and what whole numbers are below.
 pub type Shape = (Kind, u32, u32, Option<u32>);

@@ -218,16 +218,14 @@ impl Workshop {
 
     /// Loads one schedule, ready to be launched with its values in memory in order.
     pub fn pipeline(&self, schedule: &Schedule) -> Result<Pipeline, Trouble> {
-        let source = glsl::write(&self.known, schedule)?;
+        let source = glsl::write(&self.known, schedule, self.device.features())?;
         let code = self.compiled(&[&source])?;
         self.load(schedule, &code[0])
     }
 
     fn load(&self, schedule: &Schedule, code: &[u8]) -> Result<Pipeline, Trouble> {
         let buffers = glsl::buffers(schedule).len();
-        Ok(self
-            .device
-            .pipeline(&glsl::words(code), buffers, 0, glsl::THREADS)?)
+        Ok(self.device.pipeline(&glsl::words(code), buffers, 0)?)
     }
 
     /// Reads what someone wants calculated.
@@ -245,7 +243,7 @@ impl Workshop {
         // For each part, what it is measured as.
         let mut same = vec![None; parts.len()];
         for (p, part) in parts.iter().enumerate() {
-            if glsl::group_memory(&part.schedule) <= limit {
+            if glsl::group_memory(&part.schedule, self.device.features()) <= limit {
                 let new = self.same(program, p, part)?;
                 same[p] = Some(match found.entry(new.question.clone()) {
                     Entry::Occupied(known) => *known.get(),
@@ -370,7 +368,7 @@ impl Workshop {
         let warm_at: Vec<usize> = (0..names.len())
             .filter(|n| warm.contains(names[*n].as_str()))
             .collect();
-        let source = glsl::write(&self.known, &plain)?;
+        let source = glsl::write(&self.known, &plain, self.device.features())?;
         let mut question = self.device.identity().to_vec();
         let groups = glsl::groups(&plain);
         question.extend(
@@ -464,10 +462,7 @@ impl Workshop {
 
     fn surroundings(&self) -> Result<Surroundings, Trouble> {
         let code = self.compiled(&[TOUCH])?;
-        let touch = Rc::new(
-            self.device
-                .pipeline(&glsl::words(&code[0]), 2, 0, glsl::THREADS)?,
-        );
+        let touch = Rc::new(self.device.pipeline(&glsl::words(&code[0]), 2, 0)?);
         let sum = Rc::new(self.device.buffer(4)?);
         let large = Rc::new(self.device.buffer(FORGET)?);
         large.write(&vec![0u32; FORGET / 4]);
@@ -525,7 +520,7 @@ impl Workshop {
             }
             // Every code holds a number, and the power is always 2^-6, which keeps them small.
             Kind::Power => buffer.write(&vec![121u8; count]),
-            Kind::Quarter | Kind::Quarter4 | Kind::Eighth | Kind::Eighth4 => {
+            Kind::Quarter | Kind::Eighth => {
                 let mut byte = || ((draw() + 1.0) * 128.0) as u8 & 0xf7;
                 let bytes = count * value.kind.bits() as usize / 8;
                 buffer.write(&(0..bytes).map(|_| byte()).collect::<Vec<u8>>())

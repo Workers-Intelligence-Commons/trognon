@@ -1,7 +1,9 @@
-//! What the tests and the measurements share: numbers to calculate with, and
-//! the way from a program to
-//! kernels on the graphics card.
+//! What the tests and the measurements share: numbers to calculate with, and the way from a
+//! program to kernels on the graphics card.
 #![allow(dead_code)]
+
+pub mod draw;
+pub mod reference;
 
 use std::{rc::Rc, time::Duration};
 use trognon_gen::{
@@ -9,12 +11,19 @@ use trognon_gen::{
     program::Program,
     schedule::{Kind, Schedule},
 };
-use trognon_spec::tolerance::{F16, stored};
+use trognon_spec::tolerance::{F16, Format, stored};
 use trognon_vulkan::{Buffer, Device, Launch, Pipeline, Plan, glsl, half, known::Known};
 
 pub struct Random(pub u64);
 
 impl Random {
+    /// A whole number from 0, below this one.
+    pub fn below(&mut self, below: usize) -> usize {
+        (self.next() >> 20) as usize % below
+    }
+    pub fn one<T: Copy>(&mut self, from: &[T]) -> T {
+        from[self.below(from.len())]
+    }
     fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
@@ -44,6 +53,7 @@ impl Random {
                 })
                 .collect(),
             Numbers::Zero => vec![0.0; n],
+            Numbers::Whole => self.whole(n, 3),
         }
     }
     pub fn whole(&mut self, n: usize, largest: u64) -> Vec<f32> {
@@ -64,9 +74,12 @@ pub enum Numbers {
     /// Of every size a number of 16 bits can have.
     Spread,
     Zero,
+    /// From -3 to 3. A few sums and products of these are exact in 16 bits.
+    Whole,
 }
 
-pub const NUMBERS: [Numbers; 5] = [
+pub const NUMBERS: [Numbers; 6] = [
+    Numbers::Whole,
     Numbers::Ordinary,
     Numbers::Huge,
     Numbers::Tiny,
@@ -74,30 +87,50 @@ pub const NUMBERS: [Numbers; 5] = [
     Numbers::Zero,
 ];
 
-/// The result of the reference, and how far a kernel may be from it.
+/// The result of the reference, and how far a kernel may be from it. Where an operation does not say
+/// what the result is, nothing can be asked: the result is not valid, with an infinite tolerance.
+#[derive(Debug, Clone, Copy)]
 pub struct Expected {
     pub result: f64,
     pub tolerance: f64,
 }
 
+/// The tolerance of a number that is only copied, or that says a place.
+pub const EXACT: f64 = -1.0;
+
 /// Judges results stored in 16 bits. One too large for them has to be infinite,
 /// with the right sign. An invalid number is always refused.
 pub fn judge(what: &str, got: &[f32], expected: impl IntoIterator<Item = Expected>) {
-    const TOO_LARGE: f64 = 65520.0;
+    judge_as(F16, what, got, expected)
+}
+
+pub fn judge_as(
+    format: Format,
+    what: &str,
+    got: &[f32],
+    expected: impl IntoIterator<Item = Expected>,
+) {
+    // From here on, a number is rounded to an infinite one.
+    let too_large = format.largest * (1.0 + format.unit / 2.0);
     let mut count = 0;
     for (i, Expected { result, tolerance }) in expected.into_iter().enumerate() {
+        count += 1;
+        if result.is_nan() && tolerance == f64::INFINITY {
+            continue;
+        }
         let far = got[i] as f64 - result;
-        let good = if got[i].is_infinite() {
-            result.abs() + tolerance >= TOO_LARGE && got[i].is_sign_positive() == (result > 0.0)
+        let good = if tolerance == EXACT {
+            far == 0.0 || got[i] as f64 == result
+        } else if got[i].is_infinite() {
+            result.abs() + tolerance >= too_large && got[i].is_sign_positive() == (result > 0.0)
         } else {
-            far.abs() <= tolerance + stored(F16, result)
+            far.abs() <= tolerance + stored(format, result)
         };
         assert!(
             good,
             "{what}, result {i}: {} for {result}, {tolerance:e} accepted",
             got[i]
         );
-        count += 1;
     }
     assert_eq!(count, got.len(), "{what}: some results were not judged");
 }
@@ -194,8 +227,10 @@ impl Layer {
         } = *self;
         let given = match from {
             "input" => {
-                let packed = self.results() / 16 * terms;
-                format!("give input half {terms} x {tokens}\ngive weights half 16 x {packed}\n")
+                let results = self.results();
+                format!(
+                    "give input half {terms} x {tokens}\ngive weights half {terms} x {results}\n"
+                )
             }
             _ => format!("give values half {} x {tokens}\n", self.results()),
         };
@@ -231,9 +266,41 @@ impl Layer {
     }
 }
 
+/// The graphics card, with these features only, when it has them. On a processor, those that the
+/// variable does not name are left out too.
+pub fn card_with(features: &[&str]) -> Device {
+    match std::env::var("TROGNON_TEST_ON_PROCESSOR") {
+        Ok(able) => {
+            let able: Vec<&str> = able.split_whitespace().collect();
+            let features: Vec<&str> = features
+                .iter()
+                .copied()
+                .filter(|f| able.contains(f))
+                .collect();
+            Device::open_with(&features, true).unwrap()
+        }
+        Err(_) => Device::open_with(features, false).unwrap(),
+    }
+}
+
+/// The graphics card, with all that it has. When the variable `TROGNON_TEST_ON_PROCESSOR` is set,
+/// the tests run on a processor that imitates one. The variable names the features to use, or none
+/// of them, and the tests then only use what every card has.
+pub fn card() -> Device {
+    match std::env::var_os("TROGNON_TEST_ON_PROCESSOR") {
+        Some(_) => card_with(&glsl::FEATURES),
+        None => Device::open().unwrap(),
+    }
+}
+
 /// Every way this backend has to calculate a program: parts that hold each operation once.
 pub fn ways(program: &Program) -> Vec<Vec<Schedule>> {
-    let parts = glsl::parts(&Known::own(), program, &glsl::FEATURES.map(|f| f.0));
+    ways_with(program, &glsl::FEATURES)
+}
+
+/// The same, on a card with these features.
+pub fn ways_with(program: &Program, features: &[&str]) -> Vec<Vec<Schedule>> {
+    let parts = glsl::parts(&Known::own(), program, features);
     let mut found = vec![];
     let mut open: Vec<Vec<usize>> = vec![vec![]];
     while let Some(chosen) = open.pop() {
@@ -268,24 +335,35 @@ fn bytes_of(device: &Device, codes: Vec<f32>) -> Rc<Buffer> {
 
 /// One way to calculate a program, ready to run on numbers.
 pub struct Ready {
+    /// Its kernels, with their settings.
+    pub what: String,
     program: Program,
     kernels: Vec<(Rc<Pipeline>, Vec<String>, [u32; 3])>,
 }
 
 pub fn ready(device: &Device, program: &Program, variant: &[Schedule]) -> Ready {
     let kernels = variant.iter().map(|schedule| {
-        let glsl = glsl::write(&Known::own(), schedule).unwrap();
-        let code = glsl::words(&glsl::compile(&glsl).unwrap_or_else(|r| panic!("{r:?}\n{glsl}")));
+        let glsl = glsl::write(&Known::own(), schedule, device.features()).unwrap();
+        let code = glsl::words(&glsl::compile(&glsl).unwrap_or_else(|r| match r {
+            glsl::Refusal::Compiler { said, .. } => panic!("{said}\n{glsl}"),
+            other => panic!("{other:?}"),
+        }));
         let names: Vec<_> = glsl::buffers(schedule)
             .iter()
             .map(|n| n.to_string())
             .collect();
-        let kernel = device
-            .pipeline(&code, names.len(), 0, glsl::THREADS)
-            .unwrap();
+        let kernel = device.pipeline(&code, names.len(), 0).unwrap();
         (Rc::new(kernel), names, glsl::groups(schedule))
     });
+    let named = variant.iter().map(|s| {
+        let kernels = s.kernels.iter();
+        let kernels: Vec<_> = kernels
+            .map(|k| format!("{} {:?}", k.name, k.settings))
+            .collect();
+        kernels.join(" with ")
+    });
     Ready {
+        what: named.collect::<Vec<_>>().join(", then "),
         program: program.clone(),
         kernels: kernels.collect(),
     }
@@ -389,20 +467,6 @@ pub fn singles(device: &Device, numbers: &[f32]) -> Rc<Buffer> {
 
 pub fn read_halves(buffer: &Buffer) -> Vec<f32> {
     buffer.read::<u16>().into_iter().map(half::to).collect()
-}
-
-/// `weights[column][term]`, packed as the product reads them.
-pub fn packed(terms: u32, weights: &[f32]) -> Vec<f32> {
-    let terms = terms as usize;
-    let results = weights.len() / terms;
-    let mut packed = vec![0.0; weights.len()];
-    for column in 0..results {
-        for term in 0..terms {
-            packed[(column / 16 * terms + term) * 16 + column % 16] =
-                weights[column * terms + term];
-        }
-    }
-    packed
 }
 
 /// The numbers linear attention takes besides the values.

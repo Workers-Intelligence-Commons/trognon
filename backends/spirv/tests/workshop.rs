@@ -1,11 +1,12 @@
-//! What the workshop chooses, and what it remembers. These tests need a graphics card.
+//! What the workshop chooses, and what it remembers. These tests need a graphics card, or
+//! a processor that imitates one when the variable `TROGNON_TEST_ON_PROCESSOR` is set.
 
 mod common;
-use common::{Layer, Streams, program};
+use common::{Layer, Streams, card, program};
 use std::{fs, path::PathBuf};
 use trognon_gen::parts::Part;
 use trognon_vulkan::{
-    Device, glsl,
+    glsl,
     workshop::{Prepared, Workshop},
 };
 
@@ -16,7 +17,7 @@ impl Folder {
         Folder(std::env::temp_dir().join(format!("trognon-test-{}-{name}", std::process::id())))
     }
     fn workshop(&self) -> Workshop {
-        Workshop::open(Device::open().unwrap(), &self.0).unwrap()
+        Workshop::open(card(), &self.0).unwrap()
     }
     fn compiled(&self) -> usize {
         fs::read_dir(self.0.join("kernels/made")).unwrap().count()
@@ -41,7 +42,7 @@ fn a_part_is_measured_once_wherever_it_comes_from() {
     let first = folder.workshop().prepare(&STREAMS.both()).unwrap();
     assert_eq!((first.parts.len(), first.measured), (3, 3));
     let compiled = folder.compiled();
-    // As another program would, later.
+    // As other software would do later.
     let again = folder.workshop().prepare(&STREAMS.both()).unwrap();
     assert_eq!(again.measured, 0);
     assert_eq!(
@@ -81,15 +82,15 @@ fn a_part_too_large_for_a_group_is_left_out() {
     let workshop = folder.workshop();
     let limit = workshop.device.group_memory();
     let ready = workshop.prepare(&layer.both()).unwrap();
-    let fits = |p: &Part| glsl::group_memory(&p.schedule) <= limit;
+    let fits = |p: &Part| glsl::group_memory(&p.schedule, workshop.device.features()) <= limit;
     assert!(ready.parts.iter().any(|p| !fits(p)));
     for (part, time) in ready.parts.iter().zip(&ready.times) {
         assert_eq!(fits(part), time.is_some());
     }
 }
 
-/// The clock of the card has given the time of a kernel to the short one before it, and linear
-/// attention then seemed fifteen times faster after a matrix product than alone.
+/// The clock of a card can count the time of a kernel in the one before it. A kernel would then
+/// seem faster in a program than alone.
 #[test]
 fn a_part_takes_about_the_same_time_alone_and_in_a_program() {
     let layer = Layer {
@@ -99,7 +100,7 @@ fn a_part_takes_about_the_same_time_alone_and_in_a_program() {
         key: 128,
         corrections: 3,
     };
-    // Other programs use the card too, and can make one measurement twice as long.
+    // Other software uses the card too, and can make one measurement twice as long.
     let shares: Vec<f64> = (0..4)
         .map(|_| {
             let folder = Folder::new("alone");

@@ -61,7 +61,7 @@ fn main() {
             streams: 3,
         };
         let program = sizes.both();
-        let mut plans: Vec<(String, Plan)> = ways(&program)
+        let mut plans: Vec<(String, Plan)> = ways_with(&program, device.features())
             .iter()
             .map(|way| {
                 let kernel = ready(&device, &program, way);
@@ -73,7 +73,7 @@ fn main() {
             .collect();
 
         let code = glsl::words(&glsl::compile(BY_HAND).unwrap());
-        let kernel = Rc::new(device.pipeline(&code, 4, 0, glsl::THREADS).unwrap());
+        let kernel = Rc::new(device.pipeline(&code, 4, 0).unwrap());
         let result = halves(&device, &vec![f32::NAN; tokens * WIDTH]);
         let buffers = [
             halves(&device, &streams),

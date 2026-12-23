@@ -168,6 +168,12 @@ pub enum MistakeKind {
         found: Shape,
         needed: Shape,
     },
+    /// A result does not have the size of the rows where it goes.
+    OtherRows {
+        name: String,
+        found: Shape,
+        needed: Shape,
+    },
     /// A formula takes values of different sizes: name, numbers in a row, rows.
     Uneven {
         first: (String, u32, u32),
@@ -210,6 +216,11 @@ pub enum MistakeKind {
     NoGroups,
     /// An operation defined outside Trognon, whose name could become one of its own.
     NoPrefix(String),
+    /// A kernel that does not say which piece of a value it needs, or gives.
+    NotDescribed {
+        value: String,
+        word: &'static str,
+    },
     /// The kernel uses something that no hardware has under this name.
     UnknownFeature {
         name: String,
@@ -465,6 +476,16 @@ impl fmt::Display for MistakeKind {
                 size(needed),
                 size(found)
             ),
+            OtherRows {
+                name,
+                found,
+                needed,
+            } => write!(
+                f,
+                "this result is {}, but the rows of `{name}` where it goes are {}",
+                size(needed),
+                size(found)
+            ),
             OtherBeside { name, beside, here } => write!(
                 f,
                 "`{name}` is {} here, but {} in the program beside, and one name stands for one value. Give one of them another name",
@@ -524,6 +545,10 @@ impl fmt::Display for MistakeKind {
                 list(known)
             ),
             LooseEnd => write!(f, "this `end` closes nothing"),
+            NotDescribed { value, word } => write!(
+                f,
+                "the kernel does not say which piece of `{value}` it {word}. A line `{word} {value}[row, column] rows x columns` has to say it"
+            ),
             NoGroups => write!(f, "no line says how many groups run"),
             NoCode(name) => write!(
                 f,

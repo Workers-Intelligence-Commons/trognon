@@ -17,7 +17,7 @@ The status line holds one of these values:
 
 ## What a record says
 
-A record says what must be true and why, and leaves the means to whoever writes the code. Its Context holds the facts the decision rests on. Its Decision names no file, tool, version or vendor, unless the name is the decision itself. Write a rule so that someone can tell when the code breaks it. Where the code applies a rule, it cites the record's number, so searching for `ADR NNNN` finds it.
+A record says what must be true, and leaves the means to whoever writes the code. It uses only words that need no definition. Its Decision names no file, tool, version or vendor, unless the name is the decision itself. Write a rule so that someone can tell when the code breaks it. Where the code applies a rule, it cites the record's number, so searching for `ADR NNNN` finds it.
 
 A new record starts from [template.md](template.md).
 
@@ -26,52 +26,53 @@ A new record starts from [template.md](template.md).
 | Record | Decision |
 | --- | --- |
 | [0001](0001-the-library-is-named-trognon.md) | The library is named Trognon |
-| [0002](0002-no-one-elses-library-or-compiler-decides-what-a-kernel-does.md) | No one else's library or kernel compiler decides what a kernel does |
+| [0002](0002-no-library-or-compiler-from-someone-else-decides-what-a-kernel-does.md) | No library or compiler from someone else decides what a kernel does |
 | [0003](0003-trognon-runs-on-every-machine.md) | Trognon runs on every machine |
 | [0004](0004-the-fastest-correct-kernel-wins.md) | The fastest correct kernel wins, however it is written |
-| [0005](0005-every-operation-has-a-specification-and-a-reference.md) | Every operation has a specification on the real numbers and a reference that runs; replaced by 0023 |
-| [0006](0006-the-generator-applies-only-proved-rewrites.md) | The generator applies only proved rewrites; replaced by 0024 |
-| [0007](0007-a-few-primitives-express-every-architecture.md) | A few primitives express every model architecture; its rule on proofs is replaced by 0022 |
-| [0008](0008-people-write-cores-and-the-generator-writes-the-mixes.md) | People write the cores, and the generator writes the mixes around them |
-| [0009](0009-fusion-is-automatic.md) | Trognon fuses operations by itself |
-| [0010](0010-each-machine-measures-and-keeps-the-fastest-variant.md) | Each machine measures the variants it can run and keeps the fastest; when it measures is replaced by 0038 |
-| [0011](0011-a-stable-c-interface-hides-every-backend.md) | A stable C interface hides every backend |
-| [0012](0012-every-variant-is-tested-against-the-reference.md) | Every variant is tested against the reference, with a tolerance that follows the size of the calculation |
-| [0013](0013-a-deterministic-mode-makes-a-calculation-checkable.md) | A deterministic mode makes a calculation checkable |
-| [0014](0014-every-artifact-given-out-is-signed.md) | Every artifact given out is signed |
-| [0019](0019-every-artifact-is-named-by-its-hash.md) | Every artifact is named by its hash |
-| [0020](0020-anyone-can-rebuild-an-artifact.md) | Anyone can rebuild an artifact and get the same one |
-| [0022](0022-the-specification-gives-the-result-and-tests-judge-every-kernel-against-it.md) | The specification gives the result, and tests judge every kernel against it; its rule on identical bits is replaced by 0033 |
-| [0023](0023-specifications-references-and-proofs-are-in-rust-and-checked-by-verus.md) | Specifications, references and proofs are in Rust and checked by Verus |
-| [0024](0024-the-generator-applies-only-rewrites-proved-with-verus.md) | The generator applies only rewrites proved with Verus |
-| [0025](0025-the-generator-is-written-in-rust.md) | The generator is written in Rust |
+| [0005](0005-every-operation-has-a-formula-and-a-reference-that-runs.md) | Every operation has a formula and a reference that runs. Superseded by 0023 |
+| [0006](0006-trognon-changes-a-calculation-only-when-a-proof-allows-it.md) | Trognon changes a calculation only when a proof allows it. Superseded by 0024 |
+| [0007](0007-a-few-basic-operations-are-enough-for-every-model.md) | A few basic operations are enough for every model |
+| [0008](0008-people-write-the-heavy-calculations-and-trognon-joins-them.md) | People write the heavy calculations, and Trognon joins them |
+| [0009](0009-trognon-joins-operations-by-itself.md) | Trognon joins operations by itself |
+| [0010](0010-each-machine-measures-the-kernels-it-can-run-and-keeps-the-fastest.md) | Each machine measures the kernels it can run and keeps the fastest |
+| [0011](0011-the-c-interface-stays-the-same-when-the-code-for-the-hardware-changes.md) | The C interface stays the same when the code for the hardware changes |
+| [0012](0012-every-kernel-is-compared-with-the-reference.md) | Every kernel is compared with the reference |
+| [0013](0013-one-mode-always-gives-the-same-bits-so-a-calculation-can-be-checked.md) | One mode always gives the same bits, so a calculation can be checked |
+| [0014](0014-every-compiled-file-that-the-project-gives-out-is-signed.md) | Every compiled file that the project gives out is signed |
+| [0019](0019-the-name-of-a-compiled-file-is-calculated-from-its-content.md) | The name of a compiled file is calculated from its content |
+| [0020](0020-anyone-can-make-a-compiled-file-again-and-get-the-same-one.md) | Anyone can make a compiled file again and get the same one |
+| [0022](0022-the-reference-gives-the-result-and-tests-judge-every-kernel-against-it.md) | The reference gives the result, and tests judge every kernel against it |
+| [0023](0023-formulas-references-and-proofs-are-in-rust-and-checked-by-verus.md) | Formulas, references and proofs are in Rust and checked by Verus |
+| [0024](0024-trognon-changes-a-calculation-only-when-verus-has-checked-the-proof.md) | Trognon changes a calculation only when Verus has checked the proof |
+| [0025](0025-the-code-that-writes-the-kernels-is-in-rust.md) | The code that writes the kernels is in Rust |
 | [0026](0026-kernels-are-compiled-before-the-model-runs.md) | Kernels are compiled before the model runs |
 | [0027](0027-a-kernel-is-compiled-once-kept-and-can-be-passed-on.md) | A kernel is compiled once, kept, and can be passed on |
-| [0028](0028-the-portable-path-comes-first-through-vulkan.md) | The portable path comes first, through Vulkan, and AMD's own path second |
+| [0028](0028-the-kernels-for-all-graphics-cards-come-first-with-vulkan-and-those-for-amd-second.md) | The kernels for all graphics cards come first, with Vulkan, and those for AMD second |
 | [0029](0029-the-interface-names-operations-and-never-kernels.md) | The interface names operations and never kernels |
-| [0030](0030-more-ceremony-is-accepted-for-fewer-kernels-and-more-speed.md) | More ceremony is accepted for fewer kernels and more speed |
-| [0031](0031-kernels-are-composed-in-an-assembly-language-of-our-own.md) | Kernels are composed in an assembly language of our own |
-| [0032](0032-a-kernel-declares-the-operations-it-covers.md) | A kernel declares the operations it covers |
+| [0030](0030-a-kernel-can-take-longer-to-write-for-fewer-kernels-or-more-speed.md) | A kernel can take longer to write for fewer kernels or more speed |
+| [0031](0031-trognon-joins-kernels-with-a-language-of-its-own.md) | Trognon joins kernels with a language of its own |
+| [0032](0032-a-kernel-says-which-operations-it-does.md) | A kernel says which operations it does |
 | [0033](0033-the-accepted-error-judges-every-result.md) | The accepted error judges every result |
-| [0034](0034-every-variant-is-measured-before-a-model-first-runs.md) | Every variant is measured before a model first runs. Superseded by 0038 |
-| [0035](0035-one-language-describes-the-kernels-and-what-is-made-of-them.md) | One language describes the kernels and what is made of them |
+| [0034](0034-every-kernel-is-measured-before-a-model-first-runs.md) | Every kernel is measured before a model first runs. Superseded by 0038 |
+| [0035](0035-one-language-describes-the-kernels-and-the-schedules.md) | One language describes the kernels and the schedules |
 | [0036](0036-a-program-says-what-it-wants-and-a-schedule-says-how.md) | A program says what it wants and a schedule says how |
-| [0037](0037-every-text-carries-the-version-of-its-language.md) | Every text carries the version of its language |
+| [0037](0037-every-text-says-which-version-of-its-language-it-uses.md) | Every text says which version of its language it uses |
 | [0038](0038-parts-are-measured-and-the-best-whole-is-calculated.md) | Parts are measured and the best whole is calculated |
 | [0039](0039-the-interface-prepares-runs-and-frees-a-program.md) | The interface prepares, runs and frees a program |
 | [0040](0040-a-program-writes-calculations-on-each-number-as-formulas.md) | A program writes calculations on each number as formulas |
 | [0041](0041-software-can-add-its-own-operations-and-kernels.md) | Software can add its own operations and kernels |
 | [0042](0042-a-program-can-choose-what-it-reads.md) | A program can choose what it reads |
-| [0043](0043-the-context-is-a-value-whose-size-does-not-change.md) | The context is a value whose size does not change |
+| [0043](0043-the-memory-of-what-a-model-has-read-has-a-fixed-size.md) | The memory of what a model has read has a fixed size |
 | [0044](0044-a-value-says-how-its-numbers-are-stored.md) | A value says how its numbers are stored |
 | [0045](0045-an-agent-tells-its-user-before-it-weakens-a-test.md) | An agent tells its user before it weakens a test |
+| [0046](0046-nothing-is-added-when-what-exists-can-do-the-work.md) | Nothing is added when what exists can do the work |
 
 ## Open questions
 
 | Record | Question |
 | --- | --- |
-| [0015](0015-which-language-is-the-generator-written-in.md) | Which language is the generator written in? Answered by 0025 |
-| [0016](0016-what-can-a-prologue-or-an-epilogue-hold.md) | What can a prologue or an epilogue hold? |
-| [0017](0017-which-backend-comes-first.md) | Which backend comes first? Answered by 0028 |
-| [0018](0018-which-reductions-are-fused-and-how.md) | Which reductions are fused automatically, and how? Answered by 0031 |
+| [0015](0015-which-language-is-used-for-the-code-that-writes-the-kernels.md) | Which language is used for the code that writes the kernels? Answered by 0025 |
+| [0016](0016-which-light-calculations-can-trognon-add-to-a-kernel.md) | Which light calculations can Trognon add to a kernel? |
+| [0017](0017-which-hardware-comes-first.md) | Which hardware comes first? Answered by 0028 |
+| [0018](0018-which-sums-can-trognon-join-to-another-kernel-by-itself.md) | Which sums can Trognon join to another kernel by itself? Answered by 0031 |
 | [0021](0021-who-holds-the-signing-keys.md) | Who holds the signing keys, and how? |

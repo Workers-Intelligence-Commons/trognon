@@ -1,0 +1,93 @@
+trognon kernel 1
+# Softmax attention. `sharing` threads that follow one another do `heads_here` heads of one token. Of
+# each head, a thread keeps some numbers of the query and of the result. A pack is four numbers.
+#
+# The largest score is only known at the end, so each head remembers the largest one so far. The
+# sums are made smaller each time a larger one comes, which gives the same result.
+#
+# `at_once` rows are read at once, so that a thread does not wait for each row before it asks for the
+# next one.
+
+kernel attention key_packs=key_packs value_packs=value_packs rows=rows heads=heads here=heads_here sharing=sharing at_once=at_once
+does attention
+try sharing 4 16 32
+try heads_here 1 4 16
+try at_once 1 8
+size reach = 4 * sharing
+size key_packs = (key + reach - 1 - (key + reach - 1) % reach) / reach
+size value_packs = (value + reach - 1 - (value + reach - 1) % reach) / reach
+size heads_of_group = 64 / sharing * heads_here
+size parts = (heads + heads_of_group - 1 - (heads + heads_of_group - 1) % heads_of_group) / heads_of_group
+size query_numbers = heads_of_group * key
+size result_numbers = heads_of_group * value
+
+attention.queries(token, head, i below key) = queries[token, head * key + i]
+attention.keys(token, row, i below key) = keys[token / readers * rows + row, i]
+attention.values(token, row, i below value) = values[token / readers * rows + row, i]
+attention.among(token) = among[token, 0]
+attention.result(token, head, i below value) -> result[token, head * value + i]
+
+groups part parts token tokens
+needs queries[token, part * query_numbers] 1 x query_numbers
+needs keys[token / readers * rows, 0] rows x key
+needs values[token / readers * rows, 0] rows x value
+needs among[token, 0] 1 x 1
+attention.read token, part * heads_of_group
+gives result[token, part * result_numbers] 1 x result_numbers
+
+code
+// A loop can be faster when it is written out, but a driver can take minutes on a long one.
+#if $key_packs + $value_packs <= 32
+#define $few [[unroll]]
+#else
+#define $few [[dont_unroll]]
+#endif
+void $read(uint token, uint first) {
+    uint mine = gl_LocalInvocationIndex % $sharing;
+    first += gl_LocalInvocationIndex / $sharing * $here;
+    vec4 query[$here][$key_packs], sum[$here][$value_packs];
+    float largest[$here], weights[$here];
+    [[unroll]] for (uint h = 0; h < $here; h++) {
+        // The last group can have more threads than its heads need. These threads calculate the
+        // last head again, and their results are not written.
+        uint head = min(first + h, $heads - 1);
+        $few for (uint p = 0; p < $key_packs; p++) query[h][p] = $queries4(token, head, p * $sharing + mine);
+        $few for (uint p = 0; p < $value_packs; p++) sum[h][p] = vec4(0.0);
+        largest[h] = -1.0 / 0.0;
+        weights[h] = 0.0;
+    }
+    uint many = min($among(token), $rows);
+    $long for (uint start = 0; start < many; start += $at_once) {
+        vec4 key[$at_once][$key_packs], value[$at_once][$value_packs];
+        [[unroll]] for (uint i = 0; i < $at_once; i++) {
+            // A row after the last one is read again and counts for nothing.
+            uint row = min(start + i, many - 1);
+            $few for (uint p = 0; p < $key_packs; p++) key[i][p] = $keys4(token, row, p * $sharing + mine);
+            $few for (uint p = 0; p < $value_packs; p++) value[i][p] = $values4(token, row, p * $sharing + mine);
+        }
+        [[unroll]] for (uint h = 0; h < $here; h++) {
+            float score[$at_once];
+            float larger = largest[h];
+            [[unroll]] for (uint i = 0; i < $at_once; i++) {
+                score[i] = 0.0;
+                $few for (uint p = 0; p < $key_packs; p++) score[i] += dot(query[h][p], key[i][p]);
+                score[i] = trognon_add(score[i], $sharing);
+                if (start + i < many) larger = max(larger, score[i]);
+            }
+            float smaller = trognon_exp(largest[h] - larger);
+            $few for (uint p = 0; p < $value_packs; p++) sum[h][p] *= smaller;
+            weights[h] *= smaller;
+            largest[h] = larger;
+            [[unroll]] for (uint i = 0; i < $at_once; i++) {
+                float weight = start + i < many ? trognon_exp(score[i] - larger) : 0.0;
+                $few for (uint p = 0; p < $value_packs; p++) sum[h][p] += weight * value[i][p];
+                weights[h] += weight;
+            }
+        }
+    }
+    [[unroll]] for (uint h = 0; h < $here; h++) {
+        if (first + h >= $heads) break;
+        $few for (uint p = 0; p < $value_packs; p++)
+            $result4_put(token, first + h, p * $sharing + mine, sum[h][p] / weights[h]);
+    }
+}

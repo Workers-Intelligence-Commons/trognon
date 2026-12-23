@@ -2,28 +2,22 @@
 
 Status: not yet followed, 2026-12-22.
 
-## Context
-
-FFmpeg, the video library, shows how far hand-written code can go. Its developers write assembly where it makes a function faster, and a plain C version of the same function is there to check that the fast one gives the right result.
-
-The best way to write a kernel depends on the hardware, and it changes when compilers and hardware change. A rule that named a language or a level of code would therefore become wrong.
-
-Code close to the hardware is expensive to maintain, so it has to earn its place.
-
 ## Decision
 
-People write the core of each kernel, its heavy calculation ([ADR 0008](0008-people-write-cores-and-the-generator-writes-the-mixes.md)), by hand and aim for the most the hardware can give. They choose freely how to write it. A kernel stays in Trognon when it meets two conditions.
+People write the heavy calculation of each kernel by hand ([ADR 0008](0008-people-write-the-heavy-calculations-and-trognon-joins-them.md)). They choose how to write it. Their goal is the best speed that the hardware can give.
 
-### It is correct
+A kernel must be correct and fast to stay in Trognon.
 
-It does the same thing as the specification of its operation, and gives the same result as the reference within the tolerance ([ADR 0005](0005-every-operation-has-a-specification-and-a-reference.md), [ADR 0012](0012-every-variant-is-tested-against-the-reference.md)).
+### Correct
 
-### It is faster
+A kernel must do what the formula of its operation says. It must give the same result as the reference, within the accepted error ([ADR 0012](0012-every-kernel-is-compared-with-the-reference.md), [ADR 0022](0022-the-reference-gives-the-result-and-tests-judge-every-kernel-against-it.md)).
 
-A measurement shows that it beats the other kernels for the same operation in at least one case, meaning one kind of hardware and one class of sizes. A kernel that no longer wins any case is removed, unless the portable path ([ADR 0003](0003-trognon-runs-on-every-machine.md)) or the deterministic mode ([ADR 0013](0013-a-deterministic-mode-makes-a-calculation-checkable.md)) needs it.
+### Fast
+
+A measurement must show that the kernel is faster than the other kernels for the same operation, on at least one kind of hardware and for some sizes. If it is no longer the fastest in any case, it must be removed.
+
+There is one exception. A slower kernel can stay when it is the one that runs on all graphics cards ([ADR 0003](0003-trognon-runs-on-every-machine.md)), or when it is needed to always get the same bits ([ADR 0013](0013-one-mode-always-gives-the-same-bits-so-a-calculation-can-be-checked.md)).
 
 ## Consequences
 
-Outside the portable path and the deterministic mode, people maintain a kernel only when a measurement justifies it.
-
-Measurements have to be kept and repeated, because a new compiler or a new card can change which kernel wins.
+A new compiler or a new graphics card can change which kernel is the fastest. So the measurements have to be kept, and made again.

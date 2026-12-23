@@ -1,56 +1,76 @@
 trognon kernel 1
-# The places of the `count` largest numbers of a row, from the largest. Between two equal numbers,
-# the first place comes first.
+# The places of the `count` largest numbers among the first ones of a row, in the order of the row.
 #
-# `take` is called for each piece of 256 numbers of the row, which the threads keep, then `find`
-# once. `find` goes through the whole row for each place that it gives, so this kernel suits a
-# small `count`. `room` refuses the rows of 4100 numbers or more, which are too long to keep.
+# Each number gets a whole number in the same order. Four rounds find the one of the last number to
+# choose, 8 bits at a time, by counting how many numbers have each value of these bits. A last round
+# writes the places. So the number of rounds does not depend on `count`, and a group keeps only 256
+# counts.
 
 kernel choose width=width count=count
 does choose
-size room = 4100 - width
 
 choose.input(row, column) = input[row, column]
+choose.among(row) = among[row, 0]
 choose.places(row, column) -> places[row, column]
 
 groups row rows
-each column 0 width 256
-    needs input[row, column] 1 x 256 in turn keeps width from 0
-    choose.take row, column
-end
+needs input[row, 0] 1 x width
+needs among[row, 0] 1 x 1
 choose.find row
+gives places[row, 0] 1 x count
 
 code
-uint $mine[4 * (($width + 255) / 256)];
+shared uint $counts[256];
 
-// Whole numbers in the same order as the numbers they stand for. An invalid number has one too, so
-// each round always finds a place.
+// The whole number of a number, in the same order. An invalid number gets one too, so a row always
+// gives as many places as it has to.
 uint $order(float x) {
     uint bits = floatBitsToUint(x);
     if (bits == 0x80000000u) bits = 0;
     return (bits >> 31) == 1 ? ~bits : bits | 0x80000000u;
 }
 
-void $take(uint row, uint column) {
-    [[unroll]] for (uint e = 0; e < 4; e++) {
-        if (column + 4 * gl_LocalInvocationIndex + e < $width)
-            $mine[column / 64 + e] = $order($input_array[$input_after(row, column, 4 * gl_LocalInvocationIndex) + e]);
-    }
-}
-
 void $find(uint row) {
-    uint last = 0, last_place = 0;
-    for (uint round = 0; round < $count; round++) {
-        uint best = 0, best_place = 0xffffffffu;
-        for (uint i = 0; i < 4 * (($width + 255) / 256); i++) {
-            uint place = i / 4 * 256 + 4 * gl_LocalInvocationIndex + i % 4;
-            if (place >= $width) continue;
-            uint x = $mine[i];
-            bool left = round == 0 || x < last || (x == last && place > last_place);
-            if (left && (best_place == 0xffffffffu || x > best)) { best = x; best_place = place; }
+    uint among = min($among(row), $width);
+    uint left = min(among, $count);
+    uint last = 0;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        [[unroll]] for (uint i = 0; i < 4; i++) $counts[4 * gl_LocalInvocationIndex + i] = 0;
+        barrier();
+        for (uint place = gl_LocalInvocationIndex; place < among; place += 64) {
+            uint x = $order($input(row, place));
+            // The bits found by the rounds before have to be the same.
+            if (shift == 24 || (x >> (shift + 8)) == last) atomicAdd($counts[(x >> shift) & 255], 1);
         }
-        last = subgroupMax(best);
-        last_place = subgroupMin(best == last ? best_place : 0xffffffffu);
-        if (gl_LocalInvocationIndex == 0) $places_array[$places_at(row, round)] = last_place;
+        barrier();
+        // How many numbers have larger bits than the first ones of this thread.
+        uint mine[4];
+        uint sum = 0;
+        [[unroll]] for (uint i = 0; i < 4; i++) { mine[i] = $counts[4 * gl_LocalInvocationIndex + i]; sum += mine[i]; }
+        uint larger = trognon_add(sum, 64) - trognon_add_before(sum) - sum;
+        uint found = 0, before = 0;
+        [[unroll]] for (int i = 3; i >= 0; i--) {
+            if (larger < left && left <= larger + mine[i]) { found = 4 * gl_LocalInvocationIndex + i + 1; before = larger; }
+            larger += mine[i];
+        }
+        // One thread found it, except when there is nothing to choose. The others have 0.
+        found = trognon_add(found, 64);
+        left -= trognon_add(before, 64);
+        last = last << 8 | (found - 1) & 255;
     }
+    // `left` is now how many numbers equal to the last one are chosen.
+    uint written = 0, equal = 0;
+    uint wanted = min(among, $count);
+    for (uint start = 0; start < among && written < wanted; start += 64) {
+        uint place = start + gl_LocalInvocationIndex;
+        uint x = place < among ? $order($input(row, place)) : 0;
+        bool same = place < among && x == last;
+        uint before = trognon_add_before(uint(same));
+        bool chosen = place < among && x > last || same && equal + before < left;
+        uint at = written + trognon_add_before(uint(chosen));
+        if (chosen) $places_put(row, at, place);
+        written += trognon_add(uint(chosen), 64);
+        equal += trognon_add(uint(same), 64);
+    }
+    for (uint at = wanted + gl_LocalInvocationIndex; at < $count; at += 64) $places_put(row, at, 0);
 }

@@ -3,7 +3,7 @@ trognon operation 1
 # result is the sum of the last `taps` numbers of its column up to its own row, each multiplied by
 # its own weight. The first weight is the one of the oldest number. `before` holds the rows that
 # came before the first one, and receives the last rows for the next run.
-# Each number is a dot product, so its specification is the one of `dot`.
+# Each number is a dot product, as in `matrix_product`.
 operation short_convolution
 takes input half width x rows
 takes weights half width x taps

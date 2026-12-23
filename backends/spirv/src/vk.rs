@@ -29,6 +29,9 @@ pub const SHADER_WRITE: u32 = 0x40;
 pub const QUERY_TIMESTAMP: u32 = 2;
 pub const QUERY_64_WAIT: u32 = 3;
 pub const FULL_SUBGROUPS: u32 = 2;
+/// The kind of a device that is a processor.
+pub const PROCESSOR: u32 = 4;
+pub const MORE_DEVICE_FEATURES: u32 = 1000059000;
 pub const MORE_DEVICE_PROPERTIES: u32 = 1000059001;
 /// Types of numbers and a scope, for matrices.
 pub const HALF: u32 = 0;
@@ -116,6 +119,14 @@ pub struct MoreDeviceProperties {
     pub properties: DeviceProperties,
 }
 
+/// `VkPhysicalDeviceFeatures2`. The card writes what it has in this structure and the next ones.
+#[repr(C)]
+pub struct MoreDeviceFeatures {
+    pub sType: u32,
+    pub pNext: *mut c_void,
+    pub features: [u32; 55],
+}
+
 /// `VkPhysicalDeviceProperties`, of which only some fields are read.
 #[repr(C, align(8))]
 pub struct DeviceProperties(pub [u8; 824]);
@@ -161,6 +172,7 @@ functions! {
     enumerate_devices = "vkEnumeratePhysicalDevices"(P, *mut u32, *mut P) -> i32;
     device_properties = "vkGetPhysicalDeviceProperties"(P, *mut DeviceProperties);
     more_device_properties = "vkGetPhysicalDeviceProperties2"(P, *mut MoreDeviceProperties);
+    more_device_features = "vkGetPhysicalDeviceFeatures2"(P, *mut MoreDeviceFeatures);
     extensions = "vkEnumerateDeviceExtensionProperties"(P, *const c_char, *mut u32, *mut ExtensionProperties) -> i32;
     instance_function = "vkGetInstanceProcAddr"(P, *const c_char) -> *const c_void;
     queue_families = "vkGetPhysicalDeviceQueueFamilyProperties"(P, *mut u32, *mut QueueFamilyProperties);
@@ -251,5 +263,6 @@ mod tests {
         assert_eq!(size_of::<MatrixProperties>(), 56);
         assert_eq!(size_of::<ExtensionProperties>(), 260);
         assert_eq!(size_of::<MoreDeviceProperties>(), 840);
+        assert_eq!(size_of::<MoreDeviceFeatures>(), 240);
     }
 }

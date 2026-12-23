@@ -1,7 +1,0 @@
-trognon operation 1
-# Each row of the result is the row of `table` at one of the places in `chosen`. A place can come
-# several times.
-operation chosen_rows
-takes table half width x given
-takes chosen whole 1 x rows below given
-gives result half width x rows

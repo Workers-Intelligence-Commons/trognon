@@ -240,9 +240,41 @@ impl<'a> Line<'a> {
         true
     }
 
-    /// Whether the next word stands alone in its part of the line.
-    pub fn then_alone(&self) -> bool {
-        self.stops(self.at + 1)
+    /// Whether a value comes next, by its name or by the operation that gives it, and nothing goes
+    /// on after it but what is read of it, in brackets.
+    pub fn then_operand(&self) -> bool {
+        let mut at = self.at + 1;
+        let closed = |at: usize, open: &str, close: &str| {
+            let mut inside = 0;
+            for (i, (token, _)) in self.tokens.iter().enumerate().skip(at) {
+                match token {
+                    Token::Sign(s) if *s == open => inside += 1,
+                    Token::Sign(s) if *s == close && inside == 1 => return i + 1,
+                    Token::Sign(s) if *s == close => inside -= 1,
+                    _ => {}
+                }
+            }
+            self.tokens.len()
+        };
+        let sign = |at: usize, sign: &str| matches!(self.tokens.get(at), Some((Token::Sign(s), _)) if *s == sign);
+        if !matches!(self.tokens.get(self.at), Some((Token::Name(_), _))) {
+            return false;
+        }
+        if sign(at, ".") {
+            at += 2;
+        }
+        if sign(at, "(") {
+            at = closed(at, "(", ")");
+        }
+        while sign(at, "[") {
+            at = closed(at, "[", "]");
+        }
+        self.stops(at)
+    }
+
+    /// Whether a name comes after the next word.
+    pub fn then_name(&self) -> bool {
+        matches!(self.tokens.get(self.at + 1), Some((Token::Name(_), _)))
     }
 
     fn stops(&self, at: usize) -> bool {
@@ -347,7 +379,17 @@ impl<'a> Line<'a> {
                         return line.expect(")").map(|_| inside);
                     }
                     match line.tokens.get(line.at) {
-                        Some((Token::Name(_), _)) => line.name().map(Expression::Name),
+                        Some((Token::Name(_), _)) => {
+                            let name = line.name()?;
+                            if !line.is("[") {
+                                return Ok(Expression::Name(name));
+                            }
+                            let row = line.expression()?;
+                            line.expect(",")?;
+                            let column = line.expression()?;
+                            line.expect("]")?;
+                            Ok(Expression::Read(Box::new((name, row, column))))
+                        }
                         Some((Token::Number(_), _)) => line.whole().map(Expression::Number),
                         _ => Err(line.expected("a number or a name")),
                     }
@@ -375,6 +417,8 @@ pub enum Expression {
     Number(u32),
     Name(String),
     Pair(Box<(Expression, Sign, Expression)>),
+    /// The whole number that a value holds at this row and this column.
+    Read(Box<(String, Expression, Expression)>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,12 +449,18 @@ impl Expression {
         Expression::Name(name.to_string())
     }
 
-    /// Multiplying by one changes nothing, so it goes away.
+    /// What a zero or a one makes useless goes away.
     pub fn pair(left: Expression, sign: Sign, right: Expression) -> Expression {
-        if sign == Sign::Times && right == Expression::Number(1) {
-            return left;
+        use Expression::Number;
+        match (&left, sign, &right) {
+            (_, Sign::Plus | Sign::Minus, Number(0)) => left,
+            (Number(0), Sign::Plus, _) => right,
+            (_, Sign::Times | Sign::Over, Number(1)) => left,
+            (Number(1), Sign::Times, _) => right,
+            (_, Sign::Times, Number(0)) | (Number(0), Sign::Times, _) => Number(0),
+            (_, Sign::Rest, Number(1)) => Number(0),
+            _ => Expression::Pair(Box::new((left, sign, right))),
         }
-        Expression::Pair(Box::new((left, sign, right)))
     }
 
     /// Puts expressions in place of names. A name without one stays.
@@ -419,6 +469,40 @@ impl Expression {
             Expression::Number(_) => self.clone(),
             Expression::Name(name) => by(name).unwrap_or_else(|| self.clone()),
             Expression::Pair(pair) => Expression::pair(pair.0.put(by), pair.1, pair.2.put(by)),
+            Expression::Read(read) => {
+                let (value, row, column) = &**read;
+                Expression::Read(Box::new((value.clone(), row.put(by), column.put(by))))
+            }
+        }
+    }
+
+    /// The same, where the values that it reads have other names.
+    pub fn renamed(&self, by: &dyn Fn(&str) -> String) -> Expression {
+        match self {
+            Expression::Number(_) | Expression::Name(_) => self.clone(),
+            Expression::Pair(pair) => {
+                Expression::Pair(Box::new((pair.0.renamed(by), pair.1, pair.2.renamed(by))))
+            }
+            Expression::Read(read) => {
+                let (value, row, column) = &**read;
+                Expression::Read(Box::new((by(value), row.renamed(by), column.renamed(by))))
+            }
+        }
+    }
+
+    /// The values that it reads.
+    pub fn values<'a>(&'a self, found: &mut Vec<&'a str>) {
+        match self {
+            Expression::Number(_) | Expression::Name(_) => {}
+            Expression::Pair(pair) => {
+                pair.0.values(found);
+                pair.2.values(found);
+            }
+            Expression::Read(read) => {
+                found.push(&read.0);
+                read.1.values(found);
+                read.2.values(found);
+            }
         }
     }
 
@@ -430,6 +514,34 @@ impl Expression {
                 pair.0.names(found);
                 pair.2.names(found);
             }
+            Expression::Read(read) => {
+                read.1.names(found);
+                read.2.names(found);
+            }
+        }
+    }
+
+    /// The place that this gives, as the card calculates it, where a division drops its rest.
+    /// `read` gives the whole number of a value at a row and a column.
+    pub fn floor(&self, at: &Sizes, read: &dyn Fn(&str, u32, u32) -> u32) -> u32 {
+        match self {
+            Expression::Number(number) => *number,
+            Expression::Name(name) => at[name].parse().expect("a whole number"),
+            Expression::Pair(pair) => {
+                let (left, right) = (pair.0.floor(at, read), pair.2.floor(at, read));
+                match pair.1 {
+                    Sign::Plus => left + right,
+                    Sign::Minus => left - right,
+                    Sign::Times => left * right,
+                    Sign::Over => left / right,
+                    Sign::Rest => left % right,
+                }
+            }
+            Expression::Read(inside) => read(
+                &inside.0,
+                inside.1.floor(at, read),
+                inside.2.floor(at, read),
+            ),
         }
     }
 
@@ -449,6 +561,8 @@ impl Expression {
                     Sign::Rest => left.checked_rem(right),
                 }
             }
+            // Known only when the program runs.
+            Expression::Read(_) => None,
         }
     }
 }
@@ -458,6 +572,7 @@ impl fmt::Display for Expression {
         let pair = match self {
             Expression::Number(number) => return write!(f, "{number}"),
             Expression::Name(name) => return write!(f, "{name}"),
+            Expression::Read(read) => return write!(f, "{}[{}, {}]", read.0, read.1, read.2),
             Expression::Pair(pair) => pair,
         };
         let strength = |e: &Expression| match e {

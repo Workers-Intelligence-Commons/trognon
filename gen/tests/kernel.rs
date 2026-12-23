@@ -11,15 +11,17 @@ use trognon_gen::{
 const KERNEL: &str = "trognon kernel 1
 kernel any count=count tile=tile
 does mix
-by 4 streams result
 try tile 1 2
 size parts = width / (128 * tile)
 
-any.count(row, s, column) = weights[row * count + s, column]
+any.stream(row, s, column) = streams[row * count + s, column]
+any.count(row, s) = weights[row, s]
 any.result(row, column) -> result[row, column]
 groups row rows part parts
 ask r = row
 ask c = part * 128
+needs streams[r * count, c] count x 128
+needs weights[r, 0] 1 x count
 any.piece r, c
 gives result[r, c] 1 x 128
 code
@@ -50,13 +52,13 @@ fn sizes_come_from_the_operation() {
     assert_eq!(sizes, [(4, "1"), (2, "2")]);
     let work = &works[0];
     assert_eq!(work.kernels[0].settings["count"], "3");
-    let link = &work.links[0];
+    let link = &work.links[1];
     assert_eq!((link.port.as_str(), link.value.as_str()), ("count", "b"));
-    assert_eq!(link.at_row.to_string(), "row * 3 + s");
+    assert_eq!(work.links[0].at_row.to_string(), "row * 3 + s");
     let a = &work.values[0];
     assert_eq!(
         (a.name.as_str(), a.kind, a.row, a.place),
-        ("a", Kind::Half4, 512, Place::Memory { rows: 15 })
+        ("a", Kind::Half, 512, Place::Memory { rows: 15 })
     );
 }
 
@@ -74,7 +76,7 @@ fn the_ends_of_lines_change_nothing() {
         .replace("\ncode\r", "\ncode  \r");
     let kernel = Kernel::parse(&other, &operations()).unwrap();
     assert_eq!(kernel.code, "# this line belongs to the code\r\n");
-    assert_eq!(kernel.code_line, 16);
+    assert_eq!(kernel.code_line, 18);
     assert_eq!(works(&other, 384), works(KERNEL, 384));
 }
 
@@ -109,32 +111,39 @@ fn a_mistake_is_named_at_its_line() {
             "no operation is named `mxi`. Did you mean `mix`?",
         ),
         ("does mix", "", 1, "", "no line names the operation"),
-        // Its numbers have 32 bits, so nothing reads them four at a time.
+        // Without a description, the results could be wrong, and nothing would say so (ADR 0031).
         (
-            "by 4 streams",
-            "by 4 weights",
-            4,
+            "needs weights[r, 0] 1 x count\n",
+            "",
+            8,
             "weights",
-            "no value is named `weights`",
+            "the kernel does not say which piece of `weights` it needs",
+        ),
+        (
+            "gives result[r, c] 1 x 128\n",
+            "",
+            9,
+            "result",
+            "the kernel does not say which piece of `result` it gives",
         ),
         (
             "try tile 1 2",
             "try tile",
-            5,
+            4,
             "",
             "a number is expected here",
         ),
         (
             "size parts",
             "size width",
-            6,
+            5,
             "width",
             "`width` already stands",
         ),
         (
             "size parts = width",
             "size parts = depth",
-            6,
+            5,
             "depth",
             "nothing says what `depth` is",
         ),
@@ -155,14 +164,14 @@ fn a_mistake_is_named_at_its_line() {
         (
             "any.piece",
             "other.piece",
-            13,
+            15,
             "other",
             "no line before introduces a kernel",
         ),
         (
             "gives result",
             "gives results",
-            14,
+            16,
             "results",
             "Did you mean `result`?",
         ),

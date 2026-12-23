@@ -29,8 +29,8 @@ impl Order {
         let mut users: Vec<Vec<(usize, bool)>> = vec![vec![]; program.values.len()];
         for (o, operation) in program.operations.iter().enumerate() {
             let writes = operation.writes();
-            for value in BTreeSet::from_iter(&operation.values) {
-                users[*value].push((o, writes.contains(value)));
+            for value in BTreeSet::from_iter(operation.touches()) {
+                users[value].push((o, writes.contains(&value)));
             }
         }
         let mut after = vec![BTreeSet::new(); program.operations.len()];

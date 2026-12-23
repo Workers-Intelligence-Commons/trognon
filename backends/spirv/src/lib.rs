@@ -1,5 +1,6 @@
 //! The portable backend of Trognon for graphics cards, through Vulkan.
 
+mod access;
 mod device;
 pub mod glsl;
 pub mod half;

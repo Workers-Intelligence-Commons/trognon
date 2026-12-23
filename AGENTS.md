@@ -2,6 +2,10 @@
 
 Trognon is a library of kernels, the functions that do the calculations of an AI model on a graphics card or a processor. The [README](README.md) says what each folder holds and how to run the checks.
 
+## Read every record before you change the code
+
+You must read all the records in `docs/adr`, whole and one by one, before you change any code, any test or any kernel. Do not change anything before you have read the last one. Reading their titles, a summary or only the records that seem to concern your change is not enough. If your context was summarized since you read them, read them again.
+
 ## The words we share
 
 Use these three words in the code and in the texts ([ADR 0036](docs/adr/0036-a-program-says-what-it-wants-and-a-schedule-says-how.md)):
@@ -9,8 +13,6 @@ Use these three words in the code and in the texts ([ADR 0036](docs/adr/0036-a-p
 - A **program** says which values it gives, which operations it applies and which results it wants. It says nothing of kernels, of order or of memory.
 - A **schedule** says which parts of the kernels run, in which order, and where each value sits. Trognon writes it, and a person can write one too.
 - A **kernel** does the calculation. A person writes it by hand for one kind of hardware or several, except the kernel of a formula, which Trognon writes ([ADR 0040](docs/adr/0040-a-program-writes-calculations-on-each-number-as-formulas.md)).
-
-The records written before ADR 0036 use older words. There, a graph of operations is a program, a composition is a schedule, the assembly language is the language of schedules, and a program can also be the software that uses Trognon.
 
 ## How the parts work together
 
@@ -32,13 +34,13 @@ Nobody should have to write a new kernel only to join two that exist. When a sch
 
 ## Adding an operation or a kernel
 
-Start with the specification. Without a reference and an accepted error, nothing can tell whether a kernel is correct.
+Start with `spec`. Without a reference and an accepted error, nothing can tell whether a kernel is correct.
 
 Test the accepted error itself. It has to accept a correct calculation that adds in another order, and refuse calculations with a deliberate mistake.
 
 A new operation also needs its text in `spec/operations` and a line in `OPERATIONS`, in `spec/src/lib.rs`.
 
-Before writing a kernel, check that neither a formula ([ADR 0040](docs/adr/0040-a-program-writes-calculations-on-each-number-as-formulas.md)) nor a schedule of the existing kernels can give the operation. Trognon keeps as few kernels as it can ([ADR 0030](docs/adr/0030-more-ceremony-is-accepted-for-fewer-kernels-and-more-speed.md)).
+Before writing a kernel, check that neither a formula ([ADR 0040](docs/adr/0040-a-program-writes-calculations-on-each-number-as-formulas.md)) nor a schedule of the existing kernels can give the operation. Trognon keeps as few kernels as it can ([ADR 0030](docs/adr/0030-a-kernel-can-take-longer-to-write-for-fewer-kernels-or-more-speed.md)).
 
 Then write the kernel and declare its pieces, so that Trognon can join it to others. A false declaration can give wrong results without any warning.
 
@@ -46,7 +48,7 @@ Add the kernel to the list of its backend, for example `KERNELS` in `backends/sp
 
 Compare the kernel with the reference on the hardware it is written for. Include very large, very small and negative numbers.
 
-Test the kernel joined to others as well as alone, because it can be correct alone and wrong once joined ([ADR 0031](docs/adr/0031-kernels-are-composed-in-an-assembly-language-of-our-own.md)).
+Test the kernel joined to others as well as alone, because it can be correct alone and wrong once joined ([ADR 0031](docs/adr/0031-trognon-joins-kernels-with-a-language-of-its-own.md)).
 
 ## Tell the user before you weaken a test
 
@@ -54,21 +56,23 @@ Do not weaken a test without telling the user. A test is weakened when it catche
 
 ## The language of programs only grows
 
-Trognon has to read every version of the language of programs that it has ever published, and keep its meaning ([ADR 0037](docs/adr/0037-every-text-carries-the-version-of-its-language.md)). So never remove a word from a published version, and never change what a published word or operation means. A new word needs a new version of the language.
+Trognon has to read every version of the language of programs that it has ever published, and keep its meaning ([ADR 0037](docs/adr/0037-every-text-says-which-version-of-its-language-it-uses.md)). So never remove a word from a published version, and never change what a published word or operation means. A new word needs a new version of the language.
 
 ## Decisions are records in `docs/adr`
 
-Every design decision of Trognon is a record in `docs/adr/`, and `docs/adr/README.md` lists them all. Read the records that touch a change before you design it, because they hold the reasons the code does not show.
+Every design decision of Trognon is a record in `docs/adr/`, and `docs/adr/README.md` lists them all. Code that does not respect the records goes in the trash. Discard it with git.
 
-A change that goes against a record needs a new record that replaces it. The owner of the repository takes that decision, so bring the change to whoever gave you the task instead of making it. The same goes for a question whose record is open: you can study it and recommend an answer, but the owner chooses.
+Test each of your own ideas against the records before you act on it or propose it. If an idea does not respect them, drop it and find another one. Do not ask the user to accept it: they wrote the records so that they would not have to check this.
+
+Only the user can decide to change a record, and only when they say so themselves. Then write a new record that replaces the old one. When the record of a question is open, you can study it and recommend an answer, but the owner of the repository chooses.
 
 ## A record gives the goal and leaves the means open
 
 A record says what must be true of Trognon and why. Whoever writes a kernel chooses how to get there, because the best way differs from one piece of hardware to the next and changes with time. So do not write into a record the language, the tool or the technique you have in mind, unless it is the decision itself. To test a sentence of a Decision, imagine a better technique appearing tomorrow. If the sentence would forbid it, rewrite the sentence as the goal the technique serves.
 
-## The specification never describes an optimization
+## `spec` never describes an optimization
 
-`spec` says which result an operation gives and which error is accepted, never how a kernel gets there ([ADR 0022](docs/adr/0022-the-specification-gives-the-result-and-tests-judge-every-kernel-against-it.md)). Tiles, blocks and any other way to go faster belong to the kernels and to the generator. To test a change to `spec`, ask whether it would still be there if no fast kernel existed. If it would not, it belongs elsewhere.
+`spec` says which result an operation gives and which error is accepted, never how a kernel gets there ([ADR 0022](docs/adr/0022-the-reference-gives-the-result-and-tests-judge-every-kernel-against-it.md)). Tiles, blocks and any other way to go faster belong to the kernels and to the generator. To test a change to `spec`, ask whether it would still be there if no fast kernel existed. If it would not, it belongs elsewhere.
 
 ## Speed is measured and correctness is checked
 

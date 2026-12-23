@@ -1,0 +1,16 @@
+trognon operation 1
+# Softmax attention. A row of `queries` holds one query for each head of a token, and all the heads
+# read the same keys and values. `keys` and `values` can hold several sets of rows, one after the
+# other. Each set then serves for the same number of tokens: the first tokens read the first set,
+# the next ones read the second set, and so on. A token reads the first `among` rows of its set, or
+# all of them when `among` is larger. `among` must be at least 1.
+operation attention
+takes queries half across x tokens
+takes keys half key x all_rows
+takes values half value x all_rows
+takes among whole 1 x tokens below most
+number sets = 1
+size rows = all_rows / sets
+size readers = tokens / sets
+size heads = across / key
+gives result half heads * value x tokens

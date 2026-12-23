@@ -23,12 +23,11 @@
  * takes `half` numbers, when a kernel suits them, but it cannot change them. For example:
  *
  *     give powers power 16 x 1024
- *     give right eighth 16 x 32768 scaled by powers
+ *     give right eighth 512 x 1024 scaled by powers
  *
  * `power` numbers are powers of two in 8 bits, in the format E8M0. Each one multiplies 32 numbers
- * of the same column, in rows that follow one another. So they have as many numbers in a row, and
- * 32 times fewer rows. The value that they scale comes on a later line, and its number of rows is
- * a multiple of 32.
+ * that follow one another in a row. So they have as many rows, and 32 times fewer numbers in a row.
+ * The value that they scale comes on a later line, and has a multiple of 32 numbers in a row.
  *
  * Each product becomes a `half` number. It stays exact, unless it is too large or too small for a
  * `half` number. A code that the format keeps for an invalid number can give anything.
@@ -39,6 +38,14 @@
  * `give chosen whole 10 x 4 below 512` promises that they are all below 512. Trognon does not
  * check it, and a number that is not below the limit can make a kernel read or write outside a
  * value.
+ *
+ * With such a value, a program can read chosen rows, `x[rows chosen]`, or the numbers at chosen
+ * places of each row, `x[chosen]`. It can also read a part of each row, `x[8 to 24]`, and each row
+ * several times, `x[rows repeated 5]`. `x[rows chosen by 64]` reads 64 rows for each place: place 0
+ * stands for the rows 0 to 63, place 1 for the rows 64 to 127, and so on.
+ *
+ * `memory[rows chosen] = ...` puts each row of a result at its place in a value that the program
+ * gives. Two of these places must not be the same. Trognon does not check it.
  */
 #ifndef TROGNON_H
 #define TROGNON_H
@@ -106,8 +113,8 @@ void trognon_free(trognon_program *program);
  *
  * Every program that the process prepares afterwards can use it. A kernel is measured and joined
  * to others like those of Trognon. Trognon does not check what it does, so whoever writes it
- * answers for it. A wrong kernel can give wrong results, write in the memory of other programs
- * that share the card with it, or never end.
+ * answers for it. A wrong kernel can give wrong results, write in the memory of other software
+ * that uses the card, or never end.
  *
  * Gives NULL when all went well. Otherwise nothing is added. */
 const trognon_error *trognon_add(const char *text);
@@ -137,17 +144,20 @@ enum {
     TROGNON_TOO_LARGE = 115,
     /* The program beside has another type or size for this name. */
     TROGNON_DIFFERENT_BESIDE = 116,
-    /* A result takes the place of a value of another type or size. */
+    /* A result takes the place of a value, or of some of its rows, of another type or size. */
     TROGNON_OTHER_PLACE = 117,
     /* Too many operations or signs depend on one another on one line. */
     TROGNON_TOO_DEEP = 118,
     /* The name of an operation from outside has no prefix. */
     TROGNON_NEEDS_PREFIX = 119,
     /* The text of an added operation or kernel uses something that does not exist, lacks
-     * something or has a loop that never ends. Or the compiler refuses the code of a kernel. The
-     * compiler runs only when a program is prepared. The error then has no line, and the message
-     * gives the name of the kernel and the lines of its text. This kernel is removed, so the
-     * next programs do without it, and it can be added again once corrected. */
+     * something or has a loop that never ends. For example, a kernel does not say which piece of
+     * a value it needs or gives.
+     *
+     * Or the compiler refuses the code of a kernel. The compiler runs only when a program is
+     * prepared. The error then has no line, and the message gives the name of the kernel and the
+     * lines of its text. This kernel is removed, so the next programs do without it, and it can
+     * be added again once corrected. */
     TROGNON_WRONG_ADDITION = 120,
 
     /* A value is left out, and it never received any numbers. */

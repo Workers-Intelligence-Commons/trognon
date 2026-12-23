@@ -5,29 +5,55 @@
 //! trognon kernel 1
 //! kernel product height=tile                its name and its settings
 //! does matrix_product                       the operation, whose values and sizes have the same names here
-//! by 4 left right result                    the values whose numbers it reads and writes four at a time
 //! try tile 4 16 32                          a size that Trognon may choose
 //! size down = rows / tile                   a size calculated from others
 //! only width = 64                           a size that has to be this one
-//! uses matrices                             what the hardware must have, in the words of the backend
+//! uses halves                               what the hardware must have, in the words of the backend
 //! ```
 //!
 //! Then comes a schedule that runs the kernel alone, where names of sizes can stand for
 //! numbers. After a line with the word `code`, the rest of the file is the kernel itself.
 //!
+//! The schedule has to say which piece of each value the kernel needs or gives, with `needs` and
+//! `gives`. A kernel that leaves one out is refused (ADR 0031).
+//!
 //! The code of several kernels can stand in the same shader, so every name that the code gives to
 //! something outside a function starts with `$`, which becomes a prefix of its own. For a port
-//! `left`, `$left_at(row, term)` is where a number is in `$left_array`, and `$left_after(row, term,
-//! packs)` is four numbers further, `packs` times. `$long` stands before a loop with many rounds,
-//! which a driver could otherwise write out for ever.
+//! `left(row, term)`, Trognon writes functions that read it, whatever the type and the place of its
+//! numbers:
+//!
+//! ```text
+//! $left(row, term)                 one number
+//! $left4(row, t)                   four numbers, from the one at 4 * t
+//! $left_mine(row, column, count)   the four of this thread, in a piece of `count` numbers whose
+//!                                  threads have four each, in turn. `column` is its first one,
+//!                                  and a multiple of 4
+//! ```
+//!
+//! `$result_put`, `$result4_put` and `$result_mine_put` take what to write as one more argument. A port
+//! can have a limit, as in `left(row, term below terms)`. When a port has no
+//! limit and its last index is the column itself, as in `x(row, column) = x[row, column]`, the
+//! limit is the end of the row. Past the limit, a kernel reads zeros, and what it writes is lost.
+//!
+//! `$left_array`, `$left_at(row, term)` and `$left_row` are for the instructions that read memory by
+//! themselves: an array of four numbers in each place, the place of a number, and the places in a
+//! row. A kernel that uses them suits only `half` values that are read whole, with a multiple of
+//! 4 numbers in a row.
+//!
+//! `$long` stands before a loop with many rounds, which a driver could otherwise write out for ever.
+//! `trognon_add(x, count)` adds one or four numbers between `count` threads that follow one another,
+//! which is a power of two. `trognon_add_before(x)` adds the whole numbers of the threads before this
+//! one. All the threads of the group have to call them. The mathematical functions are `trognon_exp`,
+//! `trognon_log`, `trognon_sqrt` and `trognon_tanh`, for one number or for four.
 //!
 //! The kernel does not suit an operation when a size does not come out whole.
 
 use crate::{
+    join::forget,
     mistake::{Mistake, MistakeKind::*, close},
-    operation::{Operation, Operations, start},
+    operation::{Operation, Operations, Role, start},
     program::Program,
-    schedule::{self, Change, Kind, Place, Schedule, Value},
+    schedule::{self, Change, Place, Schedule, Step, Value},
     text::{Expression, Line, Sizes, Wrong, lines},
 };
 use std::sync::Arc;
@@ -54,7 +80,6 @@ pub struct Kernel {
 struct Head {
     kernel: Option<schedule::Kernel>,
     operation: Option<Arc<Operation>>,
-    by_four: Vec<String>,
     uses: Vec<String>,
     tries: Vec<(String, Vec<u32>)>,
     sizes: Vec<(String, Expression)>,
@@ -84,13 +109,6 @@ impl Head {
                 return Err(line.wrong(from..line.at(), UnknownOperation { name, close }));
             };
             self.operation = Some(operation.clone());
-        } else if line.is("by") {
-            if line.whole()? != 4 {
-                return Err(Expected("`4`".to_string()).into());
-            }
-            while !line.is_done() {
-                self.by_four.push(line.name()?);
-            }
         } else if line.is("uses") {
             self.uses.push(line.name()?);
             while !line.is_done() {
@@ -141,7 +159,6 @@ impl Kernel {
         let Head {
             kernel,
             operation,
-            by_four,
             uses,
             tries,
             sizes,
@@ -168,28 +185,12 @@ impl Kernel {
         if let Some(name) = used.iter().find(|n| !known.contains(n)) {
             return Err(mistake(name, UnknownName(name.to_string())));
         }
-        for name in &by_four {
-            if !operation
-                .ports
-                .iter()
-                .any(|p| p.name == *name && p.kind == Kind::Half)
-            {
-                let half = operation.ports.iter().filter(|p| p.kind == Kind::Half);
-                let close = close(name, half.map(|p| p.name.as_str()));
-                let name = name.clone();
-                return Err(mistake(&name.clone(), UnknownValue { name, close }));
-            }
-        }
         let values = operation.ports.iter().map(|port| Value {
             name: port.name.clone(),
             place: Place::Memory {
                 rows: port.rows.clone(),
             },
-            kind: if by_four.contains(&port.name) {
-                Kind::Half4
-            } else {
-                port.kind
-            },
+            kind: port.kind,
             row: port.row.clone(),
             below: port.below.clone(),
             scaled: None,
@@ -200,6 +201,19 @@ impl Kernel {
             ..Schedule::default()
         };
         let alone = start.read(head, rest, &known)?;
+        let (mut needs, mut gives) = (vec![], vec![]);
+        described(&alone.steps, &mut needs, &mut gives);
+        for port in &operation.ports {
+            let missing = |said: &[&str]| !said.contains(&port.name.as_str());
+            let needs = port.role != Role::Gives && missing(&needs);
+            if needs || port.role != Role::Takes && missing(&gives) {
+                let (value, word) = (port.name.clone(), if needs { "needs" } else { "gives" });
+                // The text may never name this value.
+                let named = all.iter().any(|l| l.place_of(&port.name).is_some());
+                let near = if named { &port.name } else { &kernel.name };
+                return Err(mistake(near, NotDescribed { value, word }));
+            }
+        }
         Ok(Kernel {
             name: kernel.name,
             code: code.to_string(),
@@ -211,6 +225,11 @@ impl Kernel {
             only,
             alone,
         })
+    }
+
+    /// The operation that it does.
+    pub fn operation(&self) -> &Operation {
+        &self.operation
     }
 
     /// The same kernel, which schedules name otherwise.
@@ -243,11 +262,7 @@ impl Kernel {
                 *value = size.clone();
             }
         }
-        let whole = schedule
-            .values
-            .iter()
-            .all(|v| v.row.is_multiple_of(v.kind.together()));
-        whole.then_some(schedule)
+        Some(schedule)
     }
 
     /// Every choice of sizes, from those of the operation.
@@ -279,12 +294,26 @@ impl Kernel {
         all
     }
 
-    /// Whether the code reads this port only one place at a time. Trognon can then calculate what
-    /// the kernel receives from the small numbers in memory.
-    fn reads_each(&self, port: &str) -> bool {
-        let array = format!("${port}_array");
-        let mut after = self.code.split(array.as_str()).skip(1);
-        after.all(|code| code.starts_with('['))
+    /// Whether the code reads or writes the memory of this port by itself.
+    fn takes_memory(&self, port: &str) -> bool {
+        self.code.contains(&format!("${port}_array"))
+    }
+
+    /// Each number that a line `try` gives to a setting, under the name of the setting.
+    pub fn tried(&self) -> Vec<(&str, u32)> {
+        let settings = &self.alone.kernels[0].settings;
+        let of = |size: &str| {
+            let mut all = settings.iter();
+            let found = all.find(|s| s.1 == size);
+            found.map(|s| s.0.as_str())
+        };
+        let tries = self
+            .tries
+            .iter()
+            .filter_map(|(size, all)| Some((of(size)?, all)));
+        tries
+            .flat_map(|(name, all)| all.iter().map(move |n| (name, *n)))
+            .collect()
     }
 
     /// The schedules that do an operation of a program, on its values. Their kernels and
@@ -295,12 +324,13 @@ impl Kernel {
             return vec![];
         }
         let ports = &self.operation.ports;
-        let value = |name: &str| {
-            let port = ports.iter().position(|p| p.name == name).unwrap();
-            program.values[applied.values[port]].name.clone()
+        let port = |name: &str| ports.iter().position(|p| p.name == name).unwrap();
+        let value = |name: &str| program.values[applied.values[port(name)]].name.clone();
+        let plain = |port: usize| {
+            let value = &program.values[applied.values[port]];
+            value.scaled.is_none() && value.row.is_multiple_of(4) && applied.views[port].is_whole()
         };
-        let is_scaled = |port: usize| program.values[applied.values[port]].kind.is_scaled();
-        if (0..ports.len()).any(|p| is_scaled(p) && !self.reads_each(&ports[p].name)) {
+        if (0..ports.len()).any(|p| !plain(p) && self.takes_memory(&ports[p].name)) {
             return vec![];
         }
         let own = |name: &str| format!("{name}_{number}");
@@ -311,59 +341,48 @@ impl Kernel {
             name: &index,
             size: &|n: &u32| Some(*n),
         };
-        let sized = self
-            .choices(&applied.sizes)
-            .into_iter()
-            .filter_map(|sizes| self.with(&sizes));
-        sized
-            .filter_map(|schedule| change.schedule(&schedule)?.with_values_once())
-            .map(|schedule| schedule.stored_as(program))
-            .collect()
+        let mut works = vec![];
+        for sizes in self.choices(&applied.sizes) {
+            let Some(before) = self.with(&sizes) else {
+                continue;
+            };
+            let Some(mut work) = change.schedule(&before) else {
+                continue;
+            };
+            work.values = program.memory(&applied.touches());
+            for (link, before) in work.links.iter_mut().zip(&before.links) {
+                let port = port(&before.value);
+                let (id, view) = (applied.values[port], &applied.views[port]);
+                let last = link.indexes.last().map(|i| Expression::name(i));
+                if link.below.is_none() && Some(&link.at_column) == last.as_ref() {
+                    let [row, _] = program.viewed(id, view);
+                    link.below = row.map(Expression::Number);
+                }
+                [link.at_row, link.at_column] =
+                    program.place(id, view, &link.at_row, &link.at_column);
+            }
+            // What is said of a value holds for the whole of it, not for what is chosen there.
+            for id in applied
+                .touches()
+                .into_iter()
+                .filter(|v| !applied.is_whole(*v))
+            {
+                forget(&mut work.steps, &program.values[id].name);
+            }
+            works.push(work);
+        }
+        works
     }
 }
 
-impl Schedule {
-    /// The same schedule, where a value that several ports read is described once. Nothing when one
-    /// port reads it one number at a time and another one four at a time.
-    fn with_values_once(mut self) -> Option<Schedule> {
-        let mut values: Vec<Value> = vec![];
-        for value in self.values {
-            match values.iter().find(|v| v.name == value.name) {
-                Some(same) if same.kind != value.kind => return None,
-                Some(_) => {}
-                None => values.push(value),
-            }
+/// The values that these steps say something of.
+fn described<'a, N>(steps: &'a [Step<N>], needs: &mut Vec<&'a str>, gives: &mut Vec<&'a str>) {
+    for step in steps {
+        match step {
+            Step::Needs { piece, .. } => needs.push(&piece.value),
+            Step::Gives(piece) => gives.push(&piece.value),
+            Step::Each { steps, .. } => described(steps, needs, gives),
+            Step::Run { .. } | Step::Wait => {}
         }
-        self.values = values;
-        Some(self)
-    }
-
-    /// The same schedule, where each value of small numbers has the type it has in the program,
-    /// and where its powers of two are in memory too.
-    pub(crate) fn stored_as(mut self, program: &Program) -> Schedule {
-        let find = |name: &str| program.named(name).map(|id| &program.values[id]);
-        let mut values: Vec<Value> = vec![];
-        for mut here in self.values {
-            if let Some(value) = find(&here.name).filter(|v| v.kind.is_scaled()) {
-                here.kind = value.kind.like(here.kind);
-                here.scaled.clone_from(&value.scaled);
-                let powers = value.scaled.as_deref().and_then(find);
-                let powers = powers.expect("a value of the program");
-                // A schedule only names what a line before describes.
-                if values.iter().all(|v| v.name != powers.name) {
-                    values.push(Value {
-                        name: powers.name.clone(),
-                        place: Place::Memory { rows: powers.rows },
-                        kind: powers.kind,
-                        row: powers.row,
-                        below: None,
-                        scaled: None,
-                    });
-                }
-            }
-            values.push(here);
-        }
-        self.values = values;
-        self
     }
 }

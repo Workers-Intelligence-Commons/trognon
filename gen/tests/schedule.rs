@@ -7,8 +7,8 @@ use trognon_gen::{
 
 const GOOD: &str = "trognon schedule 1
 kernel product from matrix_product terms=64 rows=1
-memory input half4 64 x 256
-here mixed half4 32 x 16                  # kept by the group
+memory input half 64 x 256
+here mixed half 32 x 16                   # kept by the group
 product.left(r, c) = input[r, c]
 product.result(r, c) -> mixed[r - 4, c % (16 + 16)]
 groups head 24
@@ -25,7 +25,7 @@ fn a_schedule_is_read_whole() {
     assert_eq!(s.kernels[0].settings["terms"], "64");
     assert_eq!(
         (s.values[1].place, s.values[1].kind),
-        (Place::Here { rows: 16 }, Kind::Half4)
+        (Place::Here { rows: 16 }, Kind::Half)
     );
     assert_eq!(s.links[1].at_column.to_string(), "c % (16 + 16)");
     assert_eq!((s.links[0].changes, s.links[1].changes), (false, true));

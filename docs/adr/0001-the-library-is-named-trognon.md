@@ -2,10 +2,6 @@
 
 Status: followed, 2026-12-22.
 
-## Context
-
-The library was first called Wick, a provisional name.
-
 ## Decision
 
 The library is named Trognon.

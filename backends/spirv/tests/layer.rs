@@ -4,18 +4,11 @@
 //! their operations, calculated one after the other in 64 bits.
 
 mod common;
+use common::reference::reference;
 use common::*;
 use std::collections::BTreeMap;
-use trognon_gen::{operation::PLACE, program::Program, schedule::Kind};
-use trognon_spec::{
-    attention::attention_reference,
-    choice::{choice_reference, sum_reference},
-    dot::dot_reference,
-    formula::formula_reference,
-    linear_attention::{Correction, Token, linear_attention_reference},
-    rms_norm::rms_norm_reference,
-};
-use trognon_vulkan::{Device, half, known::Known, runner::Runner, workshop::Workshop};
+use trognon_gen::{program::Program, schedule::Kind};
+use trognon_vulkan::{glsl, half, known::Known, runner::Runner, workshop::Workshop};
 
 struct Sizes {
     tokens: usize,
@@ -67,7 +60,7 @@ impl Sizes {
             ("to_hidden", width, hidden),
             ("from_hidden", hidden, width),
         ] {
-            give(name, "half", 16, columns / 16 * terms);
+            give(name, "half", terms, columns);
         }
         for (name, columns) in [("queries", queries), ("keys", keys), ("values", values)] {
             give(&format!("taps_{name}"), "half", columns, 4);
@@ -232,8 +225,9 @@ impl Experts {
             ("first", small, hidden * experts),
             ("second", hidden, small * experts),
         ]
-        .map(|(name, terms, columns)| format!("give {name} half 16 x {}\n", terms * columns / 16))
+        .map(|(name, terms, columns)| format!("give {name} half {terms} x {columns}\n"))
         .concat();
+        let matrices_read = tokens * count;
         let wants: String = (1..=3)
             .map(|s| format!("want stream_{s} = kept_{s} * stream_{s} + written_{s} * update\n"))
             .collect();
@@ -241,21 +235,24 @@ impl Experts {
             "trognon program 1
 {streams}{matrices}
 give bias single {experts} x 1
+give all whole 1 x {tokens} below {}
 give scale half {width} x 1
 give scale_small half {small} x 1
 give scale_dense half {width} x 1
 normed = rms_norm({}, scale, floor = 0.00001)
 notes = single(1 / (1 + exp(-matrix_product(normed, to_notes))))
-chosen = choose(single(notes + bias), count = {count})
+chosen = choose(single(notes + bias), all, count = {count})
 share = single(3.16 * notes[chosen] / sum(notes[chosen]))
-inside = chosen_product(matrix_product(normed, to_small), first, chosen, columns = {hidden})
+narrow = matrix_product(normed, to_small)
+inside = matrix_product(narrow[rows repeated {count}], first[rows chosen by {hidden}], matrices = {matrices_read})
 bent = max(0, 16 * tanh(inside / 16))
-found = mix(chosen_product(bent * bent, second, chosen, columns = {small}), share)
+found = mix(matrix_product(bent * bent, second[rows chosen by {small}], matrices = {matrices_read}), share)
 from_experts = matrix_product(rms_norm(found, scale_small, floor = 0.00001), from_small)
 wide = matrix_product(rms_norm({}, scale_dense, floor = 0.00001), to_hidden)
 bent_dense = max(0, 16 * tanh(wide / 16))
 update = from_experts + matrix_product(bent_dense * bent_dense, from_hidden)
 {wants}",
+            experts + 1,
             read("read"),
             read("read_dense"),
         )
@@ -271,6 +268,7 @@ update = from_experts + matrix_product(bent_dense * bent_dense, from_hidden)
                 "from_small" | "first" => matrix(self.small),
                 "from_hidden" | "second" => matrix(self.hidden),
                 "bias" => random.halves(count, 0.1),
+                "all" => vec![self.experts as f32; count],
                 name if name.starts_with("scale") => vec![1.0; count],
                 name if name.starts_with("stream") => random.halves(count, 1.0),
                 name if name.starts_with("written") => vec![0.5; count],
@@ -328,7 +326,7 @@ impl Chosen {
             ("to_found", width, search_key + 16),
             ("search_keys", search_key, places),
         ] {
-            text += &format!("give {name} half 16 x {}\n", terms * columns / 16);
+            text += &format!("give {name} half {terms} x {columns}\n");
         }
         for (name, row) in [
             ("scale", width),
@@ -343,30 +341,30 @@ impl Chosen {
             "give keys half {key} x {places}
 give values half {key} x {places}
 give search_heads whole {search_heads} x {tokens} below {search_heads}
-give first whole 1 x 1 below {}
+give places whole {tokens} x 1 below {places}
 give filled whole 1 x {tokens} below {}
 normed = rms_norm(read_1 * stream_1 + read_2 * stream_2 + read_3 * stream_3, scale, floor = 0.00001)
 centered = normed - sum(normed) / {width}
 searched = rms_norm(centered, search_scale, floor = 0.000001) + search_bias
-search = chosen_product(searched, to_search, search_heads, columns = {search_key})
+search = matrix_product(searched[rows repeated {search_heads}], to_search[rows search_heads by {search_key}], matrices = {})
 found = matrix_product(normed, to_found)
 found_centered = found[0 to {search_key}] - sum(found[0 to {search_key}]) / {search_key}
 found_key = found_centered / sqrt(sum(found_centered * found_centered) / {search_key} + 0.000001) * key_scale + key_bias
-search_keys = store_packed(found_key, first, search_keys)
+search_keys[rows places] = found_key
 weights = single(found[{search_key} to {}] / {})
 scores = mix(max(0, matrix_product(search, search_keys)), weights)
-chosen = choose_among(single(scores), filled, count = {count})
-keys = store(matrix_product(normed, to_key), first, keys)
-values = store(matrix_product(normed, to_value), first, values)
+chosen = choose(single(scores), filled, count = {count})
+keys[rows places] = matrix_product(normed, to_key)
+values[rows places] = matrix_product(normed, to_value)
 queries = matrix_product(normed, to_queries) / {}
-attended = chosen_attention(queries, keys, values, chosen, filled)
+attended = attention(queries, keys[rows chosen], values[rows chosen], filled, sets = {tokens})
 update = matrix_product(attended, to_width)
 want stream_1 = kept_1 * stream_1 + written_1 * update
 want stream_2 = kept_2 * stream_2 + written_2 * update
 want stream_3 = kept_3 * stream_3 + written_3 * update
 ",
-            places - tokens + 1,
             places + 1,
+            search_heads * tokens,
             search_key + search_heads,
             ((search_heads * search_key) as f64).sqrt(),
             (key as f64).sqrt(),
@@ -385,7 +383,7 @@ want stream_3 = kept_3 * stream_3 + written_3 * update
                 "search_bias" | "key_bias" => random.halves(count, 0.1),
                 name if name.ends_with("scale") => vec![1.0; count],
                 "search_heads" => (0..count).map(|i| (i % SEARCH.0) as f32).collect(),
-                "first" => vec![self.before() as f32],
+                "places" => (0..count).map(|i| (self.before() + i) as f32).collect(),
                 "filled" => (1..=count).map(|i| (self.before() + i) as f32).collect(),
                 name if name.starts_with("written") => vec![0.5; count],
                 name if name.starts_with("read") || name.starts_with("kept") => {
@@ -458,7 +456,7 @@ give table half {width} x {vocabulary}
 give tokens whole 1 x {tokens} below {vocabulary}
 "
         );
-        let mut lines = String::from("start = chosen_rows(table, tokens)\n");
+        let mut lines = String::from("start = table[rows tokens]\n");
         for (i, (layer, numbers)) in self.layers(random).into_iter().enumerate() {
             let program = Known::own().read(&layer).unwrap();
             for (id, numbers) in program.given.iter().zip(numbers) {
@@ -504,16 +502,15 @@ give tokens whole 1 x {tokens} below {vocabulary}
         given.insert("all".into(), vec![vocabulary as f32; tokens]);
         text += &format!(
             "give scale half {width} x 1
-give to_scores half 16 x {}
+give to_scores half {width} x {vocabulary}
 give all whole 1 x {tokens} below {}
 ",
-            width * vocabulary / 16,
             vocabulary + 1
         );
         let last = "l4_stream_1 + l4_stream_2 + l4_stream_3";
         lines += &format!(
             "want scores = matrix_product(rms_norm({last}, scale, floor = 0.00001), to_scores)
-want next = choose_among(single(scores), all, count = 1)
+want next = choose(single(scores), all, count = 1)
 "
         );
         // Every stream starts as the row of its token.
@@ -522,231 +519,6 @@ want next = choose_among(single(scores), all, count = 1)
         }
         (text + &lines, given)
     }
-}
-
-/// The program by the references. `stored` is what becomes of a number between two operations.
-fn reference(
-    program: &Program,
-    given: &[Vec<f32>],
-    stored: impl Fn(Kind, f64) -> f64,
-) -> Vec<Vec<f64>> {
-    let mut all: Vec<Vec<f64>> = vec![vec![]; program.values.len()];
-    for (id, numbers) in program.given.iter().zip(given) {
-        all[*id] = wide(numbers);
-    }
-    for applied in &program.operations {
-        let value = |port: usize| &all[applied.values[port]];
-        let row = |port: usize| program.values[applied.values[port]].row as usize;
-        let rows = |port: usize| -> Vec<Vec<f64>> {
-            value(port).chunks(row(port)).map(<[f64]>::to_vec).collect()
-        };
-        let size = |name: &str| -> usize { applied.sizes[name].parse().unwrap() };
-        let made: Vec<Vec<f64>> = match &applied.operation.name[..] {
-            "formula" | "sum" => {
-                let own = applied.operation.formula.as_ref().unwrap();
-                let firsts = &own.firsts;
-                let formula = own.formula.with(&|n| n.parse::<f64>().unwrap());
-                let result = &program.values[*applied.values.last().unwrap()];
-                let across = own.added.unwrap_or(result.row) as usize;
-                let ports = &applied.operation.ports;
-                let numbers = (0..across * result.rows as usize).map(|i| {
-                    let at_row = i / across;
-                    let read = |p: usize, column: Option<usize>| {
-                        let id = applied.values[p];
-                        let one = |size: u32, at: usize| if size == 1 { 0 } else { at };
-                        let width = ports[p].row.size(&applied.sizes).unwrap();
-                        let at = column.unwrap_or(firsts[p] as usize + one(width, i % across));
-                        all[id][one(program.values[id].rows, at_row) * row(p) + at]
-                    };
-                    let numbers = (0..firsts.len()).map(|p| {
-                        let place = format!("{}{PLACE}", ports[p].name);
-                        let place = ports.iter().position(|port| port.name == place);
-                        read(p, place.map(|p| read(p, None) as usize))
-                    });
-                    formula_reference(&formula, &numbers.collect()).unwrap()
-                });
-                let numbers: Vec<f64> = numbers.collect();
-                vec![match own.added {
-                    Some(_) => {
-                        let rows = numbers.chunks(across);
-                        rows.map(|row| sum_reference(&row.to_vec())).collect()
-                    }
-                    None => numbers,
-                }]
-            }
-            "matrix_product" => {
-                let terms = row(0);
-                let packed = value(1);
-                let columns: Vec<Vec<f64>> = (0..size("columns"))
-                    .map(|c| {
-                        (0..terms)
-                            .map(|t| packed[(c / 16 * terms + t) * 16 + c % 16])
-                            .collect()
-                    })
-                    .collect();
-                vec![
-                    rows(0)
-                        .iter()
-                        .flat_map(|a| {
-                            columns
-                                .iter()
-                                .map(|b| dot_reference(a, b))
-                                .collect::<Vec<_>>()
-                        })
-                        .collect(),
-                ]
-            }
-            "choose" => {
-                let places = rows(0).into_iter().flat_map(|x| {
-                    let chosen = choice_reference(&x, size("count"));
-                    let places = (0..x.len()).filter(move |p| chosen[*p]);
-                    places.map(|p| p as f64).collect::<Vec<_>>()
-                });
-                vec![places.collect()]
-            }
-            "choose_among" => {
-                let count = size("count");
-                let places = rows(0).into_iter().zip(value(1)).flat_map(|(x, among)| {
-                    let chosen = choice_reference(&x[..*among as usize].to_vec(), count);
-                    let mut places: Vec<f64> = (0..chosen.len())
-                        .filter(|p| chosen[*p])
-                        .map(|p| p as f64)
-                        .collect();
-                    places.resize(count, 0.0);
-                    places
-                });
-                vec![places.collect()]
-            }
-            "chosen_attention" => {
-                let (keys, values, key) = (rows(1), rows(2), row(1));
-                let result = rows(0).into_iter().enumerate().flat_map(|(t, queries)| {
-                    let many = row(3).min(value(4)[t] as usize);
-                    let chosen = || value(3)[t * row(3)..][..many].iter().map(|p| *p as usize);
-                    let keys: Vec<_> = chosen().map(|p| keys[p].clone()).collect();
-                    let values: Vec<_> = (0..row(2))
-                        .map(|i| chosen().map(|p| values[p][i]).collect::<Vec<_>>())
-                        .collect();
-                    let heads = queries.chunks(key).flat_map(|q| {
-                        let q = q.to_vec();
-                        values
-                            .iter()
-                            .map(|v| attention_reference(&q, &keys, v))
-                            .collect::<Vec<_>>()
-                    });
-                    heads.collect::<Vec<_>>()
-                });
-                vec![result.collect()]
-            }
-            "store" => {
-                let mut memory = rows(2);
-                let first = value(1)[0] as usize;
-                for (i, row) in rows(0).into_iter().enumerate() {
-                    memory[first + i] = row;
-                }
-                vec![memory.concat()]
-            }
-            "store_packed" => {
-                let mut memory = value(2).clone();
-                for (i, row) in rows(0).iter().enumerate() {
-                    let column = value(1)[0] as usize + i;
-                    for (t, x) in row.iter().enumerate() {
-                        memory[(column / 16 * row.len() + t) * 16 + column % 16] = *x;
-                    }
-                }
-                vec![memory]
-            }
-            "chosen_rows" => {
-                let table = rows(0);
-                let rows = value(1).iter().flat_map(|p| table[*p as usize].clone());
-                vec![rows.collect()]
-            }
-            "chosen_product" => {
-                let (terms, columns) = (row(0), size("columns"));
-                let result = (0..size("results")).flat_map(|r| {
-                    let left = value(0)[r / size("serving") * terms..][..terms].to_vec();
-                    let matrix = value(2)[r] as usize;
-                    let packed = &value(1)[matrix * terms * columns..][..terms * columns];
-                    (0..columns)
-                        .map(|c| {
-                            let column =
-                                (0..terms).map(|t| packed[(c / 16 * terms + t) * 16 + c % 16]);
-                            dot_reference(&left, &column.collect())
-                        })
-                        .collect::<Vec<_>>()
-                });
-                vec![result.collect()]
-            }
-            "mix" => {
-                let count = row(1);
-                let result = (0..rows(1).len() * row(0)).map(|i| {
-                    let (r, column) = (i / row(0), i % row(0));
-                    let terms = (0..count).map(|s| value(0)[(r * count + s) * row(0) + column]);
-                    dot_reference(&terms.collect(), &rows(1)[r])
-                });
-                vec![result.collect()]
-            }
-            "rms_norm" => {
-                let (group, floor) = (size("group"), applied.sizes["floor"].parse().unwrap());
-                let scale: Vec<Vec<f64>> = value(1).chunks(group).map(<[f64]>::to_vec).collect();
-                let groups = value(0).chunks(group).enumerate();
-                vec![
-                    groups
-                        .flat_map(|(i, x)| {
-                            rms_norm_reference(&x.to_vec(), &scale[i % scale.len()], floor)
-                        })
-                        .collect(),
-                ]
-            }
-            "short_convolution" => {
-                let (input, weights, before) = (rows(0), rows(1), rows(2));
-                let all = [&before[..], &input[..]].concat();
-                let column = |rows: &[Vec<f64>], c: usize| -> Vec<f64> {
-                    rows.iter().map(|r| r[c]).collect()
-                };
-                let result = (0..input.len()).flat_map(|r| {
-                    let near = &all[r..][..weights.len()];
-                    (0..row(0))
-                        .map(|c| dot_reference(&column(&weights, c), &column(near, c)))
-                        .collect::<Vec<_>>()
-                });
-                vec![all[input.len()..].concat(), result.collect()]
-            }
-            "linear_attention" => {
-                let (queries, keys, values, keep, strength) =
-                    (rows(0), rows(1), rows(2), rows(3), rows(4));
-                let (key, corrections) = (row(5), size("corrections"));
-                let mut results = vec![vec![0.0; size("states")]; queries.len()];
-                let mut states = vec![];
-                for (s, state) in rows(5).into_iter().enumerate() {
-                    let (head, value) = (s / VALUE, s % VALUE);
-                    let tokens = (0..queries.len()).map(|t| Token {
-                        query: queries[t][head * key..][..key].to_vec(),
-                        keep: keep[t][head],
-                        corrections: (head * corrections..(head + 1) * corrections)
-                            .map(|c| Correction {
-                                key: keys[t][c * key..][..key].to_vec(),
-                                value: values[t][c * VALUE + value],
-                                strength: strength[t][c],
-                            })
-                            .collect(),
-                    });
-                    let (result, state) = linear_attention_reference(state, &tokens.collect());
-                    results
-                        .iter_mut()
-                        .zip(result)
-                        .for_each(|(row, r)| row[s] = r);
-                    states.extend(state);
-                }
-                vec![states, results.concat()]
-            }
-            other => panic!("no reference for {other}"),
-        };
-        for (id, made) in applied.writes().into_iter().zip(made) {
-            let kind = program.values[id].kind;
-            all[id] = made.into_iter().map(|x| stored(kind, x)).collect();
-        }
-    }
-    all
 }
 
 /// How far two results are, as a share of the size of the first.
@@ -795,7 +567,8 @@ fn numbers(kind: Kind, bytes: &[u8]) -> Vec<f64> {
 }
 
 /// A calculation that stores each value between two operations in the format of the program is
-/// right, and is off by some distance after a whole layer. Trognon must not do much worse.
+/// right, but its result is a little different from the exact one after a whole layer. The
+/// difference of Trognon must be at most twice as large.
 fn follows_the_references(
     name: &str,
     text: &str,
@@ -807,11 +580,10 @@ fn follows_the_references(
         "trognon-test-{}-{}-{}",
         std::process::id(),
         name.replace(' ', "-"),
-        features.len()
+        features.concat()
     ));
     let mut random = Random(12);
-    let device = Device::open_with(features).unwrap();
-    assert_eq!(device.features(), features);
+    let device = card_with(features);
     let workshop = Workshop::open(device, &folder).unwrap();
     let runner = Runner::new(workshop.into(), text, None).unwrap_or_else(|e| panic!("{e:?}"));
     let program = &Known::own().read(text).unwrap();
@@ -852,7 +624,8 @@ fn follows_the_references(
 
 /// The most that rounding may move the result of a layer. With more, a test would accept anything.
 const LAYER: f64 = 0.01;
-const ALL: &[&str] = &["matrices", "clusters"];
+const ALL: &[&str] = &glsl::FEATURES;
+const NO_MATRICES: &[&str] = &[glsl::TEAMS, glsl::HALVES];
 
 fn layer_follows(tokens: usize, features: &[&str]) {
     let sizes = Sizes {
@@ -902,7 +675,7 @@ fn chosen_tokens_follow_the_references_for_one_token() {
 
 #[test]
 fn chosen_tokens_follow_the_references_without_matrix_instructions() {
-    chosen_tokens_follow(16, &["clusters"]);
+    chosen_tokens_follow(16, NO_MATRICES);
 }
 
 #[test]
@@ -912,7 +685,7 @@ fn experts_follow_the_references_for_one_token() {
 
 #[test]
 fn experts_follow_the_references_without_matrix_instructions() {
-    experts_follow(16, &["clusters"]);
+    experts_follow(16, NO_MATRICES);
 }
 
 #[test]
@@ -928,7 +701,7 @@ fn a_whole_layer_follows_the_references_for_several_tokens() {
 /// Many cards have no instructions for matrices, and every operation has to run on them too.
 #[test]
 fn a_whole_layer_follows_the_references_without_matrix_instructions() {
-    layer_follows(16, &["clusters"]);
+    layer_follows(16, NO_MATRICES);
 }
 
 fn model_follows(tokens: usize, features: &[&str]) {
@@ -962,22 +735,21 @@ fn a_whole_model_follows_the_references_for_several_tokens() {
 }
 
 /// The same program with matrices of small numbers. Those of the experts have 4 bits
-/// and the others 8, except `search_keys`, which the program changes.
+/// and the others 8.
 fn with_small_matrices(text: &str) -> String {
     let small = |line: &str| {
-        let matrix = line
-            .strip_prefix("give ")
-            .and_then(|l| l.split_once(" half 16 x "));
-        let Some((name, rows)) = matrix.filter(|m| m.0 != "search_keys") else {
+        let words: Vec<&str> = line.split(' ').collect();
+        let ["give", name, "half", row, "x", rows] = words[..] else {
             return format!("{line}\n");
         };
         let kind = match name {
             "first" | "second" => "eighth",
-            _ => "quarter",
+            _ if name.starts_with("to_") || name.starts_with("from_") => "quarter",
+            _ => return format!("{line}\n"),
         };
-        let powers = rows.parse::<u32>().unwrap() / 32;
+        let powers = row.parse::<u32>().unwrap() / 32;
         format!(
-            "give {name}_powers power 16 x {powers}\ngive {name} {kind} 16 x {rows} scaled by {name}_powers\n"
+            "give {name}_powers power {powers} x {rows}\ngive {name} {kind} {row} x {rows} scaled by {name}_powers\n"
         )
     };
     text.lines().map(small).collect()
@@ -1025,7 +797,7 @@ fn measure_the_layer() {
         Ok(_) => with_small_matrices(&text),
         _ => text,
     };
-    let workshop = Workshop::open(Device::open().unwrap(), &folder).unwrap();
+    let workshop = Workshop::open(card(), &folder).unwrap();
     let program = Known::own().read(&text).unwrap();
     let start = std::time::Instant::now();
     let parts =

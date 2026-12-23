@@ -3,9 +3,9 @@
 
 use crate::{
     mistake::MistakeKind::*,
-    operation::{Own, PLACE},
-    program::Program,
-    schedule::{Kept, Kernel, Kind, Link, Piece, Place, Schedule, Spread, Step, Value},
+    operation::{Own, Port},
+    program::{Id, Program},
+    schedule::{Kept, Kernel, Link, Piece, Schedule, Spread, Step},
     text::{Expression, Line, Sign as SizeSign, Wrong},
 };
 use std::collections::BTreeMap;
@@ -150,134 +150,153 @@ const PIECE: u32 = 256;
 const THREADS: u32 = 64;
 
 /// The schedule that does a formula of a program. Nothing when the operation is another one.
+///
+/// A group does 256 numbers of a row, or as many short rows as it has threads for, or the sum of a row.
 pub fn work(program: &Program, number: usize) -> Option<Schedule> {
     let applied = &program.operations[number];
-    let Own {
-        formula,
-        firsts,
-        added,
-    } = applied.operation.formula.as_ref()?;
+    let Own { formula, added } = applied.operation.formula.as_ref()?;
     let ports = &applied.operation.ports;
-    let result = &program.values[*applied.values.last()?];
-    let by_piece = added.is_none() && result.row.is_multiple_of(PIECE);
-    let is_place = |port: &str| port.ends_with(PLACE);
-    let is_chosen = |port: &str| ports.iter().any(|p| p.name == format!("{port}{PLACE}"));
+    let size = |port: &Port| {
+        let of = |e: &Expression| e.size(&applied.sizes);
+        Some([of(&port.row)?, of(&port.rows)?])
+    };
+    let [width, height] = size(ports.last()?)?;
     let name = format!("formula_{number}");
     let index = |name: &str| format!("{name}_{number}");
     let call = |name: &str| Expression::Name(index(name));
-    let mut values: Vec<Value> = vec![];
-    let (mut links, mut steps) = (vec![], vec![]);
-    let (row, column) = (call("r"), call("c"));
-    let piece = |value: &str| Piece {
-        value: value.to_string(),
-        row: row.clone(),
-        column: column.clone(),
-        rows: 1,
-        columns: PIECE,
-        spread: Spread::Turn,
-    };
-    // The result is written from its first number.
-    let firsts = firsts.iter().chain([&0]);
-    let read: Vec<_> = applied.values.iter().zip(firsts).zip(ports).collect();
-    for ((id, first), port) in &read {
-        let value = &program.values[**id];
-        let gives = port.name == "result";
-        let width = port.row.size(&applied.sizes)?;
-        // One number, or one row, can serve for all.
-        let at = |size: u32, index: &str| match size {
-            1 => Expression::Number(0),
-            _ => Expression::name(index),
-        };
-        links.push(Link {
-            kernel: name.clone(),
-            port: port.name.clone(),
-            indexes: vec!["row".to_string(), "column".to_string()],
-            value: value.name.clone(),
-            at_row: at(value.rows, "row"),
-            at_column: match (at(width, "column"), **first) {
-                // A place comes as the column.
-                _ if is_chosen(&port.name) => Expression::name("column"),
-                (column, 0) => column,
-                (Expression::Number(_), first) => Expression::Number(first),
-                (column, first) => {
-                    Expression::pair(column, SizeSign::Plus, Expression::Number(first))
-                }
-            },
-            changes: gives,
-        });
-        if by_piece
-            && !gives
-            && !is_place(&port.name)
-            && !is_chosen(&port.name)
-            && **first == 0
-            && (value.row, value.rows) == (result.row, result.rows)
-        {
-            let (from, columns) = (column.clone(), PIECE);
-            let kept = Kept { from, columns };
-            let piece = piece(&value.name);
-            steps.push(Step::Needs { piece, kept });
-        }
-        if values.iter().any(|v| v.name == value.name) {
-            continue;
-        }
-        // A value read in several places is read in one way.
-        let mut reads = read.iter().filter(|r| r.0.0 == *id);
-        let whole = value.row.is_multiple_of(4)
-            && reads.all(|r| r.0.1.is_multiple_of(4) && !is_chosen(&r.1.name));
-        let four = by_piece && value.kind.read_as() == Kind::Half && whole;
-        values.push(Value {
-            name: value.name.clone(),
-            place: Place::Memory { rows: value.rows },
-            kind: if four {
-                Kind::Half4
-            } else {
-                value.kind.read_as()
-            },
-            row: value.row,
-            below: value.below,
-            scaled: None,
-        });
-    }
     let run = |part: &str, arguments| Step::Run {
         kernel: name.clone(),
         part: part.to_string(),
         arguments,
     };
+    let zero = Expression::Number(0);
+    let times = |a: &str, b| Expression::pair(call(a), SizeSign::Times, Expression::Number(b));
     let mut settings = BTreeMap::new();
-    let (mut groups, mut asks) = (vec![], vec![]);
+    let mut set = |name: &str, size: u32| settings.insert(name.to_string(), size.to_string());
+    // The corner of what a group does, then its size when a value has one number for each number of
+    // the result.
+    let (corner, [rows, columns], spread, step, groups);
     if let Some(added) = added {
-        settings.insert("added".to_string(), added.to_string());
-        steps.push(run("total", vec![call("row")]));
-        groups.push((index("row"), result.rows));
-    } else if by_piece {
-        steps.push(run("piece", vec![row.clone(), column.clone()]));
-        steps.push(Step::Gives(piece(&result.name)));
-        groups.push((index("row"), result.rows));
-        groups.push((index("part"), result.row / PIECE));
-        let first = Expression::pair(call("part"), SizeSign::Times, Expression::Number(PIECE));
-        asks = vec![(index("r"), call("row")), (index("c"), first)];
+        set("added", *added);
+        corner = [call("r"), zero.clone()];
+        [rows, columns] = [1, *added];
+        spread = Spread::Any;
+        step = run("total", vec![call("r")]);
+        groups = vec![(index("row"), height)];
+    } else if width >= THREADS {
+        corner = [call("r"), call("c")];
+        [rows, columns] = [1, PIECE];
+        spread = Spread::Turn;
+        step = run("piece", vec![call("r"), call("c")]);
+        groups = vec![
+            (index("row"), height),
+            (index("part"), width.div_ceil(PIECE)),
+        ];
     } else {
-        // Each thread does one number, and the last group can hold too many threads.
-        let count = result.row * result.rows;
-        settings.insert("width".to_string(), result.row.to_string());
-        settings.insert("count".to_string(), count.to_string());
-        steps.push(run("each", vec![call("part")]));
-        groups.push((index("part"), count.div_ceil(THREADS)));
+        corner = [call("r"), zero.clone()];
+        [rows, columns] = [THREADS / width, width];
+        spread = Spread::Any;
+        set("width", width);
+        set("together", rows);
+        set("rows_of_all", height);
+        step = run("rows", vec![call("r")]);
+        groups = vec![(index("row"), height.div_ceil(rows))];
     }
+    let piece = |value: Id, [across, down]: [u32; 2]| {
+        let single = [down == 1 && height > 1, across == 1];
+        Piece {
+            value: program.values[value].name.clone(),
+            row: if single[0] {
+                zero.clone()
+            } else {
+                corner[0].clone()
+            },
+            column: if single[1] {
+                zero.clone()
+            } else {
+                corner[1].clone()
+            },
+            rows: if single[0] { 1 } else { rows },
+            columns: if single[1] { 1 } else { columns },
+            // What serves for several rows or numbers is not made again for each.
+            spread: if single == [false; 2] {
+                spread
+            } else {
+                Spread::Any
+            },
+        }
+    };
+    let (mut links, mut steps) = (vec![], vec![]);
+    for ((id, view), port) in applied.values.iter().zip(&applied.views).zip(ports) {
+        let gives = port.name == "result";
+        let [across, down] = size(port)?;
+        // One number, or one row, can serve for all.
+        let at = |size: u32, index: &str| match size {
+            1 => Expression::Number(0),
+            _ => Expression::name(index),
+        };
+        let [at_row, at_column] = program.place(*id, view, &at(down, "row"), &at(across, "column"));
+        links.push(Link {
+            kernel: name.clone(),
+            port: port.name.clone(),
+            indexes: vec!["row".to_string(), "column".to_string()],
+            below: (across > 1).then_some(Expression::Number(across)),
+            value: program.values[*id].name.clone(),
+            at_row,
+            at_column,
+            changes: gives,
+        });
+        // The pieces of a value that is not read whole cannot be told here.
+        if gives || !applied.is_whole(*id) {
+            continue;
+        }
+        let piece = piece(*id, [across, down]);
+        let kept = Kept {
+            from: piece.column.clone(),
+            columns: piece.columns,
+        };
+        steps.push(Step::Needs { piece, kept });
+    }
+    steps.push(step);
+    let result = *applied.values.last()?;
+    if applied.is_whole(result) {
+        steps.push(Step::Gives(piece(result, [width, height])));
+    }
+    let asks = match added {
+        Some(_) => vec![],
+        None => vec![
+            (index("r"), times("row", rows)),
+            (
+                index("c"),
+                match groups.len() {
+                    1 => zero.clone(),
+                    _ => times("part", PIECE),
+                },
+            ),
+        ],
+    };
     let names = ports.iter().map(|p| p.name.clone());
-    let names = names.filter(|n| n != "result" && !is_place(n)).collect();
-    let schedule = Schedule {
+    let names = names.filter(|n| n != "result").collect();
+    let work = Schedule {
         kernels: vec![Kernel {
             source: "formula".to_string(),
             formula: Some((names, formula.clone())),
-            name,
+            name: name.clone(),
             settings,
         }],
-        values,
+        values: program.memory(&applied.touches()),
         links,
         groups,
         asks,
         steps,
     };
-    Some(schedule.stored_as(program))
+    // Without a second index nobody asks for a piece, so the row is the one of the group.
+    Some(match added {
+        Some(_) => Schedule {
+            asks: vec![(index("r"), call("row"))],
+            ..work
+        }
+        .alone(),
+        None => work,
+    })
 }

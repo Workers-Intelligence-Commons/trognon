@@ -217,7 +217,7 @@ fn linear_attention_f32(
     state: &[f64],
     tokens: &[Token<f64>],
     wrong: Option<(usize, Mistake)>,
-) -> Vec<f32> {
+) -> (Vec<f32>, Vec<f64>) {
     let mut state: Vec<f64> = state.to_vec();
     let mut results = vec![];
     for (t, token) in tokens.iter().enumerate() {
@@ -249,7 +249,7 @@ fn linear_attention_f32(
         };
         results.push(dot_f32(&token.query, read, None));
     }
-    results
+    (results, state)
 }
 
 #[test]
@@ -297,11 +297,21 @@ fn linear_attention_accepts_the_right_calculation_and_refuses_mistakes() {
                     (random.numbers(width, 0.5), tokens)
                 })
                 .collect();
+            // The state alone, which goes to the next run.
+            let states_accepted = |wrong| {
+                head.iter().all(|(state, tokens)| {
+                    let (_, tolerance) = tolerance::linear_attention(F32, state, tokens);
+                    let (_, wanted) = linear_attention_reference(state.clone(), tokens);
+                    let (_, got) = linear_attention_f32(state, tokens, wrong);
+                    let mut both = got.iter().zip(&wanted);
+                    both.all(|(got, wanted)| accepted(*got as f32, *wanted, tolerance))
+                })
+            };
             let head_accepted = |wrong| {
                 head.iter().all(|(state, tokens)| {
-                    let tolerances = tolerance::linear_attention(F32, state, tokens);
+                    let (tolerances, _) = tolerance::linear_attention(F32, state, tokens);
                     let (wanted, _) = linear_attention_reference(state.clone(), tokens);
-                    let results = linear_attention_f32(state, tokens, wrong);
+                    let (results, _) = linear_attention_f32(state, tokens, wrong);
                     (0..count).all(|t| {
                         // A kernel may store its results in 16 bits, which hides the most.
                         let tolerance =
@@ -311,6 +321,13 @@ fn linear_attention_accepts_the_right_calculation_and_refuses_mistakes() {
                 })
             };
             assert!(head_accepted(None), "{count} tokens");
+            assert!(states_accepted(None), "{count} tokens");
+            for mistake in [ForgetsToFade, LosesTheLastCorrection, CorrectsAllAtOnce] {
+                assert!(
+                    !states_accepted(Some((count - 1, mistake))),
+                    "{mistake:?} in the state, {count} tokens"
+                );
+            }
             // The hardest place: at the last token, nothing after it shows the mistake.
             for mistake in [
                 ForgetsToFade,
@@ -415,7 +432,8 @@ fn formula_accepts_the_right_calculation_and_refuses_mistakes() {
         for y in [1.0, 1e-3, 7.0] {
             let values = vec![x, y];
             let wanted = formula_reference(&right, &values).unwrap();
-            let tolerance = tolerance::formula(F32, &right, &values, wanted);
+            let tolerance =
+                tolerance::formula(F32, &right, &values, &vec![0.0; values.len()], wanted);
             let is_accepted = |got: f32| accepted(got, wanted, tolerance);
             assert!(tolerance.is_finite(), "{values:?}");
             assert!(is_accepted(formula_f32(&right, &values)), "{values:?}");
@@ -432,4 +450,27 @@ fn formula_accepts_the_right_calculation_and_refuses_mistakes() {
     }
     let nothing = Formula::Pair(value(0), Sign::Over, value(1));
     assert!(formula_reference(&nothing, &vec![1.0, 0.0]).is_none());
+}
+
+/// Numbers that are already a little wrong can move the result of a formula, but not further than
+/// their own errors allow.
+#[test]
+fn formula_accepts_the_errors_of_its_numbers_and_no_more() {
+    let value = |i| Box::new(Formula::Value(i));
+    let formula = Formula::Pair(value(0), Sign::Times, value(1));
+    let (values, errors) = (vec![3.0, -5.0], [1e-3, 2e-3]);
+    let wanted = formula_reference(&formula, &values).unwrap();
+    let tolerance = tolerance::formula(F32, &formula, &values, &errors, wanted);
+    for (times, right) in [
+        (0.0, true),
+        (1.0, true),
+        (-1.0, true),
+        (1.1, false),
+        (-1.1, false),
+    ] {
+        // Both errors push the result to the same side.
+        let moved = [3.0 + times * errors[0], -5.0 - times * errors[1]];
+        let got = formula_f32(&formula, &moved);
+        assert_eq!(accepted(got, wanted, tolerance), right, "{times}");
+    }
 }

@@ -6,10 +6,12 @@
 //! trognon schedule 1
 //! kernel product from matrix_product terms=64    a kernel, the name of its source, its settings
 //! formula gate gives in_0 * exp(in_1)       a kernel that Trognon writes from this formula
-//! memory input half4 64 x 256               a value in memory: type, numbers in a row, rows
-//! here mixed half4 64 x 16                  a value the group keeps: type, numbers in a row, rows
-//! own part half4 3072                       one row shared out between the threads, each keeps its part
+//! memory input half 64 x 256                a value in memory: type, numbers in a row, rows
+//! here mixed half 64 x 16                   a value the group keeps: type, numbers in a row, rows
+//! own part half 256                         one row shared out between the threads, each keeps its part
 //! product.left(r, c) = input[r, c]          where the kernel finds one of its values
+//! product.right(r, c below 64) = table[chosen[r, 0], c]    the same: the row is a number of `chosen`,
+//!                                           and the kernel finds only zeros from `c` = 64
 //! product.result(r, c) -> mixed[r, c]       the same, for a value that the kernel changes
 //! groups head 24                            one group of threads for each value of an index
 //! each first 0 256 16                       the steps down to `end`, for each value of an index
@@ -29,10 +31,11 @@
 //! ask c = 0                                 second line gives its first column. Alone, the values here
 //! ```
 //!
-//! `memory right eighth4 16 x 49152 scaled by powers` is a value of numbers of 4 bits, read four at a
-//! time, and `quarter4` stands for numbers of 8 bits. The 4 is left out when they are read one at a
-//! time. `memory powers power 16 x 1536`, on a line before, holds their powers of two. The kernels
-//! receive numbers of 16 bits, already multiplied by these powers.
+//! `memory right eighth 64 x 1024 scaled by powers` is a value of numbers of 4 bits, and `quarter`
+//! stands for numbers of 8 bits. `memory powers power 2 x 1024`, on a line before, holds their powers
+//! of two. The kernels receive the numbers already multiplied by these powers.
+//!
+//! A piece can go past the end of a row, or after the last row. There, nothing is read or given.
 //!
 //! `in turn` means that each thread in turn has four numbers side by side.
 
@@ -73,26 +76,22 @@ pub struct Kernel {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// Numbers of 32 bits, one by one.
+    /// Numbers of 32 bits.
     Single,
-    /// Whole numbers of 32 bits, from 0, one by one.
+    /// Whole numbers of 32 bits, from 0.
     Whole,
-    /// Numbers of 16 bits, one by one.
+    /// Numbers of 16 bits.
     Half,
-    /// Numbers of 16 bits, read and written four at a time.
-    Half4,
-    /// Numbers of 8 bits, one by one. Each group of [`SHARED`] numbers shares a power of two.
-    /// Kernels only read them, and receive them as numbers of 16 bits.
+    /// Numbers of 8 bits. Each group of [`SHARED`] numbers shares a power of two. Kernels only read
+    /// them, as numbers that 16 bits can hold.
     Quarter,
-    Quarter4,
     /// The same with 4 bits.
     Eighth,
-    Eighth4,
     /// Powers of two, in 8 bits.
     Power,
 }
 
-/// How many numbers that follow one another in a column share the same power of two.
+/// How many numbers that follow one another in a row share the same power of two.
 pub const SHARED: u32 = 32;
 
 impl Kind {
@@ -101,11 +100,8 @@ impl Kind {
             Kind::Single => "single",
             Kind::Whole => "whole",
             Kind::Half => "half",
-            Kind::Half4 => "half4",
             Kind::Quarter => "quarter",
-            Kind::Quarter4 => "quarter4",
             Kind::Eighth => "eighth",
-            Kind::Eighth4 => "eighth4",
             Kind::Power => "power",
         }
     }
@@ -114,7 +110,6 @@ impl Kind {
     pub fn read_as(self) -> Kind {
         match self {
             Kind::Quarter | Kind::Eighth => Kind::Half,
-            Kind::Quarter4 | Kind::Eighth4 => Kind::Half4,
             kind => kind,
         }
     }
@@ -124,29 +119,12 @@ impl Kind {
         self.read_as() != self
     }
 
-    /// The same numbers, read as many at a time as `kind`.
-    pub fn like(self, kind: Kind) -> Kind {
-        match (self, kind.together()) {
-            (Kind::Half, 4) => Kind::Half4,
-            (Kind::Quarter, 4) => Kind::Quarter4,
-            (Kind::Eighth, 4) => Kind::Eighth4,
-            _ => self,
-        }
-    }
-
     pub fn bits(self) -> u32 {
         match self {
             Kind::Single | Kind::Whole => 32,
-            Kind::Half | Kind::Half4 => 16,
-            Kind::Quarter | Kind::Quarter4 | Kind::Power => 8,
-            Kind::Eighth | Kind::Eighth4 => 4,
-        }
-    }
-
-    pub fn together(self) -> u32 {
-        match self {
-            Kind::Half4 | Kind::Quarter4 | Kind::Eighth4 => 4,
-            _ => 1,
+            Kind::Half => 16,
+            Kind::Quarter | Kind::Power => 8,
+            Kind::Eighth => 4,
         }
     }
 }
@@ -183,6 +161,9 @@ pub struct Link {
     pub kernel: String,
     pub port: String,
     pub indexes: Vec<String>,
+    /// The kernel finds zeros from this number of the last index, and what it puts there is lost.
+    /// Without it, the kernel never goes past the end.
+    pub below: Option<Expression>,
     pub value: String,
     pub at_row: Expression,
     pub at_column: Expression,
@@ -372,6 +353,7 @@ impl<N, M> Change<'_, N, M> {
             })
         };
         let link = |l: &Link| {
+            let value = |v: &str| (self.value)(v);
             // Inside a link, its own indexes come before the names of the schedule.
             let name = |n: &str| {
                 if l.indexes.iter().any(|i| i == n) {
@@ -383,8 +365,9 @@ impl<N, M> Change<'_, N, M> {
             Link {
                 kernel: (self.kernel)(&l.kernel),
                 value: (self.value)(&l.value),
-                at_row: l.at_row.put(&name),
-                at_column: l.at_column.put(&name),
+                below: l.below.as_ref().map(|b| b.put(&name)),
+                at_row: l.at_row.put(&name).renamed(&value),
+                at_column: l.at_column.put(&name).renamed(&value),
                 ..l.clone()
             }
         };
@@ -500,9 +483,15 @@ impl<N: Size> Schedule<N> {
         }
         line.expect("(")?;
         let indexes = line.list(Line::name)?;
+        let below = line.is("below").then(|| line.expression()).transpose()?;
         line.expect(")")?;
         line.expect(if changes { "->" } else { "=" })?;
         let (value, at_row, at_column) = self.corner(line)?;
+        let mut read = vec![];
+        [&at_row, &at_column]
+            .iter()
+            .for_each(|e| e.values(&mut read));
+        read.iter().try_for_each(|v| self.value(v))?;
         if self
             .links
             .iter()
@@ -514,6 +503,7 @@ impl<N: Size> Schedule<N> {
             kernel,
             port: part,
             indexes,
+            below,
             value,
             at_row,
             at_column,
@@ -638,11 +628,8 @@ impl<N: Size> Schedule<N> {
             Kind::Single,
             Kind::Whole,
             Kind::Half,
-            Kind::Half4,
             Kind::Quarter,
-            Kind::Quarter4,
             Kind::Eighth,
-            Kind::Eighth4,
             Kind::Power,
         ];
         let kind = kinds
@@ -758,6 +745,7 @@ impl<N: Size> Schedule<N> {
             let mut inside = vec![];
             link.at_row.names(&mut inside);
             link.at_column.names(&mut inside);
+            link.below.iter().for_each(|b| b.names(&mut inside));
             used.extend(
                 inside
                     .into_iter()
@@ -868,6 +856,7 @@ impl fmt::Display for Schedule {
             kernel,
             port,
             indexes,
+            below,
             value,
             at_row,
             at_column,
@@ -877,8 +866,11 @@ impl fmt::Display for Schedule {
             let arrow = if *changes { "->" } else { "=" };
             writeln!(
                 f,
-                "{kernel}.{port}({}) {arrow} {value}[{at_row}, {at_column}]",
-                indexes.join(", ")
+                "{kernel}.{port}({}{}) {arrow} {value}[{at_row}, {at_column}]",
+                indexes.join(", "),
+                below
+                    .as_ref()
+                    .map_or(String::new(), |b| format!(" below {b}"))
             )?;
         }
         write!(f, "groups")?;

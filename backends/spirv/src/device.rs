@@ -2,7 +2,7 @@
 //! prepared once and run many times.
 
 use crate::{
-    glsl::{FEATURES, THREADS},
+    glsl::{FEATURES, HALVES, MATRICES, TEAMS, THREADS},
     vk::{self, Handle, Pointer},
 };
 use std::{
@@ -67,11 +67,12 @@ pub struct Device {
 impl Device {
     /// The first graphics card that has what the kernels need.
     pub fn open() -> Result<Device> {
-        Device::open_with(&FEATURES.map(|f| f.0))
+        Device::open_with(&FEATURES, false)
     }
 
-    /// The same, with only these features when the card has them.
-    pub fn open_with(wanted: &[&str]) -> Result<Device> {
+    /// The same, with only these features when the card has them. `processor` asks for a processor
+    /// that imitates a graphics card instead, which is slow and only serves to test.
+    pub fn open_with(wanted: &[&str], processor: bool) -> Result<Device> {
         let mut application = vk::ApplicationInfo::new();
         application.apiVersion = vk::API_1_3;
         let mut info = vk::InstanceCreateInfo::new();
@@ -86,7 +87,7 @@ impl Device {
         let mut failure = Failure::NoDevice;
         if code == vk::SUCCESS || code == vk::INCOMPLETE {
             for card in &cards[..count as usize] {
-                match open_card(instance, *card, wanted) {
+                match open_card(instance, *card, wanted, processor) {
                     Ok(device) => return Ok(device),
                     Err(f) => failure = f,
                 }
@@ -170,14 +171,8 @@ impl Device {
     }
 
     /// Loads a kernel in SPIR-V that uses the first `buffers` bindings and
-    /// `constants` numbers of 32 bits. Its threads run by full teams of `team`.
-    pub fn pipeline(
-        &self,
-        code: &[u32],
-        buffers: usize,
-        constants: usize,
-        team: u32,
-    ) -> Result<Pipeline> {
+    /// `constants` numbers of 32 bits. All the threads of a group are one team when the card can.
+    pub fn pipeline(&self, code: &[u32], buffers: usize, constants: usize) -> Result<Pipeline> {
         let device = self.raw.device;
         let mut kernel = Pipeline {
             raw: self.raw.clone(),
@@ -208,11 +203,13 @@ impl Device {
         module_info.bytes = size_of_val(code);
         module_info.code = code.as_ptr();
         let mut size = vk::RequiredSubgroupSize::new();
-        size.size = team;
+        size.size = THREADS;
         let mut info = vk::ComputePipelineCreateInfo::new();
         info.stage = vk::PipelineShaderStageCreateInfo::new();
-        info.stage.pNext = &size as *const _ as *const c_void;
-        info.stage.flags = vk::FULL_SUBGROUPS;
+        if self.features.contains(&TEAMS) {
+            info.stage.pNext = &size as *const _ as *const c_void;
+            info.stage.flags = vk::FULL_SUBGROUPS;
+        }
         info.stage.stage = vk::COMPUTE_STAGE;
         info.stage.name = c"main".as_ptr();
         unsafe {
@@ -337,7 +334,7 @@ impl Device {
     }
 }
 
-const MATRICES: &CStr = c"VK_KHR_cooperative_matrix";
+const MATRIX_EXTENSION: &CStr = c"VK_KHR_cooperative_matrix";
 
 /// Whether the card multiplies matrices as the kernels do: 16 by 16 numbers of 16 bits, added in
 /// 32 bits, by the threads of a team.
@@ -350,8 +347,9 @@ fn has_matrices(instance: Pointer, card: Pointer) -> bool {
     };
     let mut extensions = vec![empty; count as usize];
     let listed = unsafe { vk::extensions(card, null(), &mut count, extensions.as_mut_ptr()) };
-    let named =
-        |e: &vk::ExtensionProperties| unsafe { CStr::from_ptr(e.name.as_ptr()) == MATRICES };
+    let named = |e: &vk::ExtensionProperties| unsafe {
+        CStr::from_ptr(e.name.as_ptr()) == MATRIX_EXTENSION
+    };
     if known != vk::SUCCESS || listed != vk::SUCCESS || !extensions.iter().any(named) {
         return false;
     }
@@ -373,7 +371,7 @@ fn has_matrices(instance: Pointer, card: Pointer) -> bool {
         })
 }
 
-fn open_card(instance: Pointer, card: Pointer, wanted: &[&str]) -> Result<Device> {
+fn open_card(instance: Pointer, card: Pointer, wanted: &[&str], processor: bool) -> Result<Device> {
     let mut properties = vk::DeviceProperties([0; 824]);
     let mut memory: vk::MemoryProperties = unsafe { std::mem::zeroed() };
     let mut families: [vk::QueueFamilyProperties; 16] = unsafe { std::mem::zeroed() };
@@ -383,8 +381,7 @@ fn open_card(instance: Pointer, card: Pointer, wanted: &[&str]) -> Result<Device
         vk::memory_properties(card, &mut memory);
         vk::queue_families(card, &mut count, families.as_mut_ptr());
     }
-    // A processor that imitates a graphics card.
-    if properties.kind() == 4 {
+    if (properties.kind() == vk::PROCESSOR) != processor {
         return Err(Failure::NoDevice);
     }
     let mut sizes = vk::SubgroupSizeProperties::new();
@@ -396,21 +393,40 @@ fn open_card(instance: Pointer, card: Pointer, wanted: &[&str]) -> Result<Device
         properties: vk::DeviceProperties([0; 824]),
     };
     unsafe { vk::more_device_properties(card, &mut more) };
-    // Every kernel adds between the threads of a team, and all its threads are one team.
-    let adds = together.stages & vk::COMPUTE_STAGE != 0
-        && together.operations & vk::SUBGROUP_ARITHMETIC != 0;
-    let teams = sizes.stages & vk::COMPUTE_STAGE != 0;
-    if !adds || !teams || !(sizes.least..=sizes.most).contains(&THREADS) {
+    let mut storage = vk::HalfStorageFeatures::new();
+    let mut half = vk::HalfFloatFeatures::new();
+    let mut teams = vk::SubgroupSizeFeatures::new();
+    let mut model = vk::MemoryModelFeatures::new();
+    model.pNext = &mut teams as *mut _ as *const c_void;
+    half.pNext = &mut model as *mut _ as *const c_void;
+    storage.pNext = &mut half as *mut _ as *const c_void;
+    let mut can = vk::MoreDeviceFeatures {
+        sType: vk::MORE_DEVICE_FEATURES,
+        pNext: &mut storage as *mut _ as *mut c_void,
+        features: [0; 55],
+    };
+    unsafe { vk::more_device_features(card, &mut can) };
+    if storage.buffer == 0 {
         return Err(Failure::Unsupported);
     }
+    let adds = vk::SUBGROUP_ARITHMETIC | vk::SUBGROUP_CLUSTERED;
+    let has_teams = together.stages & sizes.stages & vk::COMPUTE_STAGE != 0
+        && together.operations & adds == adds
+        && (sizes.least..=sizes.most).contains(&THREADS)
+        && (teams.control, teams.full) == (1, 1);
     let has = |feature: &str| match feature {
-        "matrices" => has_matrices(instance, card),
-        "clusters" => together.operations & vk::SUBGROUP_CLUSTERED != 0,
+        // The kernels for matrices need teams of a known size.
+        MATRICES => {
+            wanted.contains(&TEAMS) && has_teams && model.model == 1 && has_matrices(instance, card)
+        }
+        TEAMS => has_teams,
+        HALVES => half.float16 == 1,
         _ => false,
     };
-    let features = FEATURES.map(|f| f.0).into_iter();
+    let features = FEATURES.into_iter();
     let features: Vec<_> = features.filter(|f| wanted.contains(f) && has(f)).collect();
-    let matrices = features.contains(&"matrices");
+    let uses = |feature: &str| features.contains(&feature);
+    let matrices = uses(MATRICES);
     // A queue without graphics does not wait for what draws the screen.
     let usable =
         |i: &usize| families[*i].flags & vk::QUEUE_COMPUTE != 0 && families[*i].timestampBits != 0;
@@ -419,13 +435,14 @@ fn open_card(instance: Pointer, card: Pointer, wanted: &[&str]) -> Result<Device
         .min_by_key(|i| families[*i].flags & vk::QUEUE_GRAPHICS)
         .ok_or(Failure::Unsupported)? as u32;
 
+    // Only what serves is asked for, because a card can refuse the rest.
     let mut matrix = vk::MatrixFeatures::new();
     matrix.matrix = 1;
     let mut model = vk::MemoryModelFeatures::new();
     model.model = 1;
     model.pNext = &matrix as *const _ as *const c_void;
     let mut teams = vk::SubgroupSizeFeatures::new();
-    (teams.control, teams.full) = (1, 1);
+    (teams.control, teams.full) = (uses(TEAMS) as u32, uses(TEAMS) as u32);
     if matrices {
         teams.pNext = &model as *const _ as *const c_void;
     }
@@ -433,7 +450,7 @@ fn open_card(instance: Pointer, card: Pointer, wanted: &[&str]) -> Result<Device
     reset.reset = 1;
     reset.pNext = &teams as *const _ as *const c_void;
     let mut half = vk::HalfFloatFeatures::new();
-    half.float16 = 1;
+    half.float16 = uses(HALVES) as u32;
     half.pNext = &reset as *const _ as *const c_void;
     let mut storage = vk::HalfStorageFeatures::new();
     storage.buffer = 1;
@@ -444,7 +461,7 @@ fn open_card(instance: Pointer, card: Pointer, wanted: &[&str]) -> Result<Device
     queue_info.family = family;
     queue_info.count = 1;
     queue_info.priorities = &priority;
-    let extensions = [MATRICES.as_ptr()];
+    let extensions = [MATRIX_EXTENSION.as_ptr()];
     let mut info = vk::DeviceCreateInfo::new();
     info.pNext = &storage as *const _ as *const c_void;
     info.queueCount = 1;

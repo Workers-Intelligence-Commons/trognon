@@ -1,4 +1,4 @@
-/* What a software in C does with Trognon, and what it is told when it does it badly. */
+/* What software in C does with Trognon, and the errors that it gets when it makes a mistake. */
 #include "trognon.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -166,6 +166,9 @@ static void mistakes_are_told(void) {
         {TROGNON_OTHER_PLACE,
          "trognon program 1\ngive a half 8 x 1\ngive b half 8 x 2\ngive w single 1 x 1\n"
          "want b = mix(a, w)\n"},
+        {TROGNON_OTHER_PLACE,
+         "trognon program 1\ngive a half 8 x 1\ngive b half 8 x 4\n"
+         "give p whole 2 x 1 below 4\nb[rows p] = a\n"},
         {TROGNON_TOO_LARGE, "trognon program 1\ngive a half 5000000000 x 1\n"},
     };
     for (size_t i = 0; i < sizeof wrong / sizeof *wrong; i++) {
@@ -229,6 +232,11 @@ static void a_kernel_from_outside_works_like_the_others(const char *folder) {
     CHECK(trognon_add(operation)->code == TROGNON_NAME_TAKEN);
     error = trognon_prepare(text, NULL, &program);
     CHECK(error && error->code == TROGNON_NO_KERNEL);
+    /* A kernel that does not say what it reads is refused, whoever wrote it. */
+    strcpy(wrong, kernel);
+    *strstr(wrong, "needs input") = '#';
+    error = trognon_add(wrong);
+    CHECK(error && error->code == TROGNON_WRONG_ADDITION && error->line == 9);
     fine(trognon_add(kernel));
     CHECK(trognon_add(kernel)->code == TROGNON_NAME_TAKEN);
 
@@ -255,10 +263,10 @@ static void a_kernel_from_outside_works_like_the_others(const char *folder) {
     fine(trognon_add(wrong));
     error = trognon_prepare(text, NULL, &program);
     CHECK(error && error->code == TROGNON_WRONG_ADDITION && !program);
-    const char *lines = strstr(error->message, "line 24: 'nombres'");
+    const char *lines = strstr(error->message, "line 23: 'nombres'");
     if (!lines) fprintf(stderr, "%s\n", error->message);
     CHECK(lines && strstr(error->message, "`bad`") && !strstr(error->message, "`mix`"));
-    /* It is out of the way, so the program can do without it, and it can come back corrected. */
+    /* This kernel was removed, so the program does without it. It can be added again, corrected. */
     fine(trognon_prepare(text, NULL, &program));
     trognon_free(program);
     memcpy(strstr(wrong, "nombres.wzyx"), "numbers.wzyx", 12);

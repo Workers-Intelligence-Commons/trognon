@@ -114,11 +114,12 @@ pub fn rms_norm(
         .collect()
 }
 
-/// One tolerance per token. The error on the state is followed as a length,
+/// One tolerance per token, then the one of each number of the state at the end. The error on the
+/// state is followed as a length,
 /// token after token: fading shrinks it, a correction whose strength and key
 /// are not too large never makes it longer, and each step adds its own
 /// roundings, which add up like the square root of their number.
-pub fn linear_attention(format: Format, state: &[f64], tokens: &[Token<f64>]) -> Vec<f64> {
+pub fn linear_attention(format: Format, state: &[f64], tokens: &[Token<f64>]) -> (Vec<f64>, f64) {
     let length = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
     let rounding = |size: f64| MARGIN * format.unit * size + too_small(format, state.len());
     let mut state = state.to_vec();
@@ -141,7 +142,7 @@ pub fn linear_attention(format: Format, state: &[f64], tokens: &[Token<f64>]) ->
         }
         tolerances.push(length(&token.query) * error + dot(format, &state, &token.query));
     }
-    tolerances
+    (tolerances, error)
 }
 
 /// The smallest and the largest number that a correct kernel can hold at some point.
@@ -184,18 +185,27 @@ impl Span {
     }
 }
 
-/// How far a kernel may be from `result`, which the reference gives on these numbers. Each
+/// How far a kernel may be from `result`, which the reference gives on these numbers. `errors` is
+/// how far each number may already be from the right one, when another operation gave it. Each
 /// function may take more roundings than a sign, because hardware often calculates it with less
 /// precision. Even so, `tanh` has to stay precise near zero.
-pub fn formula(format: Format, formula: &Formula<f64>, values: &[f64], result: f64) -> f64 {
-    let Span(low, high) = span(format, formula, values);
+pub fn formula(
+    format: Format,
+    formula: &Formula<f64>,
+    values: &[f64],
+    errors: &[f64],
+    result: f64,
+) -> f64 {
+    let around = |(x, error): (&f64, &f64)| Span(x - error, x + error);
+    let values: Vec<Span> = values.iter().zip(errors).map(around).collect();
+    let Span(low, high) = span(format, formula, &values);
     (high - result).max(result - low)
 }
 
-fn span(format: Format, formula: &Formula<f64>, values: &[f64]) -> Span {
+fn span(format: Format, formula: &Formula<f64>, values: &[Span]) -> Span {
     match formula {
         Formula::Number(n) => Span(*n, *n).rounded(format, 1.0),
-        Formula::Value(i) => Span(values[*i], values[*i]),
+        Formula::Value(i) => Span(values[*i].0, values[*i].1),
         Formula::Pair(a, sign, b) => {
             let (a, b) = (span(format, a, values), span(format, b, values));
             let corners = |by: fn(f64, f64) -> f64| {

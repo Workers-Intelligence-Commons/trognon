@@ -1,11 +1,12 @@
-//! What the memory of a card gives back. These tests need a graphics card.
+//! What the memory of a card gives back. These tests need a graphics card, or a
+//! processor that imitates one.
 
-use trognon_vulkan::Device;
+mod common;
 
 /// Any number of bytes, to any place, and nothing around it.
 #[test]
 fn what_is_written_is_read_back() {
-    let device = Device::open().unwrap();
+    let device = common::card();
     let bytes: Vec<u8> = (0..1000u32).map(|i| (i * 7 + i / 256) as u8).collect();
     let buffer = device.buffer(bytes.len()).unwrap();
     buffer.write(&bytes);

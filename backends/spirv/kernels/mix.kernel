@@ -5,10 +5,9 @@ trognon kernel 1
 
 kernel mix streams=count
 does mix
-by 4 streams result
-size parts = width / 256
+size parts = (width + 255 - (width + 255) % 256) / 256
 
-mix.stream(row, s, column) = streams[row * count + s, column]
+mix.stream(row, s, column below width) = streams[row * count + s, column]
 mix.weight(row, s) = weights[row, s]
 mix.result(row, column) -> result[row, column]
 
@@ -16,13 +15,13 @@ groups row rows part parts
 ask r = row
 ask c = part * 256
 needs streams[r * count, c] count x 256 in turn
+needs weights[r, 0] 1 x count
 mix.piece r, c
 gives result[r, c] 1 x 256 in turn
 
 code
 void $piece(uint row, uint column) {
     vec4 sum = vec4(0.0);
-    [[unroll]] for (uint s = 0; s < $streams; s++)
-        sum += $weight_array[$weight_at(row, s)] * vec4($stream_array[$stream_after(row, s, column, gl_LocalInvocationIndex)]);
-    $result_array[$result_after(row, column, gl_LocalInvocationIndex)] = f16vec4(sum);
+    for (uint s = 0; s < $streams; s++) sum += $weight(row, s) * $stream_mine(row, s, column, 256);
+    $result_mine_put(row, column, 256, sum);
 }

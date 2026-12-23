@@ -11,20 +11,14 @@ use trognon_gen::{
 };
 
 /// The kernels of this backend. Each file says what its kernel does, then holds its code.
-const KERNELS: [&str; 14] = [
+const KERNELS: [&str; 8] = [
     include_str!("../kernels/mix.kernel"),
     include_str!("../kernels/rms_norm.kernel"),
-    include_str!("../kernels/rms_norm_groups.kernel"),
     include_str!("../kernels/short_convolution.kernel"),
     include_str!("../kernels/matrix_product.kernel"),
-    include_str!("../kernels/matrix_product_plain.kernel"),
+    include_str!("../kernels/matrix_product_when_cooperative_instructions_are_available.kernel"),
     include_str!("../kernels/choose.kernel"),
-    include_str!("../kernels/choose_among.kernel"),
-    include_str!("../kernels/chosen_attention.kernel"),
-    include_str!("../kernels/chosen_product.kernel"),
-    include_str!("../kernels/chosen_rows.kernel"),
-    include_str!("../kernels/store.kernel"),
-    include_str!("../kernels/store_packed.kernel"),
+    include_str!("../kernels/attention.kernel"),
     include_str!("../kernels/linear_attention.kernel"),
 ];
 
@@ -92,11 +86,11 @@ impl Known {
         if kernel.code.trim().is_empty() {
             return Err(at(text, "kernel", &kernel.name, MistakeKind::NoCode));
         }
-        let has = |f: &&String| FEATURES.iter().any(|known| known.0 == **f);
+        let has = |f: &&String| FEATURES.contains(&f.as_str());
         if let Some(name) = kernel.uses.iter().find(|f| !has(f)) {
             return Err(at(text, "uses", name, |name| MistakeKind::UnknownFeature {
                 name,
-                known: FEATURES.iter().map(|f| format!("`{}`", f.0)).collect(),
+                known: FEATURES.iter().map(|f| format!("`{f}`")).collect(),
             }));
         }
         let name = format!("{OUTSIDE}{}", kernel.name);
