@@ -2,6 +2,9 @@
 //! linear attention then a dense block, one does attention on chosen tokens, and one does a block of
 //! experts. A small model holds them all in one program. They are compared with the references of
 //! their operations, calculated one after the other in 64 bits.
+//!
+//! Two small layers of another model, Qwen4 MoE, are compared with the results of its official
+//! code.
 
 mod common;
 use common::reference::reference;
@@ -753,6 +756,130 @@ fn with_small_matrices(text: &str) -> String {
         )
     };
     text.lines().map(small).collect()
+}
+
+/// The largest difference accepted between the references and the official code, as a share of the
+/// size of the result. The official code calculates some numbers in 32 bits.
+const SAME: f64 = 1e-6;
+
+/// A small layer of Qwen4 MoE on 64 tokens, compared with the results of its official code. The
+/// file `qwen4/official.py` writes the program, the numbers that it is given and these results.
+/// Each run uses the values that the runs before it have changed.
+fn qwen4_follows(name: &str, features: &[&str]) {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/qwen4");
+    let file = |end: &str| std::fs::read(folder.join(format!("{name}.{end}"))).unwrap();
+    let text = String::from_utf8(file("program")).unwrap();
+    let program = &Known::own().read(&text).unwrap();
+    let each_run = text.lines().nth(1).unwrap().trim_start_matches("# ");
+    let each_run: Vec<&str> = each_run.split(' ').collect();
+    let named = |id: usize| &program.values[id].name[..];
+    let size = |id: usize| {
+        let value = &program.values[id];
+        (value.row * value.rows * value.kind.bits() / 8) as usize
+    };
+
+    // The bytes given at each run. After the first one, only some values are given again.
+    let bytes = file("given");
+    let mut left = &bytes[..];
+    let mut runs: Vec<Vec<Option<&[u8]>>> = vec![];
+    while !left.is_empty() {
+        let is_first = runs.is_empty();
+        let mut take = |id: &usize| {
+            (is_first || each_run.contains(&named(*id)))
+                .then(|| left.split_off(..size(*id)).expect("the bytes of a value"))
+        };
+        runs.push(program.given.iter().map(&mut take).collect());
+    }
+    let wanted = numbers(Kind::Single, &file("wanted"));
+    let is_out = |id: &usize| named(*id).starts_with("out_");
+    let out = |all: &[Vec<f64>]| -> Vec<f64> {
+        let results = program.results.iter().filter(|id| is_out(id));
+        results.flat_map(|id| all[*id].clone()).collect()
+    };
+
+    let cache = std::env::temp_dir().join(format!(
+        "trognon-test-{}-qwen4-{name}-{}",
+        std::process::id(),
+        features.concat()
+    ));
+    let workshop = Workshop::open(card_with(features), &cache).unwrap();
+    let runner = Runner::new(workshop.into(), &text, None).unwrap_or_else(|e| panic!("{e:?}"));
+    // The values that the references read at each run: first those of a calculation in 64 bits,
+    // then those of a calculation that rounds each value to its format.
+    let mut kept: [Vec<Vec<f32>>; 2] = [vec![], vec![]];
+    let (mut all_rounded, mut all_got) = (vec![], vec![]);
+    for (run, (given, wanted)) in runs
+        .iter()
+        .zip(wanted.chunks(wanted.len() / runs.len()))
+        .enumerate()
+    {
+        let [exact, rounded] = [false, true].map(|is_rounded| {
+            let kept = &mut kept[is_rounded as usize];
+            kept.resize(given.len(), vec![]);
+            for ((id, new), kept) in program.given.iter().zip(given).zip(&mut *kept) {
+                if let Some(new) = new {
+                    let new = numbers(program.values[*id].kind, new);
+                    *kept = new.iter().map(|x| *x as f32).collect();
+                }
+            }
+            let all = reference(program, kept, |kind, x| match kind {
+                _ if !is_rounded => x,
+                Kind::Single => x as f32 as f64,
+                Kind::Whole => x,
+                _ => half::to(half::from(x as f32)) as f64,
+            });
+            for (id, kept) in program.given.iter().zip(kept) {
+                *kept = all[*id].iter().map(|x| *x as f32).collect();
+            }
+            out(&all)
+        });
+        let exact = distance(wanted, &exact);
+        assert!(
+            exact < SAME,
+            "{name}, run {run}: the references are {exact:e} from the official code"
+        );
+        all_rounded.extend(rounded);
+
+        runner.run(given).unwrap();
+        let mut got = vec![];
+        for (i, id) in program.results.iter().enumerate().filter(|r| is_out(r.1)) {
+            let mut read = vec![0; size(*id)];
+            runner.read(i, &mut read);
+            got.extend(numbers(program.values[*id].kind, &read));
+        }
+        let far = distance(wanted, &got);
+        assert!(far < LAYER, "{name}, run {run}: {far:e}");
+        all_got.extend(got);
+    }
+    // This limit is for all the runs together. When the numbers of a head are almost zero,
+    // `rms_norm` divides them by a very small number, which makes their rounding errors larger. For
+    // one token, Trognon can then be further than this limit, even when its kernels are correct.
+    let far = distance(&wanted, &all_got);
+    let accepted = 2.0 * distance(&wanted, &all_rounded);
+    assert!(far <= accepted, "{name}: {far:e} for {accepted:e}");
+    assert!(accepted < LAYER, "{name}: {accepted:e}");
+    eprintln!("{name} with {features:?}: {far:.1e} of {accepted:.1e}");
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+fn linear_attention_of_qwen4_follows_the_official_code_for_one_token() {
+    qwen4_follows("linear_1", ALL);
+}
+
+#[test]
+fn linear_attention_of_qwen4_follows_the_official_code_for_several_tokens() {
+    qwen4_follows("linear_16", ALL);
+}
+
+#[test]
+fn attention_of_qwen4_follows_the_official_code_for_one_token() {
+    qwen4_follows("chosen_1", ALL);
+}
+
+#[test]
+fn attention_of_qwen4_follows_the_official_code_for_several_tokens() {
+    qwen4_follows("chosen_16", ALL);
 }
 
 /// The time of the layer at its real size, or of another one with BLOCK=experts or BLOCK=chosen. It

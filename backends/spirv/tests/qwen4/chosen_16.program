@@ -1,0 +1,138 @@
+trognon program 1
+# stream_0 stream_1 stream_2 stream_3 cosines sines block_cosines block_sines places blocks members last_block candidates filled
+give stream_0 half 32 x 16
+give stream_1 half 32 x 16
+give stream_2 half 32 x 16
+give stream_3 half 32 x 16
+give read_scale_0 half 32 x 1
+give read_down_0 half 32 x 16
+give read_up_0 half 16 x 32
+give read_inject_0 half 32 x 4
+give read_scale_1 half 32 x 1
+give read_down_1 half 32 x 16
+give read_up_1 half 16 x 32
+give read_inject_1 half 32 x 4
+give read_scale_2 half 32 x 1
+give read_down_2 half 32 x 16
+give read_up_2 half 16 x 32
+give read_inject_2 half 32 x 4
+give read_scale_3 half 32 x 1
+give read_down_3 half 32 x 16
+give read_up_3 half 16 x 32
+give read_inject_3 half 32 x 4
+give cosines single 32 x 16
+give sines single 32 x 16
+give block_cosines single 32 x 5
+give block_sines single 32 x 5
+give other whole 32 x 1 below 32
+give other_queries whole 128 x 1 below 128
+give in_head_queries whole 128 x 1 below 32
+give other_keys whole 64 x 1 below 64
+give in_head_keys whole 64 x 1 below 32
+give for_queries whole 128 x 1 below 256
+give for_gate whole 128 x 1 below 256
+give to_all half 32 x 256
+give to_keys half 32 x 64
+give to_values half 32 x 64
+give scale_queries half 128 x 1
+give scale_keys half 64 x 1
+give to_search half 32 x 128
+give to_found half 32 x 32
+give scale_search half 32 x 1
+give scale_found half 32 x 1
+give search_heads whole 4 x 16 below 4
+give places whole 1 x 16 below 68
+give blocks whole 1 x 5 below 17
+give members whole 4 x 5 below 68
+give mean single 4 x 5
+give once single 4 x 16
+give last_block single 17 x 16
+give candidates whole 1 x 16 below 18
+give filled whole 1 x 16 below 21
+give raw_keys half 32 x 68
+give block_keys half 32 x 17
+give keys_0 half 32 x 68
+give values_0 half 32 x 68
+give to_width_0 half 64 x 32
+give keys_1 half 32 x 68
+give values_1 half 32 x 68
+give to_width_1 half 64 x 32
+give seen_scale_0 half 32 x 1
+give seen_down_0 half 32 x 16
+give seen_up_0 half 16 x 32
+give seen_inject_0 half 32 x 4
+give seen_scale_1 half 32 x 1
+give seen_down_1 half 32 x 16
+give seen_up_1 half 16 x 32
+give seen_inject_1 half 32 x 4
+give seen_scale_2 half 32 x 1
+give seen_down_2 half 32 x 16
+give seen_up_2 half 16 x 32
+give seen_inject_2 half 32 x 4
+give seen_scale_3 half 32 x 1
+give seen_down_3 half 32 x 16
+give seen_up_3 half 16 x 32
+give seen_inject_3 half 32 x 4
+give to_notes half 32 x 8
+give all whole 1 x 16 below 9
+give first half 32 x 512
+give second half 32 x 256
+give shared_gate half 32 x 32
+give shared_up half 32 x 32
+give shared_down half 32 x 32
+give to_open half 32 x 1
+read_normed_0 = rms_norm(stream_0, read_scale_0, floor = 0.000001)
+read_normed_1 = rms_norm(stream_1, read_scale_1, floor = 0.000001)
+read_normed_2 = rms_norm(stream_2, read_scale_2, floor = 0.000001)
+read_normed_3 = rms_norm(stream_3, read_scale_3, floor = 0.000001)
+read_small = (matrix_product(read_normed_0, read_down_0) + matrix_product(read_normed_1, read_down_1) + matrix_product(read_normed_2, read_down_2) + matrix_product(read_normed_3, read_down_3)) / 4
+read_bent = read_small / (1 + exp(-read_small))
+read = (read_normed_0 / (1 + exp(-matrix_product(read_bent, read_up_0))) + read_normed_1 / (1 + exp(-matrix_product(read_bent, read_up_1))) + read_normed_2 / (1 + exp(-matrix_product(read_bent, read_up_2))) + read_normed_3 / (1 + exp(-matrix_product(read_bent, read_up_3)))) / 4
+read_taken = 2 / (1 + exp(-(matrix_product(read_normed_0, read_inject_0) + matrix_product(read_normed_1, read_inject_1) + matrix_product(read_normed_2, read_inject_2) + matrix_product(read_normed_3, read_inject_3)) / 4))
+all_queries = matrix_product(read, to_all)
+normed_queries = rms_norm(all_queries[for_queries], scale_queries, groups = 4, floor = 0.000001)
+queries = (normed_queries * cosines[in_head_queries] + normed_queries[other_queries] * sines[in_head_queries]) / 5.656854249492381
+normed_keys = rms_norm(matrix_product(read, to_keys), scale_keys, groups = 2, floor = 0.000001)
+new_keys = normed_keys * cosines[in_head_keys] + normed_keys[other_keys] * sines[in_head_keys]
+new_values = matrix_product(read, to_values)
+search = rms_norm(matrix_product(read[rows repeated 4], to_search[rows search_heads by 32], matrices = 64), scale_search, floor = 0.000001)
+turned_search = search * cosines[rows repeated 4] + search[other] * sines[rows repeated 4]
+raw_keys[rows places] = matrix_product(read, to_found)
+found = rms_norm(mix(raw_keys[rows members], mean), scale_found, floor = 0.000001)
+block_keys[rows blocks] = found * block_cosines + found[other] * block_sines
+scores = mix(max(0, matrix_product(turned_search, block_keys)), once)
+chosen = choose(single(scores + last_block), candidates, count = 5)
+gate = all_queries[for_gate]
+keys_0[rows places] = new_keys[0 to 32]
+values_0[rows places] = new_values[0 to 32]
+attended_0 = attention(queries[0 to 64], keys_0[rows chosen by 4], values_0[rows chosen by 4], filled, sets = 16)
+given_0 = matrix_product(attended_0 / (1 + exp(-gate[0 to 64])), to_width_0)
+keys_1[rows places] = new_keys[32 to 64]
+values_1[rows places] = new_values[32 to 64]
+attended_1 = attention(queries[64 to 128], keys_1[rows chosen by 4], values_1[rows chosen by 4], filled, sets = 16)
+given_1 = matrix_product(attended_1 / (1 + exp(-gate[64 to 128])), to_width_1)
+update = given_0 + given_1
+middle_0 = stream_0 + read_taken[0 to 1] * update
+middle_1 = stream_1 + read_taken[1 to 2] * update
+middle_2 = stream_2 + read_taken[2 to 3] * update
+middle_3 = stream_3 + read_taken[3 to 4] * update
+seen_normed_0 = rms_norm(middle_0, seen_scale_0, floor = 0.000001)
+seen_normed_1 = rms_norm(middle_1, seen_scale_1, floor = 0.000001)
+seen_normed_2 = rms_norm(middle_2, seen_scale_2, floor = 0.000001)
+seen_normed_3 = rms_norm(middle_3, seen_scale_3, floor = 0.000001)
+seen_small = (matrix_product(seen_normed_0, seen_down_0) + matrix_product(seen_normed_1, seen_down_1) + matrix_product(seen_normed_2, seen_down_2) + matrix_product(seen_normed_3, seen_down_3)) / 4
+seen_bent = seen_small / (1 + exp(-seen_small))
+seen = (seen_normed_0 / (1 + exp(-matrix_product(seen_bent, seen_up_0))) + seen_normed_1 / (1 + exp(-matrix_product(seen_bent, seen_up_1))) + seen_normed_2 / (1 + exp(-matrix_product(seen_bent, seen_up_2))) + seen_normed_3 / (1 + exp(-matrix_product(seen_bent, seen_up_3)))) / 4
+seen_taken = 2 / (1 + exp(-(matrix_product(seen_normed_0, seen_inject_0) + matrix_product(seen_normed_1, seen_inject_1) + matrix_product(seen_normed_2, seen_inject_2) + matrix_product(seen_normed_3, seen_inject_3)) / 4))
+notes = matrix_product(seen, to_notes)
+best = choose(single(notes), all, count = 2)
+share = single(exp(notes[best]) / sum(exp(notes[best])))
+inside = matrix_product(seen[rows repeated 2], first[rows best by 64], matrices = 32)
+from_experts = mix(matrix_product(inside[0 to 32] / (1 + exp(-inside[0 to 32])) * inside[32 to 64], second[rows best by 32], matrices = 32), share)
+shared = matrix_product(seen, shared_gate)
+from_shared = matrix_product(shared / (1 + exp(-shared)) * matrix_product(seen, shared_up), shared_down)
+answer = from_experts + from_shared / (1 + exp(-matrix_product(seen, to_open)))
+want out_0 = middle_0 + seen_taken[0 to 1] * answer
+want out_1 = middle_1 + seen_taken[1 to 2] * answer
+want out_2 = middle_2 + seen_taken[2 to 3] * answer
+want out_3 = middle_3 + seen_taken[3 to 4] * answer

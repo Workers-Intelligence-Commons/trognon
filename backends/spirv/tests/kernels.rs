@@ -5,7 +5,7 @@
 mod common;
 use common::{
     draw::{draw, of_kinds, with_views},
-    reference::{self, expected, read},
+    reference::expected,
     *,
 };
 use std::collections::BTreeSet;
@@ -35,44 +35,13 @@ fn check(device: &Device, program: &Program, ways: &[Ready], what: &str, given: 
             let value = &program.values[*id];
             let what = format!("{what}, `{}`, {}", value.name, way.what);
             if value.kind == Kind::Whole {
-                judge_places(program, given, *id, got, &wanted[*id], &what);
+                let wanted: Vec<f64> = wanted[*id].iter().map(|w| w.result).collect();
+                assert_eq!(wide(got), wanted, "{what}");
                 continue;
             }
             let format = if value.kind == Kind::Single { F32 } else { F16 };
             judge_as(format, &what, got, wanted[*id].iter().copied());
         }
-    }
-}
-
-/// The places of a row can come in any order, before the zeros that fill the row.
-fn judge_places(
-    program: &Program,
-    given: &[Vec<f32>],
-    id: usize,
-    got: &[f32],
-    wanted: &[Expected],
-    what: &str,
-) {
-    let applied = &program.operations[0];
-    let row = program.values[id].row as usize;
-    let all = reference::given_numbers(program, given);
-    let limits = &read(program, &all, applied)[1];
-    let view = applied.views.last().unwrap();
-    for (r, (got, wanted)) in got.chunks(row).zip(wanted.chunks(row)).enumerate() {
-        let wanted: Vec<f64> = wanted.iter().map(|w| w.result).collect();
-        let mut got = wide(got);
-        if view.is_whole() {
-            let chosen = row.min(limits[r][0] as usize);
-            got[..chosen].sort_by(f64::total_cmp);
-        } else {
-            // Which row went here is not known, so its zeros can only be counted.
-            got.sort_by(f64::total_cmp);
-            let mut wanted = wanted.clone();
-            wanted.sort_by(f64::total_cmp);
-            assert_eq!(got, wanted, "{what}, row {r}");
-            continue;
-        }
-        assert_eq!(got, wanted, "{what}, row {r}");
     }
 }
 
@@ -784,16 +753,15 @@ fn choose_follows_its_reference() {
             -1e-30,
         ];
         run("odd", (0..all).map(|_| random.one(&odd)).collect());
-        // The places stay in the row, and are all different, even when no number is valid.
+        // The places stay in the row, each larger than the one before, even when no number is valid.
         let given = [("x", &vec![f32::NAN; all][..]), ("among", &among[..])];
         for way in &ways {
             for (row, got) in way.run(&device, &given)[0].chunks(count).enumerate() {
                 let chosen = count.min(among[row] as usize);
-                let mut got: Vec<_> = got[..chosen].iter().map(|p| *p as usize).collect();
-                got.sort();
-                got.dedup();
+                let got: Vec<_> = got[..chosen].iter().map(|p| *p as usize).collect();
+                let ordered = got.is_sorted_by(|a, b| a < b);
                 let inside = got.last().is_none_or(|p| *p < among[row] as usize);
-                assert!(got.len() == chosen && inside, "{got:?}");
+                assert!(ordered && inside, "{got:?}");
             }
         }
     }
