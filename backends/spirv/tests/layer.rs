@@ -3,8 +3,8 @@
 //! experts. A small model holds them all in one program. They are compared with the references of
 //! their operations, calculated one after the other in 64 bits.
 //!
-//! Two small layers of another model, Qwen4 MoE, are compared with the results of its official
-//! code.
+//! Two small layers of another model, Qwen4 MoE, and a small whole model of it are compared with
+//! the results of its official code.
 
 mod common;
 use common::reference::reference;
@@ -625,7 +625,8 @@ fn follows_the_references(
     let _ = std::fs::remove_dir_all(folder);
 }
 
-/// The most that rounding may move the result of a layer. With more, a test would accept anything.
+/// The most that rounding may move the result of a layer, or of the small model of Qwen4 MoE. With
+/// more, a test would accept anything.
 const LAYER: f64 = 0.01;
 const ALL: &[&str] = &glsl::FEATURES;
 const NO_MATRICES: &[&str] = &[glsl::TEAMS, glsl::HALVES];
@@ -762,8 +763,9 @@ fn with_small_matrices(text: &str) -> String {
 /// size of the result. The official code calculates some numbers in 32 bits.
 const SAME: f64 = 1e-6;
 
-/// A small layer of Qwen4 MoE on 64 tokens, compared with the results of its official code. The
-/// file `qwen4/official.py` writes the program, the numbers that it is given and these results.
+/// A small layer of Qwen4 MoE, or a small whole model, on 64 tokens, compared with the results of
+/// the official code. The file `qwen4/official.py` writes the program, the numbers that it is given
+/// and these results.
 /// Each run uses the values that the runs before it have changed.
 fn qwen4_follows(name: &str, features: &[&str]) {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/qwen4");
@@ -880,6 +882,16 @@ fn attention_of_qwen4_follows_the_official_code_for_one_token() {
 #[test]
 fn attention_of_qwen4_follows_the_official_code_for_several_tokens() {
     qwen4_follows("chosen_16", ALL);
+}
+
+#[test]
+fn a_model_of_qwen4_follows_the_official_code_for_one_token() {
+    qwen4_follows("model_1", ALL);
+}
+
+#[test]
+fn a_model_of_qwen4_follows_the_official_code_for_several_tokens() {
+    qwen4_follows("model_16", ALL);
 }
 
 /// The time of the layer at its real size, or of another one with BLOCK=experts or BLOCK=chosen. It

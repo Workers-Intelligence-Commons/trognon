@@ -1,0 +1,304 @@
+trognon program 1
+# tokens l0_features l1_cosines l1_sines l1_block_cosines l1_block_sines l1_places l1_blocks l1_members l1_last_block l1_candidates l1_filled
+give table half 32 x 64
+give tokens whole 1 x 16 below 64
+give l0_features half 32 x 16
+give l0_to_value half 32 x 32
+give l0_to_key_0 half 32 x 32
+give l0_key_scale_0 half 32 x 1
+give l0_query_scale_0 half 32 x 1
+give l0_far_scale_0 half 32 x 1
+give l0_far_taps_0 half 32 x 10
+give l0_far_before_0 half 32 x 9
+give l0_to_key_1 half 32 x 32
+give l0_key_scale_1 half 32 x 1
+give l0_query_scale_1 half 32 x 1
+give l0_far_scale_1 half 32 x 1
+give l0_far_taps_1 half 32 x 10
+give l0_far_before_1 half 32 x 9
+give l0_to_key_2 half 32 x 32
+give l0_key_scale_2 half 32 x 1
+give l0_query_scale_2 half 32 x 1
+give l0_far_scale_2 half 32 x 1
+give l0_far_taps_2 half 32 x 10
+give l0_far_before_2 half 32 x 9
+give l0_to_key_3 half 32 x 32
+give l0_key_scale_3 half 32 x 1
+give l0_query_scale_3 half 32 x 1
+give l0_far_scale_3 half 32 x 1
+give l0_far_taps_3 half 32 x 10
+give l0_far_before_3 half 32 x 9
+give l0_read_scale_0 half 32 x 1
+give l0_read_down_0 half 32 x 16
+give l0_read_up_0 half 16 x 32
+give l0_read_inject_0 half 32 x 4
+give l0_read_scale_1 half 32 x 1
+give l0_read_down_1 half 32 x 16
+give l0_read_up_1 half 16 x 32
+give l0_read_inject_1 half 32 x 4
+give l0_read_scale_2 half 32 x 1
+give l0_read_down_2 half 32 x 16
+give l0_read_up_2 half 16 x 32
+give l0_read_inject_2 half 32 x 4
+give l0_read_scale_3 half 32 x 1
+give l0_read_down_3 half 32 x 16
+give l0_read_up_3 half 16 x 32
+give l0_read_inject_3 half 32 x 4
+give l0_to_all half 32 x 192
+give l0_taps half 192 x 4
+give l0_before half 192 x 3
+give l0_to_gate half 32 x 128
+give l0_to_strength half 32 x 4
+give l0_to_fading half 32 x 4
+give l0_rate single 4 x 1
+give l0_bias single 4 x 1
+give l0_for_queries whole 64 x 1 below 32
+give l0_for_keys whole 64 x 1 below 64
+give l0_ones half 64 x 1
+give l0_scale_heads half 128 x 1
+give l0_state single 16 x 128
+give l0_to_width half 128 x 32
+give l0_seen_scale_0 half 32 x 1
+give l0_seen_down_0 half 32 x 16
+give l0_seen_up_0 half 16 x 32
+give l0_seen_inject_0 half 32 x 4
+give l0_seen_scale_1 half 32 x 1
+give l0_seen_down_1 half 32 x 16
+give l0_seen_up_1 half 16 x 32
+give l0_seen_inject_1 half 32 x 4
+give l0_seen_scale_2 half 32 x 1
+give l0_seen_down_2 half 32 x 16
+give l0_seen_up_2 half 16 x 32
+give l0_seen_inject_2 half 32 x 4
+give l0_seen_scale_3 half 32 x 1
+give l0_seen_down_3 half 32 x 16
+give l0_seen_up_3 half 16 x 32
+give l0_seen_inject_3 half 32 x 4
+give l0_to_notes half 32 x 8
+give l0_all whole 1 x 16 below 9
+give l0_first half 32 x 512
+give l0_second half 32 x 256
+give l0_shared_gate half 32 x 32
+give l0_shared_up half 32 x 32
+give l0_shared_down half 32 x 32
+give l0_to_open half 32 x 1
+give l1_read_scale_0 half 32 x 1
+give l1_read_down_0 half 32 x 16
+give l1_read_up_0 half 16 x 32
+give l1_read_inject_0 half 32 x 4
+give l1_read_scale_1 half 32 x 1
+give l1_read_down_1 half 32 x 16
+give l1_read_up_1 half 16 x 32
+give l1_read_inject_1 half 32 x 4
+give l1_read_scale_2 half 32 x 1
+give l1_read_down_2 half 32 x 16
+give l1_read_up_2 half 16 x 32
+give l1_read_inject_2 half 32 x 4
+give l1_read_scale_3 half 32 x 1
+give l1_read_down_3 half 32 x 16
+give l1_read_up_3 half 16 x 32
+give l1_read_inject_3 half 32 x 4
+give l1_cosines single 32 x 16
+give l1_sines single 32 x 16
+give l1_block_cosines single 32 x 5
+give l1_block_sines single 32 x 5
+give l1_other whole 32 x 1 below 32
+give l1_other_queries whole 128 x 1 below 128
+give l1_in_head_queries whole 128 x 1 below 32
+give l1_other_keys whole 64 x 1 below 64
+give l1_in_head_keys whole 64 x 1 below 32
+give l1_for_queries whole 128 x 1 below 256
+give l1_for_gate whole 128 x 1 below 256
+give l1_to_all half 32 x 256
+give l1_to_keys half 32 x 64
+give l1_to_values half 32 x 64
+give l1_scale_queries half 128 x 1
+give l1_scale_keys half 64 x 1
+give l1_to_search half 32 x 128
+give l1_to_found half 32 x 32
+give l1_scale_search half 32 x 1
+give l1_scale_found half 32 x 1
+give l1_search_heads whole 4 x 16 below 4
+give l1_places whole 1 x 16 below 68
+give l1_blocks whole 1 x 5 below 17
+give l1_members whole 4 x 5 below 68
+give l1_mean single 4 x 5
+give l1_once single 4 x 16
+give l1_last_block single 17 x 16
+give l1_candidates whole 1 x 16 below 18
+give l1_filled whole 1 x 16 below 21
+give l1_raw_keys half 32 x 68
+give l1_block_keys half 32 x 17
+give l1_keys_0 half 32 x 68
+give l1_values_0 half 32 x 68
+give l1_to_width_0 half 64 x 32
+give l1_keys_1 half 32 x 68
+give l1_values_1 half 32 x 68
+give l1_to_width_1 half 64 x 32
+give l1_seen_scale_0 half 32 x 1
+give l1_seen_down_0 half 32 x 16
+give l1_seen_up_0 half 16 x 32
+give l1_seen_inject_0 half 32 x 4
+give l1_seen_scale_1 half 32 x 1
+give l1_seen_down_1 half 32 x 16
+give l1_seen_up_1 half 16 x 32
+give l1_seen_inject_1 half 32 x 4
+give l1_seen_scale_2 half 32 x 1
+give l1_seen_down_2 half 32 x 16
+give l1_seen_up_2 half 16 x 32
+give l1_seen_inject_2 half 32 x 4
+give l1_seen_scale_3 half 32 x 1
+give l1_seen_down_3 half 32 x 16
+give l1_seen_up_3 half 16 x 32
+give l1_seen_inject_3 half 32 x 4
+give l1_to_notes half 32 x 8
+give l1_all whole 1 x 16 below 9
+give l1_first half 32 x 512
+give l1_second half 32 x 256
+give l1_shared_gate half 32 x 32
+give l1_shared_up half 32 x 32
+give l1_shared_down half 32 x 32
+give l1_to_open half 32 x 1
+give last_scale_0 half 32 x 1
+give last_down_0 half 32 x 16
+give last_up_0 half 16 x 32
+give last_scale_1 half 32 x 1
+give last_down_1 half 32 x 16
+give last_up_1 half 16 x 32
+give last_scale_2 half 32 x 1
+give last_down_2 half 32 x 16
+give last_up_2 half 16 x 32
+give last_scale_3 half 32 x 1
+give last_down_3 half 32 x 16
+give last_up_3 half 16 x 32
+give to_scores half 32 x 64
+l0_0 = table[rows tokens]
+l0_1 = table[rows tokens]
+l0_2 = table[rows tokens]
+l0_3 = table[rows tokens]
+l0_value = matrix_product(l0_features, l0_to_value)
+l0_match_0 = single(sum(rms_norm(matrix_product(l0_features, l0_to_key_0), l0_key_scale_0, floor = 0.000001) * rms_norm(l0_0, l0_query_scale_0, floor = 0.000001)) / 5.656854249492381)
+l0_root_0 = single(l0_match_0 / max(max(l0_match_0, -l0_match_0), 0.000000000000000000000000000001) * sqrt(max(max(l0_match_0, -l0_match_0), 0.000001)))
+l0_gated_0 = l0_value / (1 + exp(-l0_root_0))
+l0_far_0, l0_far_before_0 = short_convolution(rms_norm(l0_gated_0, l0_far_scale_0, floor = 0.000001), l0_far_taps_0, l0_far_before_0)
+l0_fed_0 = l0_0 + l0_gated_0 + l0_far_0 / (1 + exp(-l0_far_0))
+l0_match_1 = single(sum(rms_norm(matrix_product(l0_features, l0_to_key_1), l0_key_scale_1, floor = 0.000001) * rms_norm(l0_1, l0_query_scale_1, floor = 0.000001)) / 5.656854249492381)
+l0_root_1 = single(l0_match_1 / max(max(l0_match_1, -l0_match_1), 0.000000000000000000000000000001) * sqrt(max(max(l0_match_1, -l0_match_1), 0.000001)))
+l0_gated_1 = l0_value / (1 + exp(-l0_root_1))
+l0_far_1, l0_far_before_1 = short_convolution(rms_norm(l0_gated_1, l0_far_scale_1, floor = 0.000001), l0_far_taps_1, l0_far_before_1)
+l0_fed_1 = l0_1 + l0_gated_1 + l0_far_1 / (1 + exp(-l0_far_1))
+l0_match_2 = single(sum(rms_norm(matrix_product(l0_features, l0_to_key_2), l0_key_scale_2, floor = 0.000001) * rms_norm(l0_2, l0_query_scale_2, floor = 0.000001)) / 5.656854249492381)
+l0_root_2 = single(l0_match_2 / max(max(l0_match_2, -l0_match_2), 0.000000000000000000000000000001) * sqrt(max(max(l0_match_2, -l0_match_2), 0.000001)))
+l0_gated_2 = l0_value / (1 + exp(-l0_root_2))
+l0_far_2, l0_far_before_2 = short_convolution(rms_norm(l0_gated_2, l0_far_scale_2, floor = 0.000001), l0_far_taps_2, l0_far_before_2)
+l0_fed_2 = l0_2 + l0_gated_2 + l0_far_2 / (1 + exp(-l0_far_2))
+l0_match_3 = single(sum(rms_norm(matrix_product(l0_features, l0_to_key_3), l0_key_scale_3, floor = 0.000001) * rms_norm(l0_3, l0_query_scale_3, floor = 0.000001)) / 5.656854249492381)
+l0_root_3 = single(l0_match_3 / max(max(l0_match_3, -l0_match_3), 0.000000000000000000000000000001) * sqrt(max(max(l0_match_3, -l0_match_3), 0.000001)))
+l0_gated_3 = l0_value / (1 + exp(-l0_root_3))
+l0_far_3, l0_far_before_3 = short_convolution(rms_norm(l0_gated_3, l0_far_scale_3, floor = 0.000001), l0_far_taps_3, l0_far_before_3)
+l0_fed_3 = l0_3 + l0_gated_3 + l0_far_3 / (1 + exp(-l0_far_3))
+l0_read_normed_0 = rms_norm(l0_fed_0, l0_read_scale_0, floor = 0.000001)
+l0_read_normed_1 = rms_norm(l0_fed_1, l0_read_scale_1, floor = 0.000001)
+l0_read_normed_2 = rms_norm(l0_fed_2, l0_read_scale_2, floor = 0.000001)
+l0_read_normed_3 = rms_norm(l0_fed_3, l0_read_scale_3, floor = 0.000001)
+l0_read_small = (matrix_product(l0_read_normed_0, l0_read_down_0) + matrix_product(l0_read_normed_1, l0_read_down_1) + matrix_product(l0_read_normed_2, l0_read_down_2) + matrix_product(l0_read_normed_3, l0_read_down_3)) / 4
+l0_read_bent = l0_read_small / (1 + exp(-l0_read_small))
+l0_read = (l0_read_normed_0 / (1 + exp(-matrix_product(l0_read_bent, l0_read_up_0))) + l0_read_normed_1 / (1 + exp(-matrix_product(l0_read_bent, l0_read_up_1))) + l0_read_normed_2 / (1 + exp(-matrix_product(l0_read_bent, l0_read_up_2))) + l0_read_normed_3 / (1 + exp(-matrix_product(l0_read_bent, l0_read_up_3)))) / 4
+l0_read_taken = 2 / (1 + exp(-(matrix_product(l0_read_normed_0, l0_read_inject_0) + matrix_product(l0_read_normed_1, l0_read_inject_1) + matrix_product(l0_read_normed_2, l0_read_inject_2) + matrix_product(l0_read_normed_3, l0_read_inject_3)) / 4))
+l0_near, l0_before = short_convolution(matrix_product(l0_read, l0_to_all), l0_taps, l0_before)
+l0_bent = l0_near / (1 + exp(-l0_near))
+l0_queries = rms_norm(l0_bent[l0_for_queries], l0_ones, groups = 4, floor = 0.000000062500) / 16
+l0_keys = rms_norm(l0_bent[l0_for_keys], l0_ones, groups = 4, floor = 0.000000062500) / 4.0
+l0_fading = matrix_product(l0_read, l0_to_fading) + l0_bias
+l0_keep = single(exp(-exp(l0_rate) * (max(l0_fading, 0) + log(1 + exp(-max(l0_fading, -l0_fading))))))
+l0_strength = single(1 / (1 + exp(-matrix_product(l0_read, l0_to_strength))))
+l0_attended, l0_state = linear_attention(l0_queries, l0_keys, l0_bent[64 to 192], l0_keep, l0_strength, l0_state)
+l0_opened = rms_norm(l0_attended, l0_scale_heads, groups = 4, floor = 0.000001) / (1 + exp(-matrix_product(l0_read, l0_to_gate)))
+l0_update = matrix_product(l0_opened, l0_to_width)
+l0_middle_0 = l0_fed_0 + l0_read_taken[0 to 1] * l0_update
+l0_middle_1 = l0_fed_1 + l0_read_taken[1 to 2] * l0_update
+l0_middle_2 = l0_fed_2 + l0_read_taken[2 to 3] * l0_update
+l0_middle_3 = l0_fed_3 + l0_read_taken[3 to 4] * l0_update
+l0_seen_normed_0 = rms_norm(l0_middle_0, l0_seen_scale_0, floor = 0.000001)
+l0_seen_normed_1 = rms_norm(l0_middle_1, l0_seen_scale_1, floor = 0.000001)
+l0_seen_normed_2 = rms_norm(l0_middle_2, l0_seen_scale_2, floor = 0.000001)
+l0_seen_normed_3 = rms_norm(l0_middle_3, l0_seen_scale_3, floor = 0.000001)
+l0_seen_small = (matrix_product(l0_seen_normed_0, l0_seen_down_0) + matrix_product(l0_seen_normed_1, l0_seen_down_1) + matrix_product(l0_seen_normed_2, l0_seen_down_2) + matrix_product(l0_seen_normed_3, l0_seen_down_3)) / 4
+l0_seen_bent = l0_seen_small / (1 + exp(-l0_seen_small))
+l0_seen = (l0_seen_normed_0 / (1 + exp(-matrix_product(l0_seen_bent, l0_seen_up_0))) + l0_seen_normed_1 / (1 + exp(-matrix_product(l0_seen_bent, l0_seen_up_1))) + l0_seen_normed_2 / (1 + exp(-matrix_product(l0_seen_bent, l0_seen_up_2))) + l0_seen_normed_3 / (1 + exp(-matrix_product(l0_seen_bent, l0_seen_up_3)))) / 4
+l0_seen_taken = 2 / (1 + exp(-(matrix_product(l0_seen_normed_0, l0_seen_inject_0) + matrix_product(l0_seen_normed_1, l0_seen_inject_1) + matrix_product(l0_seen_normed_2, l0_seen_inject_2) + matrix_product(l0_seen_normed_3, l0_seen_inject_3)) / 4))
+l0_notes = matrix_product(l0_seen, l0_to_notes)
+l0_best = choose(single(l0_notes), l0_all, count = 2)
+l0_share = single(exp(l0_notes[l0_best]) / sum(exp(l0_notes[l0_best])))
+l0_inside = matrix_product(l0_seen[rows repeated 2], l0_first[rows l0_best by 64], matrices = 32)
+l0_from_experts = mix(matrix_product(l0_inside[0 to 32] / (1 + exp(-l0_inside[0 to 32])) * l0_inside[32 to 64], l0_second[rows l0_best by 32], matrices = 32), l0_share)
+l0_shared = matrix_product(l0_seen, l0_shared_gate)
+l0_from_shared = matrix_product(l0_shared / (1 + exp(-l0_shared)) * matrix_product(l0_seen, l0_shared_up), l0_shared_down)
+l0_answer = l0_from_experts + l0_from_shared / (1 + exp(-matrix_product(l0_seen, l0_to_open)))
+l1_0 = l0_middle_0 + l0_seen_taken[0 to 1] * l0_answer
+l1_1 = l0_middle_1 + l0_seen_taken[1 to 2] * l0_answer
+l1_2 = l0_middle_2 + l0_seen_taken[2 to 3] * l0_answer
+l1_3 = l0_middle_3 + l0_seen_taken[3 to 4] * l0_answer
+l1_read_normed_0 = rms_norm(l1_0, l1_read_scale_0, floor = 0.000001)
+l1_read_normed_1 = rms_norm(l1_1, l1_read_scale_1, floor = 0.000001)
+l1_read_normed_2 = rms_norm(l1_2, l1_read_scale_2, floor = 0.000001)
+l1_read_normed_3 = rms_norm(l1_3, l1_read_scale_3, floor = 0.000001)
+l1_read_small = (matrix_product(l1_read_normed_0, l1_read_down_0) + matrix_product(l1_read_normed_1, l1_read_down_1) + matrix_product(l1_read_normed_2, l1_read_down_2) + matrix_product(l1_read_normed_3, l1_read_down_3)) / 4
+l1_read_bent = l1_read_small / (1 + exp(-l1_read_small))
+l1_read = (l1_read_normed_0 / (1 + exp(-matrix_product(l1_read_bent, l1_read_up_0))) + l1_read_normed_1 / (1 + exp(-matrix_product(l1_read_bent, l1_read_up_1))) + l1_read_normed_2 / (1 + exp(-matrix_product(l1_read_bent, l1_read_up_2))) + l1_read_normed_3 / (1 + exp(-matrix_product(l1_read_bent, l1_read_up_3)))) / 4
+l1_read_taken = 2 / (1 + exp(-(matrix_product(l1_read_normed_0, l1_read_inject_0) + matrix_product(l1_read_normed_1, l1_read_inject_1) + matrix_product(l1_read_normed_2, l1_read_inject_2) + matrix_product(l1_read_normed_3, l1_read_inject_3)) / 4))
+l1_all_queries = matrix_product(l1_read, l1_to_all)
+l1_normed_queries = rms_norm(l1_all_queries[l1_for_queries], l1_scale_queries, groups = 4, floor = 0.000001)
+l1_queries = (l1_normed_queries * l1_cosines[l1_in_head_queries] + l1_normed_queries[l1_other_queries] * l1_sines[l1_in_head_queries]) / 5.656854249492381
+l1_normed_keys = rms_norm(matrix_product(l1_read, l1_to_keys), l1_scale_keys, groups = 2, floor = 0.000001)
+l1_new_keys = l1_normed_keys * l1_cosines[l1_in_head_keys] + l1_normed_keys[l1_other_keys] * l1_sines[l1_in_head_keys]
+l1_new_values = matrix_product(l1_read, l1_to_values)
+l1_search = rms_norm(matrix_product(l1_read[rows repeated 4], l1_to_search[rows l1_search_heads by 32], matrices = 64), l1_scale_search, floor = 0.000001)
+l1_turned_search = l1_search * l1_cosines[rows repeated 4] + l1_search[l1_other] * l1_sines[rows repeated 4]
+l1_raw_keys[rows l1_places] = matrix_product(l1_read, l1_to_found)
+l1_found = rms_norm(mix(l1_raw_keys[rows l1_members], l1_mean), l1_scale_found, floor = 0.000001)
+l1_block_keys[rows l1_blocks] = l1_found * l1_block_cosines + l1_found[l1_other] * l1_block_sines
+l1_scores = mix(max(0, matrix_product(l1_turned_search, l1_block_keys)), l1_once)
+l1_chosen = choose(single(l1_scores + l1_last_block), l1_candidates, count = 5)
+l1_gate = l1_all_queries[l1_for_gate]
+l1_keys_0[rows l1_places] = l1_new_keys[0 to 32]
+l1_values_0[rows l1_places] = l1_new_values[0 to 32]
+l1_attended_0 = attention(l1_queries[0 to 64], l1_keys_0[rows l1_chosen by 4], l1_values_0[rows l1_chosen by 4], l1_filled, sets = 16)
+l1_given_0 = matrix_product(l1_attended_0 / (1 + exp(-l1_gate[0 to 64])), l1_to_width_0)
+l1_keys_1[rows l1_places] = l1_new_keys[32 to 64]
+l1_values_1[rows l1_places] = l1_new_values[32 to 64]
+l1_attended_1 = attention(l1_queries[64 to 128], l1_keys_1[rows l1_chosen by 4], l1_values_1[rows l1_chosen by 4], l1_filled, sets = 16)
+l1_given_1 = matrix_product(l1_attended_1 / (1 + exp(-l1_gate[64 to 128])), l1_to_width_1)
+l1_update = l1_given_0 + l1_given_1
+l1_middle_0 = l1_0 + l1_read_taken[0 to 1] * l1_update
+l1_middle_1 = l1_1 + l1_read_taken[1 to 2] * l1_update
+l1_middle_2 = l1_2 + l1_read_taken[2 to 3] * l1_update
+l1_middle_3 = l1_3 + l1_read_taken[3 to 4] * l1_update
+l1_seen_normed_0 = rms_norm(l1_middle_0, l1_seen_scale_0, floor = 0.000001)
+l1_seen_normed_1 = rms_norm(l1_middle_1, l1_seen_scale_1, floor = 0.000001)
+l1_seen_normed_2 = rms_norm(l1_middle_2, l1_seen_scale_2, floor = 0.000001)
+l1_seen_normed_3 = rms_norm(l1_middle_3, l1_seen_scale_3, floor = 0.000001)
+l1_seen_small = (matrix_product(l1_seen_normed_0, l1_seen_down_0) + matrix_product(l1_seen_normed_1, l1_seen_down_1) + matrix_product(l1_seen_normed_2, l1_seen_down_2) + matrix_product(l1_seen_normed_3, l1_seen_down_3)) / 4
+l1_seen_bent = l1_seen_small / (1 + exp(-l1_seen_small))
+l1_seen = (l1_seen_normed_0 / (1 + exp(-matrix_product(l1_seen_bent, l1_seen_up_0))) + l1_seen_normed_1 / (1 + exp(-matrix_product(l1_seen_bent, l1_seen_up_1))) + l1_seen_normed_2 / (1 + exp(-matrix_product(l1_seen_bent, l1_seen_up_2))) + l1_seen_normed_3 / (1 + exp(-matrix_product(l1_seen_bent, l1_seen_up_3)))) / 4
+l1_seen_taken = 2 / (1 + exp(-(matrix_product(l1_seen_normed_0, l1_seen_inject_0) + matrix_product(l1_seen_normed_1, l1_seen_inject_1) + matrix_product(l1_seen_normed_2, l1_seen_inject_2) + matrix_product(l1_seen_normed_3, l1_seen_inject_3)) / 4))
+l1_notes = matrix_product(l1_seen, l1_to_notes)
+l1_best = choose(single(l1_notes), l1_all, count = 2)
+l1_share = single(exp(l1_notes[l1_best]) / sum(exp(l1_notes[l1_best])))
+l1_inside = matrix_product(l1_seen[rows repeated 2], l1_first[rows l1_best by 64], matrices = 32)
+l1_from_experts = mix(matrix_product(l1_inside[0 to 32] / (1 + exp(-l1_inside[0 to 32])) * l1_inside[32 to 64], l1_second[rows l1_best by 32], matrices = 32), l1_share)
+l1_shared = matrix_product(l1_seen, l1_shared_gate)
+l1_from_shared = matrix_product(l1_shared / (1 + exp(-l1_shared)) * matrix_product(l1_seen, l1_shared_up), l1_shared_down)
+l1_answer = l1_from_experts + l1_from_shared / (1 + exp(-matrix_product(l1_seen, l1_to_open)))
+l2_0 = l1_middle_0 + l1_seen_taken[0 to 1] * l1_answer
+l2_1 = l1_middle_1 + l1_seen_taken[1 to 2] * l1_answer
+l2_2 = l1_middle_2 + l1_seen_taken[2 to 3] * l1_answer
+l2_3 = l1_middle_3 + l1_seen_taken[3 to 4] * l1_answer
+last_normed_0 = rms_norm(l2_0, last_scale_0, floor = 0.000001)
+last_normed_1 = rms_norm(l2_1, last_scale_1, floor = 0.000001)
+last_normed_2 = rms_norm(l2_2, last_scale_2, floor = 0.000001)
+last_normed_3 = rms_norm(l2_3, last_scale_3, floor = 0.000001)
+last_small = (matrix_product(last_normed_0, last_down_0) + matrix_product(last_normed_1, last_down_1) + matrix_product(last_normed_2, last_down_2) + matrix_product(last_normed_3, last_down_3)) / 4
+last_bent = last_small / (1 + exp(-last_small))
+last = (last_normed_0 / (1 + exp(-matrix_product(last_bent, last_up_0))) + last_normed_1 / (1 + exp(-matrix_product(last_bent, last_up_1))) + last_normed_2 / (1 + exp(-matrix_product(last_bent, last_up_2))) + last_normed_3 / (1 + exp(-matrix_product(last_bent, last_up_3)))) / 4
+want out_scores = matrix_product(last, to_scores)

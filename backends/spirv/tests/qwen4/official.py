@@ -1,6 +1,6 @@
-"""Calculates small layers of Qwen4 MoE with the official code, on random numbers. For each layer, it
-writes a program of Trognon, the numbers that the program is given, and the results of the official
-code.
+"""Calculates two small layers and a small whole model of Qwen4 MoE with the official code, on random
+numbers. For each of them, it writes programs of Trognon that take 1 or 16 tokens at each run, the
+numbers that each program is given, and the results of the official code.
 
 It needs torch and commit 6368664fd8ed7853c222ca878bb3210842a905a2 of
 https://github.com/huggingface/transformers. It writes the files in its own folder:
@@ -13,11 +13,13 @@ first run, then the bytes of the values given at each later run. `NAME.wanted` h
 all the runs, as numbers of 32 bits.
 """
 
+import re
 from pathlib import Path
 
 import torch
 from transformers.models.qwen4_moe.configuration_qwen4_moe import Qwen4MoeTextConfig
 from transformers.models.qwen4_moe.modeling_qwen4_moe import (
+    Qwen4MoeForCausalLM,
     Qwen4MoeTextDecoderLayer,
     Qwen4MoeTextRotaryEmbedding,
     create_compression_mask,
@@ -30,11 +32,14 @@ KEY_HEADS, VALUE_HEADS, KEY, VALUE = 2, 4, 16, 32
 HEADS, KEPT_HEADS, HEAD = 4, 2, 32
 SEARCH_HEADS, BLOCK, BLOCKS = 4, 4, 4
 EXPERTS, CHOSEN, HIDDEN = 8, 2, 32
+VOCABULARY = 64
+# In the layer with tables, the last `APART` tokens say which rows of the tables are read. Its
+# convolution reads `TAPS` tokens, one of every `APART`.
+TAPS, APART = 4, 3
 LENGTH = 64
 
-CONFIG = Qwen4MoeTextConfig(
-    hidden_size=WIDTH, num_hidden_layers=4, vocab_size=64, rms_norm_eps=1e-6,
-    layer_types=["linear_attention"] * 3 + ["full_attention"], ple_layer_ids=[],
+SIZES = dict(
+    hidden_size=WIDTH, vocab_size=VOCABULARY, rms_norm_eps=1e-6,
     hc_count=STREAMS, hc_lowrank=SMALL, output_gate_type="sigmoid",
     linear_num_key_heads=KEY_HEADS, linear_num_value_heads=VALUE_HEADS,
     linear_key_head_dim=KEY, linear_value_head_dim=VALUE, linear_conv_kernel_dim=4,
@@ -47,7 +52,16 @@ CONFIG = Qwen4MoeTextConfig(
     num_experts=EXPERTS, num_experts_per_tok=CHOSEN,
     moe_intermediate_size=HIDDEN, shared_expert_intermediate_size=HIDDEN,
 )
-CONFIG._attn_implementation = "eager"
+CONFIG = Qwen4MoeTextConfig(
+    num_hidden_layers=4, layer_types=["linear_attention"] * 3 + ["full_attention"], ple_layer_ids=[], **SIZES
+)
+MODEL = Qwen4MoeTextConfig(
+    num_hidden_layers=2, layer_types=["linear_attention", "full_attention"], ple_layer_ids=[1],
+    ple_embed_dim=WIDTH, ple_conv_kernel_size=TAPS, ngram_size=APART, heads_per_ngram=2,
+    ngram_vocab_size_base=50, eos_token_id=0, **SIZES
+)
+CONFIG._attn_implementation = MODEL._attn_implementation = "eager"
+MODEL._experts_implementation = "eager"
 
 
 def half(x):
@@ -58,6 +72,10 @@ def numbers(name, shape):
     """Random weights, about as large as those of a trained model. The format that the program gives
     them holds them exactly, except `dt_bias`, which is rounded to 32 bits when it is written."""
     x = torch.randn(shape)
+    if "embed_tokens" in name:
+        return half(x)
+    if name.endswith(("norm_key.weight", "norm_query.weight", "norm_conv.weight")):
+        return half(1 + 0.2 * x) - 1
     if name.endswith(("hc_norm.weight", "q_norm.weight", "k_norm.weight", "layernorm.weight")):
         return half(1 + 0.2 * x) - 1
     if name.endswith("norm.weight"):
@@ -86,6 +104,25 @@ class Text:
         dtype = {"half": torch.float16, "single": torch.float32, "whole": torch.int32}[kind]
         self.numbers.append((name, each, [x.to(dtype).contiguous().numpy().tobytes() for x in runs]))
 
+    def add(self, layer, i):
+        """Adds the lines of layer `i`. Its names change, so that two layers never use the same one.
+        For example, in layer 0, `keep` becomes `l0_keep`, `stream_2` becomes `l0_2` and `out_2`
+        becomes `l1_2`, which is the stream that layer 1 reads."""
+        names = {name for name, _, _ in layer.numbers}
+        for line in layer.lines:
+            names.update(re.findall(r"\w+", line.removeprefix("want ").split(" = ")[0].split("[")[0]))
+
+        def named(found):
+            name = found[0]
+            if stream := re.fullmatch(r"(stream|out)_(\d)", name):
+                return f"l{i + (stream[1] == 'out')}_{stream[2]}"
+            return f"l{i}_{name}" if name in names else name
+
+        rename = lambda line: re.sub(r"\w+", named, line)
+        self.gives += ["give " + rename(line.removeprefix("give ")) for line in layer.gives]
+        self.lines += [rename(line.removeprefix("want ")) for line in layer.lines]
+        self.numbers += [(rename(name), each, runs) for name, each, runs in layer.numbers]
+
     def write(self, name, wanted):
         folder = Path(__file__).parent
         each = " ".join(name for name, each, _ in self.numbers if each)
@@ -105,7 +142,7 @@ def sigmoid(x):
     return f"1 / (1 + exp(-{x}))"
 
 
-def read_streams(text, weights, made, streams):
+def read_streams(text, weights, made, streams, takes=True):
     """Adds the lines that calculate what a block reads from the streams, then the number that
     multiplies the result of the block before it is added to each stream.
 
@@ -116,7 +153,8 @@ def read_streams(text, weights, made, streams):
         text.give(f"{made}_scale_{s}", "half", 1 + weights["hc_norm.weight"][cut])
         text.give(f"{made}_down_{s}", "half", weights["input_mix_weight_down.weight"][:, cut])
         text.give(f"{made}_up_{s}", "half", weights["input_mix_weight_up.weight"][cut])
-        text.give(f"{made}_inject_{s}", "half", weights["block_inject_weight.weight"][:, cut])
+        if takes:
+            text.give(f"{made}_inject_{s}", "half", weights["block_inject_weight.weight"][:, cut])
         text.lines.append(f"{made}_normed_{s} = rms_norm({streams}_{s}, {made}_scale_{s}, floor = {FLOOR})")
     small = total(lambda s: f"matrix_product({made}_normed_{s}, {made}_down_{s})")
     opened = total(lambda s: f"{made}_normed_{s} / (1 + exp(-matrix_product({made}_bent, {made}_up_{s})))")
@@ -125,8 +163,39 @@ def read_streams(text, weights, made, streams):
         f"{made}_small = ({small}) / {STREAMS}",
         f"{made}_bent = {made}_small / (1 + exp(-{made}_small))",
         f"{made} = ({opened}) / {STREAMS}",
-        f"{made}_taken = 2 / (1 + exp(-({taken}) / {STREAMS}))",
     ]
+    if takes:
+        text.lines.append(f"{made}_taken = 2 / (1 + exp(-({taken}) / {STREAMS}))")
+
+
+def tables(text, weights, features):
+    """Adds the lines that change each stream with what the tables hold for the last tokens. The
+    program does not read the tables. The software reads their rows and gives them as `features`,
+    because the tables can be too large for the memory of a graphics card."""
+    tokens = text.tokens
+    text.give("features", "half", lambda r: features[r * tokens : (r + 1) * tokens])
+    text.give("to_value", "half", weights["value_proj.weight"])
+    text.lines.append("value = matrix_product(features, to_value)")
+    for s in range(STREAMS):
+        cut = slice(s * WIDTH, (s + 1) * WIDTH)
+        # `short_convolution` reads all the tokens that follow one another, so the tokens that the
+        # official code leaves out get a weight of 0.
+        taps = torch.zeros((TAPS - 1) * APART + 1, WIDTH)
+        taps[::APART] = weights["conv1d.weight"][cut, 0].T.float()
+        text.give(f"to_key_{s}", "half", weights["key_proj.weight"][cut])
+        text.give(f"key_scale_{s}", "half", 1 + weights["norm_key.weight"][cut])
+        text.give(f"query_scale_{s}", "half", 1 + weights["norm_query.weight"][cut])
+        text.give(f"far_scale_{s}", "half", 1 + weights["norm_conv.weight"][cut])
+        text.give(f"far_taps_{s}", "half", taps)
+        text.give(f"far_before_{s}", "half", torch.zeros((TAPS - 1) * APART, WIDTH))
+        size = f"max(match_{s}, -match_{s})"
+        text.lines += [
+            f"match_{s} = single(sum(rms_norm(matrix_product(features, to_key_{s}), key_scale_{s}, floor = {FLOOR}) * rms_norm(stream_{s}, query_scale_{s}, floor = {FLOOR})) / {WIDTH ** 0.5})",
+            f"root_{s} = single(match_{s} / max({size}, 0.000000000000000000000000000001) * sqrt(max({size}, {FLOOR})))",
+            f"gated_{s} = value / (1 + exp(-root_{s}))",
+            f"far_{s}, far_before_{s} = short_convolution(rms_norm(gated_{s}, far_scale_{s}, floor = {FLOOR}), far_taps_{s}, far_before_{s})",
+            f"fed_{s} = stream_{s} + gated_{s} + far_{s} / (1 + exp(-far_{s}))",
+        ]
 
 
 def linear_attention(text, weights):
@@ -283,40 +352,121 @@ def experts(text, weights):
     ]
 
 
-@torch.no_grad()
-def write(kind, tokens):
-    torch.manual_seed(7)
-    layer = Qwen4MoeTextDecoderLayer(CONFIG, 0 if kind == "linear" else 3).double()
-    for name, weight in layer.named_parameters():
+def part(weights, start):
+    """The weights whose names begin with `start`, under their names without `start`."""
+    return {n.removeprefix(start): w for n, w in weights.items() if n.startswith(start)}
+
+
+def layer(text, weights, kind, turns, features=None):
+    """Adds the lines of one layer. The layer reads one value `stream_0`, `stream_1`, etc. for each
+    stream, and gives `out_0`, `out_1`, etc. It has tables only when `features` is given."""
+    streams = "stream"
+    if features is not None:
+        tables(text, part(weights, "ple."), features)
+        streams = "fed"
+    read_streams(text, part(weights, "attn_hyper_connection."), "read", streams)
+    if kind == "linear":
+        linear_attention(text, part(weights, "linear_attn."))
+    else:
+        attention(text, part(weights, "self_attn."), turns[0][0], turns[1][0])
+    text.lines += [f"middle_{s} = {streams}_{s} + read_taken[{s} to {s + 1}] * update" for s in range(STREAMS)]
+    read_streams(text, part(weights, "mlp_hyper_connection."), "seen", "middle")
+    experts(text, part(weights, "mlp."))
+    text.lines += [f"want out_{s} = middle_{s} + seen_taken[{s} to {s + 1}] * answer" for s in range(STREAMS)]
+
+
+def fill(module):
+    """Puts random weights in a layer or a model of the official code, and returns them by name."""
+    for name, weight in module.named_parameters():
         weight.copy_(numbers(name, weight.shape))
+    return {name: weight.detach() for name, weight in module.named_parameters()}
+
+
+@torch.no_grad()
+def write_layer(kind, tokens):
+    torch.manual_seed(7)
+    official = Qwen4MoeTextDecoderLayer(CONFIG, 0 if kind == "linear" else 3).double()
+    weights = fill(official)
     given = half(torch.randn(1, LENGTH, STREAMS * WIDTH))
     positions = torch.arange(LENGTH).expand(3, 1, -1)
     turns = Qwen4MoeTextRotaryEmbedding(CONFIG)(given, positions)
     mask = create_compression_mask(
         config=CONFIG, inputs_embeds=given[..., :WIDTH], attention_mask=None, cache=None
     )
-    wanted = layer(given, turns, attention_mask=mask if kind == "chosen" else None)
+    wanted = official(given, turns, attention_mask=mask if kind == "chosen" else None)
 
-    weights = lambda start: {
-        n.removeprefix(start): p.detach() for n, p in layer.named_parameters() if n.startswith(start)
-    }
     # The numbers of one run, one stream after the other.
     cut = lambda x, r: x[0, r * tokens : (r + 1) * tokens].reshape(tokens, STREAMS, WIDTH).transpose(0, 1)
     text = Text(tokens)
     for s in range(STREAMS):
         text.give(f"stream_{s}", "half", lambda r, s=s: cut(given, r)[s])
-    read_streams(text, weights("attn_hyper_connection."), "read", "stream")
-    if kind == "linear":
-        linear_attention(text, weights("linear_attn."))
-    else:
-        attention(text, weights("self_attn."), turns[0][0], turns[1][0])
-    text.lines += [f"middle_{s} = stream_{s} + read_taken[{s} to {s + 1}] * update" for s in range(STREAMS)]
-    read_streams(text, weights("mlp_hyper_connection."), "seen", "middle")
-    experts(text, weights("mlp."))
-    text.lines += [f"want out_{s} = middle_{s} + seen_taken[{s} to {s + 1}] * answer" for s in range(STREAMS)]
+    layer(text, weights, kind, turns)
     text.write(f"{kind}_{tokens}", torch.stack([cut(wanted, r) for r in range(text.runs)]))
 
 
-for kind in ["linear", "chosen"]:
-    for tokens in [1, 16]:
-        write(kind, tokens)
+def clear_choices(official):
+    """Draws random tokens until the official model makes no choice between two scores that are almost
+    equal, and returns them. With such scores, a rounding error can change which expert or which block
+    is chosen. The result is then very different, although no kernel is wrong."""
+    gaps = []
+
+    def look(scores, count):
+        """Adds one number to `gaps`. In each row, it takes the difference between the smallest score
+        that is chosen and the largest one that is not, as a share of the largest score without its
+        sign. It keeps the smallest of these numbers."""
+        best = scores.sort(dim=-1, descending=True).values
+        gap = (best[..., count - 1] - best[..., count]) / scores.abs().amax(-1)
+        gaps.append(gap.min().item())
+
+    def look_at_blocks(module, given, _):
+        queries, keys = given[:2]
+        scores = torch.einsum("qhd,kd->qhk", queries[0], keys[0]).relu().sum(1)
+        for token in range(LENGTH):
+            if (complete := (token + 1) // BLOCK) > BLOCKS:
+                look(scores[token, :complete], BLOCKS)
+
+    hooks = []
+    for layer in official.model.layers:
+        hooks.append(layer.mlp.gate.register_forward_hook(lambda m, x, out: look(out[0], CHOSEN)))
+        if hasattr(layer, "self_attn"):
+            hooks.append(layer.self_attn.indexer.selector.register_forward_hook(look_at_blocks))
+    while not gaps or min(gaps) < 0.003:
+        gaps.clear()
+        ids = torch.randint(VOCABULARY, (1, LENGTH))
+        official(input_ids=ids, use_cache=False)
+    for hook in hooks:
+        hook.remove()
+    return ids
+
+
+@torch.no_grad()
+def write_model(tokens):
+    """Writes a small whole model. A table gives the numbers of each token. Then come a layer with
+    linear attention and tables, and a layer with attention on chosen tokens. At the end, each token
+    that the model knows gets a score."""
+    torch.manual_seed(7)
+    official = Qwen4MoeForCausalLM(MODEL).double()
+    weights = fill(official)
+    ids = clear_choices(official)
+    wanted = official(input_ids=ids, use_cache=False).logits[0]
+    features = official.model.layers[0].ple.ple_embedding(ids, None)[0]
+    turns = official.model.rotary_emb(wanted, torch.arange(LENGTH).expand(3, 1, -1))
+
+    text = Text(tokens)
+    text.give("table", "half", weights["model.embed_tokens.weight"])
+    text.give("tokens", "whole", lambda r: ids[0, r * tokens : (r + 1) * tokens, None], VOCABULARY)
+    text.lines += [f"l0_{s} = table[rows tokens]" for s in range(STREAMS)]
+    for i, kind in enumerate(["linear", "chosen"]):
+        one = Text(tokens)
+        layer(one, part(weights, f"model.layers.{i}."), kind, turns, features if i == 0 else None)
+        text.add(one, i)
+    read_streams(text, part(weights, "model.hyper_connection_mixer."), "last", "l2", takes=False)
+    text.give("to_scores", "half", weights["lm_head.weight"])
+    text.lines.append("want out_scores = matrix_product(last, to_scores)")
+    text.write(f"model_{tokens}", wanted)
+
+
+for tokens in [1, 16]:
+    for kind in ["linear", "chosen"]:
+        write_layer(kind, tokens)
+    write_model(tokens)
