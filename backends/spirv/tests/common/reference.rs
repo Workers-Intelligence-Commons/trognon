@@ -103,23 +103,37 @@ pub fn given_numbers(program: &Program, given: &[Vec<f32>]) -> Vec<Vec<f64>> {
     all
 }
 
-/// The program by the references. `stored` is what becomes of a number between two operations.
+/// The program by the references. `stored` is what becomes of a number between two operations. The
+/// accepted errors are not added from one operation to the next. After many operations they can
+/// become infinite, and a formula then gives no number.
 pub fn reference(
     program: &Program,
     given: &[Vec<f32>],
     stored: impl Fn(Kind, f64) -> f64,
 ) -> Vec<Vec<f64>> {
-    let all = expected(program, given, stored).into_iter();
+    let all = calculated(program, given, stored, false).into_iter();
     all.map(|v| v.into_iter().map(|x| x.result).collect())
         .collect()
 }
 
 /// The same, with the error accepted from the last operation that wrote each number. Only formulas
-/// also count the errors of the operations before.
+/// also count the errors of the operations before. When one of these errors is infinite, the formula
+/// gives no number.
 pub fn expected(
     program: &Program,
     given: &[Vec<f32>],
     stored: impl Fn(Kind, f64) -> f64,
+) -> Vec<Vec<Expected>> {
+    calculated(program, given, stored, true)
+}
+
+/// What `reference` and `expected` share. With `counts_errors`, the accepted error of a formula also
+/// holds those of the operations before it.
+fn calculated(
+    program: &Program,
+    given: &[Vec<f32>],
+    stored: impl Fn(Kind, f64) -> f64,
+    counts_errors: bool,
 ) -> Vec<Vec<Expected>> {
     let mut all = given_numbers(program, given);
     let given = |numbers: &Vec<f64>| numbers.iter().map(|x| exact(*x)).collect();
@@ -148,7 +162,8 @@ pub fn expected(
                 }
             }
             all[id] = found[id].iter().map(|x| x.result).collect();
-            errors[id] = found[id].iter().map(|x| error(kind, x)).collect();
+            let left = |x| if counts_errors { error(kind, x) } else { 0.0 };
+            errors[id] = found[id].iter().map(left).collect();
         }
     }
     found

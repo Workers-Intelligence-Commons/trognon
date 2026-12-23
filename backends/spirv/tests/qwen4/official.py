@@ -13,7 +13,7 @@ first run, then the bytes of the values given at each later run. `NAME.wanted` h
 all the runs, as numbers of 32 bits.
 """
 
-import re
+import sys
 from pathlib import Path
 
 import torch
@@ -24,6 +24,9 @@ from transformers.models.qwen4_moe.modeling_qwen4_moe import (
     Qwen4MoeTextRotaryEmbedding,
     create_compression_mask,
 )
+
+sys.path.append(str(Path(__file__).parents[1] / "common"))
+from program import Text, half
 
 WIDTH, STREAMS, SMALL, FLOOR = 32, 4, 16, "0.000001"
 # Linear attention. Each head of keys serves for two heads of values.
@@ -64,10 +67,6 @@ CONFIG._attn_implementation = MODEL._attn_implementation = "eager"
 MODEL._experts_implementation = "eager"
 
 
-def half(x):
-    return x.half().double()
-
-
 def numbers(name, shape):
     """Random weights, about as large as those of a trained model. The format that the program gives
     them holds them exactly, except `dt_bias`, which is rounded to 32 bits when it is written."""
@@ -87,51 +86,6 @@ def numbers(name, shape):
     if "conv1d" in name:
         return half(x / 2)
     return half(x / shape[-1] ** 0.5)
-
-
-class Text:
-    def __init__(self, tokens):
-        self.tokens, self.runs = tokens, LENGTH // tokens
-        self.gives, self.lines, self.numbers = [], [], []
-
-    def give(self, name, kind, value, below=None):
-        """`value` is a tensor given once, or a function that takes a run and returns its tensor."""
-        each = callable(value)
-        runs = [value(r) for r in range(self.runs)] if each else [value]
-        runs = [x if x.ndim == 2 else x.reshape(1, -1) for x in runs]
-        rows, row = runs[0].shape
-        self.gives.append(f"give {name} {kind} {row} x {rows}" + (f" below {below}" if below else ""))
-        dtype = {"half": torch.float16, "single": torch.float32, "whole": torch.int32}[kind]
-        self.numbers.append((name, each, [x.to(dtype).contiguous().numpy().tobytes() for x in runs]))
-
-    def add(self, layer, i):
-        """Adds the lines of layer `i`. Its names change, so that two layers never use the same one.
-        For example, in layer 0, `keep` becomes `l0_keep`, `stream_2` becomes `l0_2` and `out_2`
-        becomes `l1_2`, which is the stream that layer 1 reads."""
-        names = {name for name, _, _ in layer.numbers}
-        for line in layer.lines:
-            names.update(re.findall(r"\w+", line.removeprefix("want ").split(" = ")[0].split("[")[0]))
-
-        def named(found):
-            name = found[0]
-            if stream := re.fullmatch(r"(stream|out)_(\d)", name):
-                return f"l{i + (stream[1] == 'out')}_{stream[2]}"
-            return f"l{i}_{name}" if name in names else name
-
-        rename = lambda line: re.sub(r"\w+", named, line)
-        self.gives += ["give " + rename(line.removeprefix("give ")) for line in layer.gives]
-        self.lines += [rename(line.removeprefix("want ")) for line in layer.lines]
-        self.numbers += [(rename(name), each, runs) for name, each, runs in layer.numbers]
-
-    def write(self, name, wanted):
-        folder = Path(__file__).parent
-        each = " ".join(name for name, each, _ in self.numbers if each)
-        text = "\n".join(["trognon program 1", f"# {each}", *self.gives, *self.lines])
-        (folder / f"{name}.program").write_text(text + "\n")
-        given = [runs[0] for _, _, runs in self.numbers]
-        given += [runs[r] for r in range(1, self.runs) for _, each, runs in self.numbers if each]
-        (folder / f"{name}.given").write_bytes(b"".join(given))
-        (folder / f"{name}.wanted").write_bytes(wanted.float().contiguous().numpy().tobytes())
 
 
 def total(line):
@@ -397,11 +351,11 @@ def write_layer(kind, tokens):
 
     # The numbers of one run, one stream after the other.
     cut = lambda x, r: x[0, r * tokens : (r + 1) * tokens].reshape(tokens, STREAMS, WIDTH).transpose(0, 1)
-    text = Text(tokens)
+    text = Text(tokens, LENGTH)
     for s in range(STREAMS):
         text.give(f"stream_{s}", "half", lambda r, s=s: cut(given, r)[s])
     layer(text, weights, kind, turns)
-    text.write(f"{kind}_{tokens}", torch.stack([cut(wanted, r) for r in range(text.runs)]))
+    text.write(Path(__file__).parent / f"{kind}_{tokens}", torch.stack([cut(wanted, r) for r in range(text.runs)]))
 
 
 def clear_choices(official):
@@ -452,18 +406,18 @@ def write_model(tokens):
     features = official.model.layers[0].ple.ple_embedding(ids, None)[0]
     turns = official.model.rotary_emb(wanted, torch.arange(LENGTH).expand(3, 1, -1))
 
-    text = Text(tokens)
+    text = Text(tokens, LENGTH)
     text.give("table", "half", weights["model.embed_tokens.weight"])
     text.give("tokens", "whole", lambda r: ids[0, r * tokens : (r + 1) * tokens, None], VOCABULARY)
     text.lines += [f"l0_{s} = table[rows tokens]" for s in range(STREAMS)]
     for i, kind in enumerate(["linear", "chosen"]):
-        one = Text(tokens)
+        one = Text(tokens, LENGTH)
         layer(one, part(weights, f"model.layers.{i}."), kind, turns, features if i == 0 else None)
         text.add(one, i)
     read_streams(text, part(weights, "model.hyper_connection_mixer."), "last", "l2", takes=False)
     text.give("to_scores", "half", weights["lm_head.weight"])
     text.lines.append("want out_scores = matrix_product(last, to_scores)")
-    text.write(f"model_{tokens}", wanted)
+    text.write(Path(__file__).parent / f"model_{tokens}", wanted)
 
 
 for tokens in [1, 16]:

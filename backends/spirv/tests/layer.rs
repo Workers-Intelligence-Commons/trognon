@@ -4,7 +4,7 @@
 //! their operations, calculated one after the other in 64 bits.
 //!
 //! Two small layers of another model, Qwen4 MoE, and a small whole model of it are compared with
-//! the results of its official code.
+//! the results of its official code. So is a small whole model of DeepSeek V4.1 Flash.
 
 mod common;
 use common::reference::reference;
@@ -625,8 +625,8 @@ fn follows_the_references(
     let _ = std::fs::remove_dir_all(folder);
 }
 
-/// The most that rounding may move the result of a layer, or of the small model of Qwen4 MoE. With
-/// more, a test would accept anything.
+/// The most that rounding may move the result of a layer, or of a small whole model. With more,
+/// a test would accept anything.
 const LAYER: f64 = 0.01;
 const ALL: &[&str] = &glsl::FEATURES;
 const NO_MATRICES: &[&str] = &[glsl::TEAMS, glsl::HALVES];
@@ -760,15 +760,16 @@ fn with_small_matrices(text: &str) -> String {
 }
 
 /// The largest difference accepted between the references and the official code, as a share of the
-/// size of the result. The official code calculates some numbers in 32 bits.
+/// size of the result. The official results are stored in 32 bits, and the official code of Qwen4 MoE
+/// also calculates some numbers in 32 bits.
 const SAME: f64 = 1e-6;
 
-/// A small layer of Qwen4 MoE, or a small whole model, on 64 tokens, compared with the results of
-/// the official code. The file `qwen4/official.py` writes the program, the numbers that it is given
-/// and these results.
-/// Each run uses the values that the runs before it have changed.
-fn qwen4_follows(name: &str, features: &[&str]) {
-    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/qwen4");
+/// A small layer or a small whole model, on 64 tokens, compared with the results of the official
+/// code. `name` is a folder, then the name of the files in it. The file `official.py` of this folder
+/// writes the program, the numbers that it is given and these results. Each run uses the values that
+/// the runs before it have changed.
+fn follows_the_official_code(name: &str, features: &[&str]) {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let file = |end: &str| std::fs::read(folder.join(format!("{name}.{end}"))).unwrap();
     let text = String::from_utf8(file("program")).unwrap();
     let program = &Known::own().read(&text).unwrap();
@@ -800,8 +801,9 @@ fn qwen4_follows(name: &str, features: &[&str]) {
     };
 
     let cache = std::env::temp_dir().join(format!(
-        "trognon-test-{}-qwen4-{name}-{}",
+        "trognon-test-{}-{}-{}",
         std::process::id(),
+        name.replace('/', "-"),
         features.concat()
     ));
     let workshop = Workshop::open(card_with(features), &cache).unwrap();
@@ -866,32 +868,42 @@ fn qwen4_follows(name: &str, features: &[&str]) {
 
 #[test]
 fn linear_attention_of_qwen4_follows_the_official_code_for_one_token() {
-    qwen4_follows("linear_1", ALL);
+    follows_the_official_code("qwen4/linear_1", ALL);
 }
 
 #[test]
 fn linear_attention_of_qwen4_follows_the_official_code_for_several_tokens() {
-    qwen4_follows("linear_16", ALL);
+    follows_the_official_code("qwen4/linear_16", ALL);
 }
 
 #[test]
 fn attention_of_qwen4_follows_the_official_code_for_one_token() {
-    qwen4_follows("chosen_1", ALL);
+    follows_the_official_code("qwen4/chosen_1", ALL);
 }
 
 #[test]
 fn attention_of_qwen4_follows_the_official_code_for_several_tokens() {
-    qwen4_follows("chosen_16", ALL);
+    follows_the_official_code("qwen4/chosen_16", ALL);
 }
 
 #[test]
 fn a_model_of_qwen4_follows_the_official_code_for_one_token() {
-    qwen4_follows("model_1", ALL);
+    follows_the_official_code("qwen4/model_1", ALL);
 }
 
 #[test]
 fn a_model_of_qwen4_follows_the_official_code_for_several_tokens() {
-    qwen4_follows("model_16", ALL);
+    follows_the_official_code("qwen4/model_16", ALL);
+}
+
+#[test]
+fn a_model_of_deepseek_v41_follows_the_official_code_for_one_token() {
+    follows_the_official_code("deepseek_v41/model_1", ALL);
+}
+
+#[test]
+fn a_model_of_deepseek_v41_follows_the_official_code_for_several_tokens() {
+    follows_the_official_code("deepseek_v41/model_16", ALL);
 }
 
 /// The time of the layer at its real size, or of another one with BLOCK=experts or BLOCK=chosen. It
