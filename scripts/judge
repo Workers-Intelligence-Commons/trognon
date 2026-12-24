@@ -26,8 +26,8 @@ is_free() {
     *.program) false ;;
     # The tests read and write their numbers with it.
     backends/spirv/src/half.rs) false ;;
-    # The language of programs, and the numbers of its mistakes.
-    gen/src/program.rs | gen/src/mistake.rs) false ;;
+    # What the functions of the C interface mean, and the texts of programs that the tests read.
+    gen/src/build.rs | gen/src/calls.rs | gen/src/program.rs | gen/src/mistake.rs) false ;;
     backends/*/kernels/* | backends/*/src/* | gen/src/* | registry/src/*) true ;;
     *) false ;;
     esac
@@ -39,7 +39,8 @@ why() {
     spec/*) echo "it says which results are correct, so a kernel must not change it (ADR 0022)" ;;
     *.program) echo "the programs say what has to be fast, so the owner chooses them" ;;
     tests/* | */tests/* | backends/spirv/src/half.rs) echo "it judges the work, so the work must not change it (ADR 0045)" ;;
-    gen/src/program.rs | gen/src/mistake.rs) echo "software depends on the language of programs forever (ADR 0037)" ;;
+    gen/src/program.rs) echo "the tests write their programs with it (ADR 0045)" ;;
+    gen/src/build.rs | gen/src/calls.rs | gen/src/mistake.rs) echo "it says what the functions of the interface mean, which never changes (ADR 0049)" ;;
     include/* | runtime/*) echo "software depends on the C interface (ADR 0011)" ;;
     scripts/*) echo "it checks the work, so the work must not change it" ;;
     *) echo "it is not a kernel, a backend, the generator or the registry" ;;

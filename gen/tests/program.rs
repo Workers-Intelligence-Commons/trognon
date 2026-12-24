@@ -742,7 +742,7 @@ fn a_mistake_in_small_numbers_says_what_is_wrong() {
             "500 x 1024",
             4,
             "500",
-            "a row whose length is a multiple of 32 is expected here",
+            "each group of 32 numbers in a row shares a power, so the length of a row has to be a multiple of 32, but it is 500",
         ),
         (
             "power 16 x 1024",
@@ -763,7 +763,7 @@ fn a_mistake_in_small_numbers_says_what_is_wrong() {
             "give places whole 1 x 2 below 1024\nright[rows places] = eighth(x[rows repeated 1][0 to 512])",
             7,
             "right[rows places]",
-            "a value without `scaled by` in the place of `right` is expected here",
+            "`right` is multiplied by powers when it is read, so no result can go in it",
         ),
         (
             "right[0 to 8] * 2",
@@ -777,14 +777,14 @@ fn a_mistake_in_small_numbers_says_what_is_wrong() {
             "want powers = power(x[rows repeated 256][0 to 16])",
             6,
             "powers",
-            "a value that does not scale `right` in the place of `powers` is expected here",
+            "`powers` holds the powers of another value, so nothing can change it",
         ),
         (
             "want z = right[0 to 8] * 2",
             "give places whole 1 x 4 below 1024\npowers[rows places] = power(x[0 to 16])",
             7,
             "powers[rows places]",
-            "a value that does not scale `right` in the place of `powers` is expected here",
+            "`powers` holds the powers of another value, so nothing can change it",
         ),
         (
             "give powers power 16 x 1024",

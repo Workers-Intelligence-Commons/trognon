@@ -1,6 +1,6 @@
 # 0036. A program says what it wants and a schedule says how
 
-Status: not yet followed, 2026-12-22. Its rule that a kernel is written by hand is replaced, for formulas, by [ADR 0040](0040-a-program-writes-calculations-on-each-number-as-formulas.md).
+Status: not yet followed, 2026-12-22. Its rule that a kernel is written by hand is replaced, for formulas, by [ADR 0040](0040-a-program-writes-calculations-on-each-number-as-formulas.md). Its rules that software gives a program as a text and that Trognon reads this text are replaced by [ADR 0049](0049-software-builds-a-program-with-functions.md).
 
 ## Decision
 

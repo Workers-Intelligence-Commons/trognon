@@ -1,6 +1,6 @@
 # 0037. Every text says which version of its language it uses
 
-Status: not yet followed, 2026-12-22.
+Status: not yet followed, 2026-12-22. Its rules on the versions of a text are replaced, for programs, by [ADR 0049](0049-software-builds-a-program-with-functions.md).
 
 ## Decision
 

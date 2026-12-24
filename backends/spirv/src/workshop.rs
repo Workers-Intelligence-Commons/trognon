@@ -15,7 +15,6 @@ use std::{
     time::Duration,
 };
 use trognon_gen::{
-    mistake::Mistake,
     parts::{self, Part},
     program::Program,
     schedule::{Kind, Place, Schedule, Value},
@@ -226,11 +225,6 @@ impl Workshop {
     fn load(&self, schedule: &Schedule, code: &[u8]) -> Result<Pipeline, Trouble> {
         let buffers = glsl::buffers(schedule).len();
         Ok(self.device.pipeline(&glsl::words(code), buffers, 0)?)
-    }
-
-    /// Reads what someone wants calculated.
-    pub fn read(&self, text: &str) -> Result<Program, Mistake> {
-        self.known.read(text)
     }
 
     /// Finds the fastest way to calculate a program on this card. Each part is compiled and

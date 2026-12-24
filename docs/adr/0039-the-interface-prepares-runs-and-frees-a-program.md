@@ -1,6 +1,6 @@
 # 0039. The interface prepares, runs and frees a program
 
-Status: followed, 2026-12-22. A fourth function, for operations and kernels written outside Trognon, is added by [ADR 0041](0041-software-can-add-its-own-operations-and-kernels.md).
+Status: followed, 2026-12-22. A fourth function, for operations and kernels written outside Trognon, is added by [ADR 0041](0041-software-can-add-its-own-operations-and-kernels.md). Its rules on the text of a program, on the order and the names of its values, and on the number of functions are replaced by [ADR 0049](0049-software-builds-a-program-with-functions.md).
 
 ## Decision
 

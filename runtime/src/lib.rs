@@ -1,4 +1,7 @@
-//! The C interface, described in `include/trognon.h` (ADR 0039).
+//! The C interface, described in `include/trognon.h` (ADR 0039, ADR 0049).
+
+mod held;
+mod write;
 
 use std::{
     any::Any,
@@ -11,13 +14,17 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
-use trognon_gen::mistake::{Mistake, MistakeKind, Place};
+use trognon_gen::{
+    mistake::{Mistake, MistakeKind, Place},
+    operation::Operation,
+};
 use trognon_vulkan::{
     Device, Failure, glsl,
     known::Known,
-    runner::{Refusal, Runner},
+    runner::{Runner, Stop},
     workshop::{Trouble, Workshop},
 };
+use write::Writing;
 
 #[repr(C)]
 pub struct Error {
@@ -28,14 +35,15 @@ pub struct Error {
     message: *const c_char,
 }
 
-struct Said {
+#[derive(Debug, Clone)]
+pub(crate) struct Said {
     code: i32,
     place: Place,
     message: String,
 }
 
 impl Said {
-    /// Something that is not in the text.
+    /// Something that is not in a text.
     fn new(code: i32, message: impl Into<String>) -> Said {
         Said {
             code,
@@ -59,20 +67,19 @@ fn code(kind: &MistakeKind) -> i32 {
         NameTaken(_) | GivenTwice(_) => 104,
         UnknownValue { .. } => 105,
         UnknownOperation { .. } => 106,
-        WrongCount { .. } | ChangedTwice { .. } => 107,
-        UnknownNumber { .. } | MissingNumber { .. } => 108,
-        WrongResults { .. } | ChangedName { .. } => 109,
-        WrongType { .. } | WholeNumbers(_) => 110,
-        WrongSize { .. } | Uneven { .. } | WrongPart { .. } | Empty(_) => 111,
-        Replaced(_) => 112,
-        Overwritten(_) => 113,
+        WrongCount { .. } | ChangedTwice { .. } | Needed(_) => 107,
+        UnknownNumber { .. } | MissingNumber { .. } | WrongNumber(_) | TooManyNumbers { .. } => 108,
+        WrongResults { .. } => 109,
+        WrongType { .. } | WholeNumbers(_) | OnlyNumbers(_) | NotScaled(_) => 110,
+        WrongSize { .. } | Uneven { .. } | WrongPart { .. } | Empty(_) | Zero(_) | NotShared(_) => {
+            111
+        }
+        OnlyPart(_) | ChosenTwice(_) | NotRows(_) | NotWhole(_) => 112,
         NothingWanted => 114,
         TooLarge(_) | TooMuchMemory(_) => 115,
-        OtherBeside { .. } => 116,
-        OtherPlace { .. } | OtherRows { .. } => 117,
+        OtherPlace { .. } | OtherRows { .. } | NotGiven(_) | Scales(_) | HasPowers(_) => 117,
         TooDeep => 118,
         NoPrefix(_) => 119,
-        NeverGiven(_) => 201,
         UnknownKernel(_)
         | UnknownName(_)
         | UnknownFeature { .. }
@@ -82,8 +89,12 @@ fn code(kind: &MistakeKind) -> i32 {
         | NoCode(_)
         | NotDescribed { .. }
         | NoOperation => 120,
+        // Only the text of a program can be wrong in these ways, and the interface reads none.
+        ChangedName { .. } | Replaced(_) | Overwritten(_) => FAULT,
     }
 }
+
+const FAULT: i32 = 402;
 
 impl From<Mistake> for Said {
     fn from(mistake: Mistake) -> Said {
@@ -120,7 +131,7 @@ impl From<Trouble> for Said {
                 format!("the compiler `glslang` could not be run: {error}"),
             ),
             Trouble::Refused(refusal) => {
-                Said::new(402, format!("Trognon wrote a wrong kernel: {refusal:?}"))
+                Said::new(FAULT, format!("Trognon wrote a wrong kernel: {refusal:?}"))
             }
             Trouble::Card(failure) => match failure {
                 Failure::NoDevice => {
@@ -136,7 +147,7 @@ impl From<Trouble> for Said {
                 }
                 Failure::DeviceLost => Said::new(
                     307,
-                    "the driver gave up on the graphics card, so its programs have to be prepared again",
+                    "the driver gave up on the graphics card, so its programs have to be freed and written again",
                 ),
                 Failure::Driver(code) => Said::new(
                     305,
@@ -147,20 +158,11 @@ impl From<Trouble> for Said {
     }
 }
 
-impl From<Refusal> for Said {
-    fn from(refusal: Refusal) -> Said {
-        match refusal {
-            Refusal::Mistake(mistake) => mistake.into(),
-            Refusal::Trouble(trouble) => trouble.into(),
-        }
-    }
-}
-
 fn fault(panic: Box<dyn Any + Send>) -> Said {
     let text = panic.downcast_ref::<String>().map(String::as_str);
     let text = text.or(panic.downcast_ref::<&str>().copied());
     Said::new(
-        402,
+        FAULT,
         format!("Trognon has a fault: {}", text.unwrap_or("unknown")),
     )
 }
@@ -188,8 +190,8 @@ fn answer(work: impl FnOnce() -> Result<(), Said>) -> *const Error {
     })
 }
 
-fn missing(name: &str) -> Said {
-    Said::new(401, format!("`{name}` cannot be NULL"))
+fn missing(function: &str, name: &str) -> Said {
+    Said::new(401, format!("{function}: `{name}` cannot be NULL"))
 }
 
 /// Where Trognon keeps what it learned on this machine.
@@ -211,111 +213,222 @@ fn folder() -> Result<PathBuf, Said> {
         })
 }
 
-/// # Safety
-/// `text` ends with a zero, and `beside` was prepared here and not freed.
+/// What the programs that end from now on can use, in the whole process. A program that already
+/// ended keeps what it was made with.
+fn known() -> MutexGuard<'static, Arc<Known>> {
+    static KNOWN: OnceLock<Mutex<Arc<Known>>> = OnceLock::new();
+    unbroken(KNOWN.get_or_init(|| Mutex::new(Known::own())))
+}
+
+/// The operations added from outside. A `trognon_operation` holds a place in this list, from 1.
+fn added() -> MutexGuard<'static, Vec<Arc<Operation>>> {
+    static ADDED: Mutex<Vec<Arc<Operation>>> = Mutex::new(vec![]);
+    unbroken(&ADDED)
+}
+
+/// What these hold is always replaced in one step, so a panic elsewhere cannot leave it half done.
+fn unbroken<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+/// What the software holds, without seeing inside.
+pub struct Program {
+    /// The one that its variables hold.
+    number: u32,
+    /// Nothing before it ends, or when it could not.
+    runner: Option<Runner>,
+}
+
+/// A call that comes too early or too late.
+fn wrong_moment(message: &str) -> Said {
+    Said::new(202, message)
+}
+
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn trognon_prepare(
-    text: *const c_char,
-    beside: *const Runner,
-    program: *mut *mut Runner,
-) -> *const Error {
+pub extern "C" fn trognon_begin_program() -> *mut Program {
+    let begin = || {
+        Box::into_raw(Box::new(Program {
+            number: write::begin(),
+            runner: None,
+        }))
+    };
+    catch_unwind(begin).unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn trognon_mistake() -> *const Error {
+    answer(|| write::mistake().map_or(Ok(()), Err))
+}
+
+/// # Safety
+/// `program` was begun here and not freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trognon_end_program(program: *mut Program) -> *const Error {
     answer(|| {
-        let program = unsafe { program.as_mut() }.ok_or(missing("program"))?;
-        *program = std::ptr::null_mut();
-        if text.is_null() {
-            return Err(missing("text"));
-        }
-        // A byte that is no character becomes one that means nothing, and is told as such.
-        let text = &unsafe { CStr::from_ptr(text) }.to_string_lossy();
-        let beside = unsafe { beside.as_ref() };
-        let known = known().clone();
-        let workshop = match beside {
-            Some(beside) => beside.workshop().knowing(known),
+        let program =
+            unsafe { program.as_mut() }.ok_or(missing("trognon_end_program", "program"))?;
+        let writing = write::end(program.number)?;
+        let Writing { calls, shared, .. } = writing;
+        let named = |kind: MistakeKind| write::said("trognon_end_program", kind);
+        let ended = calls.end().map_err(named)?;
+        let used = known().clone();
+        let workshop = match shared.first() {
+            Some((_, held)) => held.workshop.knowing(used.clone()),
             None => {
-                // A wrong text is told even where no card can run it.
-                known.read(text).map_err(Said::from)?;
                 let device = Device::open().map_err(Trouble::from)?;
-                Workshop::open(device, &folder()?)?.knowing(known)
+                Workshop::open(device, &folder()?)?.knowing(used.clone())
             }
         };
-        let runner = Runner::new(Rc::new(workshop), text, beside);
+        let values = shared.iter().map(|(variable, held)| {
+            // Nothing leaves out what comes from outside.
+            let id = ended.values[*variable].expect("a value that the program gives");
+            (id, held.clone())
+        });
+        let runner = Runner::new(Rc::new(workshop), ended.program, values.collect());
         // The next programs do without it, and the software can add it again once corrected.
-        if let Err(Refusal::Trouble(Trouble::OutsideKernels { names, .. })) = &runner {
-            let mut known = self::known();
-            *known = Arc::new(known.without(names));
+        if let Err(Trouble::OutsideKernels { names, .. }) = &runner {
+            let mut known = known();
+            // Otherwise another thread already changed it, and may have added a corrected kernel.
+            if Arc::ptr_eq(&known, &used) {
+                *known = Arc::new(known.without(names));
+            }
         }
-        *program = Box::into_raw(Box::new(runner?));
+        let runner = runner?;
+        for (variable, id) in ended.values.iter().enumerate() {
+            if let Some(held) = id.and_then(|id| runner.held(id)) {
+                held::add(held::Value::new(program.number, variable), held);
+            }
+        }
+        program.runner = Some(runner);
         Ok(())
     })
 }
 
-/// What the programs prepared from now on can use, in the whole process. A program that is
-/// already prepared keeps what it was made with.
-fn known() -> MutexGuard<'static, Arc<Known>> {
-    static KNOWN: OnceLock<Mutex<Arc<Known>>> = OnceLock::new();
-    let known = KNOWN.get_or_init(|| Mutex::new(Known::own()));
-    // It is replaced in one step, so a panic elsewhere cannot leave it half done.
-    known.lock().unwrap_or_else(|broken| broken.into_inner())
+/// # Safety
+/// `program` was begun here and not freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trognon_run(program: *mut Program) -> *const Error {
+    answer(|| {
+        let program = unsafe { program.as_ref() }.ok_or(missing("trognon_run", "program"))?;
+        let early = "trognon_run: this program did not end without a mistake, so it cannot run";
+        let runner = program.runner.as_ref().ok_or(wrong_moment(early))?;
+        runner.run().map_err(|stop| match stop {
+            Stop::Trouble(trouble) => trouble.into(),
+            Stop::NeverGiven(place) => {
+                let held = runner.given().nth(place).expect("a given value");
+                let (kind, row, rows, _) = held.value.shape();
+                let kind = kind.name();
+                Said::new(
+                    201,
+                    format!(
+                        "trognon_run: a value that the program gives never received any numbers. It is number {} of those that it gives, and holds `{kind}` numbers in {rows} rows of {row}",
+                        place + 1
+                    ),
+                )
+            }
+        })
+    })
+}
+
+/// # Safety
+/// `numbers` leads to all the numbers of the value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trognon_set(value: held::Value, numbers: *const c_void) -> *const Error {
+    answer(|| {
+        let held = held::find(value).filter(|held| held.is_given());
+        let held = held.ok_or(Said::new(
+            105,
+            "trognon_set: this variable does not stand for a value that a program gives, once this program has ended",
+        ))?;
+        if numbers.is_null() {
+            return Err(missing("trognon_set", "numbers"));
+        }
+        held.write(unsafe { std::slice::from_raw_parts(numbers.cast(), held.bytes()) });
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `numbers` has room for all the numbers of the value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trognon_get(value: held::Value, numbers: *mut c_void) -> *const Error {
+    answer(|| {
+        let held = held::find(value).filter(|held| held.is_wanted());
+        let held = held.ok_or(Said::new(
+            105,
+            "trognon_get: this variable does not stand for a result of a program, once this program has ended",
+        ))?;
+        if numbers.is_null() {
+            return Err(missing("trognon_get", "numbers"));
+        }
+        if !held.is_filled() {
+            let early =
+                "trognon_get: this result has no numbers yet, because its program did not run";
+            return Err(Said::new(201, early));
+        }
+        held.read(unsafe { std::slice::from_raw_parts_mut(numbers.cast(), held.bytes()) });
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `program` was begun here and not freed, or is null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trognon_free(program: *mut Program) {
+    if program.is_null() {
+        return;
+    }
+    let free = || {
+        let program = unsafe { Box::from_raw(program) };
+        // A program can be freed before it ends.
+        write::forget(program.number);
+        drop(program.runner);
+        held::clean();
+    };
+    // There is nobody to tell.
+    let _ = catch_unwind(AssertUnwindSafe(free));
+}
+
+/// # Safety
+/// `text` ends with a zero.
+unsafe fn text<'a>(function: &str, text: *const c_char) -> Result<std::borrow::Cow<'a, str>, Said> {
+    if text.is_null() {
+        return Err(missing(function, "text"));
+    }
+    // A byte that is no character becomes one that means nothing, and is told as such.
+    Ok(unsafe { CStr::from_ptr(text) }.to_string_lossy())
 }
 
 /// # Safety
 /// `text` ends with a zero.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn trognon_add(text: *const c_char) -> *const Error {
-    answer(|| {
-        if text.is_null() {
-            return Err(missing("text"));
-        }
-        let text = unsafe { CStr::from_ptr(text) }.to_string_lossy();
-        let mut known = known();
-        *known = Arc::new(known.with(&text)?);
-        Ok(())
-    })
-}
-
-/// # Safety
-/// `program` was prepared here and not freed. The lists have as many pointers as the program
-/// has values, and each pointer that is not null leads to all the numbers of its value.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn trognon_run(
-    program: *mut Runner,
-    given: *const *const c_void,
-    wanted: *const *mut c_void,
+pub unsafe extern "C" fn trognon_add_operation(
+    text: *const c_char,
+    operation: *mut write::Outside,
 ) -> *const Error {
     answer(|| {
-        let program = unsafe { program.as_ref() }.ok_or(missing("program"))?;
-        let given: Vec<Option<&[u8]>> = program
-            .given()
-            .enumerate()
-            .map(|(i, bytes)| unsafe {
-                let start = if given.is_null() {
-                    null()
-                } else {
-                    *given.add(i)
-                };
-                (!start.is_null()).then(|| std::slice::from_raw_parts(start.cast(), bytes))
-            })
-            .collect();
-        program.run(&given)?;
-        // A result can go where a given value came from, which nobody reads any more.
-        for (i, bytes) in program.wanted().enumerate().filter(|_| !wanted.is_null()) {
-            let start = unsafe { *wanted.add(i) };
-            if !start.is_null() {
-                let numbers = unsafe { std::slice::from_raw_parts_mut(start.cast(), bytes) };
-                program.read(i, numbers);
-            }
-        }
+        let place =
+            unsafe { operation.as_mut() }.ok_or(missing("trognon_add_operation", "operation"))?;
+        *place = write::Outside::default();
+        let text = unsafe { self::text("trognon_add_operation", text) }?;
+        let mut known = known();
+        let (new, operation) = known.with_operation(&text)?;
+        let mut added = added();
+        added.push(operation);
+        *known = Arc::new(new);
+        *place = write::Outside::new(added.len());
         Ok(())
     })
 }
 
 /// # Safety
-/// `program` was prepared here and not freed, or is null.
+/// `text` ends with a zero.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn trognon_free(program: *mut Runner) {
-    if !program.is_null() {
-        let free = || drop(unsafe { Box::from_raw(program) });
-        // There is nobody to tell.
-        let _ = catch_unwind(AssertUnwindSafe(free));
-    }
+pub unsafe extern "C" fn trognon_add_kernel(text: *const c_char) -> *const Error {
+    answer(|| {
+        let text = unsafe { self::text("trognon_add_kernel", text) }?;
+        let mut known = known();
+        *known = Arc::new(known.with_kernel(&text)?);
+        Ok(())
+    })
 }

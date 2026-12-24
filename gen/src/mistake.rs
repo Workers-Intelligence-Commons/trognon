@@ -1,6 +1,9 @@
 //! What is wrong with a text, told so that whoever wrote it can correct it (ADR 0039).
 
-use crate::{operation::Shape, schedule::Kind};
+use crate::{
+    operation::Shape,
+    schedule::{Kind, SHARED},
+};
 use std::fmt;
 
 /// Words of a text. Lines and columns count from 1, and columns count characters.
@@ -82,6 +85,10 @@ pub struct Misfit {
 pub enum MistakeKind {
     /// Something else has to stand here.
     Expected(String),
+    /// Numbers that share powers, in a row of this length, which leaves a group that is not whole.
+    NotShared(u32),
+    /// Another value has to stand here.
+    Needed(String),
     /// No language of Trognon uses this character.
     UnknownCharacter(char),
     /// A name with two `_` in a row, or one at its end.
@@ -188,20 +195,40 @@ pub enum MistakeKind {
         name: String,
         row: u32,
     },
-    /// The program beside gives another type or size to the same name.
-    OtherBeside {
-        name: String,
-        beside: Shape,
-        here: Shape,
-    },
     /// The value takes more memory than a card can give to one value.
     TooMuchMemory(String),
-    /// The program runs, and this value never received any numbers.
-    NeverGiven(String),
     /// The line uses a value after a result took its place.
     Replaced(String),
     /// The result takes the place of a value that the same operation reads.
     Overwritten(String),
+    /// The result goes in a value that does not come from outside.
+    NotGiven(String),
+    /// The value holds the powers of another one, so nothing can change it.
+    Scales(String),
+    /// The value is multiplied by powers when it is read, so no result can go in it.
+    HasPowers(String),
+    /// An operation changes only a part of a value.
+    NotWhole(String),
+    /// A call takes a value, and this is only a number.
+    OnlyNumbers(String),
+    /// A call takes a whole value, and this is only a part of one.
+    OnlyPart(String),
+    /// The rows, or the numbers of each row, were chosen already.
+    ChosenTwice(String),
+    /// A result can go in a whole value, or in chosen rows of it.
+    NotRows(String),
+    /// Only numbers of 8 and 4 bits can be multiplied by powers.
+    NotScaled(Kind),
+    /// This size, or this count, has to be above zero.
+    Zero(String),
+    /// A number that is not valid, that is below zero, or that 32 bits cannot hold.
+    WrongNumber(String),
+    /// A call gives more numbers than the operation takes.
+    TooManyNumbers {
+        operation: String,
+        numbers: Vec<String>,
+        found: usize,
+    },
     /// The program wants no result.
     NothingWanted,
     /// Too many operations stand inside one another.
@@ -344,7 +371,11 @@ impl fmt::Display for MistakeKind {
             format!("{} {row} x {rows}{below}", kind.name())
         };
         match self {
-            Expected(what) => write!(f, "{what} is expected here"),
+            Expected(what) | Needed(what) => write!(f, "{what} is expected here"),
+            NotShared(row) => write!(
+                f,
+                "each group of {SHARED} numbers in a row shares a power, so the length of a row has to be a multiple of {SHARED}, but it is {row}"
+            ),
             UnknownCharacter('\u{fffd}') => write!(f, "this is not a character in UTF-8"),
             UnknownCharacter(c) => write!(
                 f,
@@ -484,19 +515,9 @@ impl fmt::Display for MistakeKind {
                 size(needed),
                 size(found)
             ),
-            OtherBeside { name, beside, here } => write!(
-                f,
-                "`{name}` is {} here, but {} in the program beside, and one name stands for one value. Give one of them another name",
-                size(here),
-                size(beside)
-            ),
             TooMuchMemory(name) => write!(
                 f,
                 "`{name}` takes 4 GB or more, which is too much for one value"
-            ),
-            NeverGiven(name) => write!(
-                f,
-                "`{name}` has never received any numbers, so it cannot be left out"
             ),
             Replaced(name) => write!(
                 f,
@@ -505,6 +526,58 @@ impl fmt::Display for MistakeKind {
             Overwritten(name) => write!(
                 f,
                 "this result cannot take the place of `{name}`, because its own calculation reads `{name}`"
+            ),
+            NotGiven(name) => write!(
+                f,
+                "a result can only go in a value that comes from outside, and `{name}` does not"
+            ),
+            Scales(name) => write!(
+                f,
+                "`{name}` holds the powers of another value, so nothing can change it"
+            ),
+            HasPowers(name) => write!(
+                f,
+                "`{name}` is multiplied by powers when it is read, so no result can go in it"
+            ),
+            NotWhole(name) => write!(
+                f,
+                "`{name}` has to be a whole value, because the operation changes it"
+            ),
+            OnlyNumbers(name) => write!(
+                f,
+                "`{name}` is made of numbers alone, and holds no value of the program"
+            ),
+            OnlyPart(name) => write!(
+                f,
+                "`{name}` is only a part of a value. `trognon_stored` makes a value of it"
+            ),
+            ChosenTwice(name) => write!(
+                f,
+                "`{name}` is already a part of a value, chosen in the same way. `trognon_stored` makes a value of it"
+            ),
+            NotRows(name) => write!(
+                f,
+                "`{name}` has to be a whole value, or rows of it that `trognon_rows` chose"
+            ),
+            NotScaled(kind) => write!(
+                f,
+                "only `quarter` and `eighth` numbers can be multiplied by powers, and these are `{}`",
+                kind.name()
+            ),
+            Zero(name) => write!(f, "`{name}` has to be above zero"),
+            WrongNumber(number) => write!(
+                f,
+                "{number} cannot stand here. A number of an operation cannot be below zero, and all numbers have to fit in 32 bits"
+            ),
+            TooManyNumbers {
+                operation,
+                numbers,
+                found,
+            } => write!(
+                f,
+                "`{operation}` takes {} ({}), but {found} are here",
+                count(numbers.len(), "number"),
+                named(numbers)
             ),
             NothingWanted => write!(
                 f,
@@ -526,7 +599,7 @@ impl fmt::Display for MistakeKind {
             ),
             TooDeep => write!(
                 f,
-                "too many operations or signs depend on one another here. Name some results on lines before"
+                "too many operations or signs stand inside one another here"
             ),
             EndlessEach => write!(f, "this `each` never ends"),
             NoPrefix(name) => write!(

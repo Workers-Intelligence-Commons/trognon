@@ -27,6 +27,35 @@ fn every_backend_is_in_the_list() {
     );
 }
 
+/// ADR 0049: software applies each operation with a function of its own.
+#[test]
+fn every_operation_has_a_function() {
+    let header = std::fs::read_to_string(root().join("include/trognon.h")).unwrap();
+    let mut found = vec![];
+    for (name, operation) in operations() {
+        let ports = operation.ports.iter().filter(|p| p.role != Role::Gives);
+        let numbers = operation.numbers.iter().map(|n| &n.0);
+        let takes: Vec<&String> = ports.map(|p| &p.name).chain(numbers).collect();
+        // The names that come before a comma or the end. The examples also call the function.
+        let last = |p: &str| p.split_whitespace().last().unwrap_or_default().to_string();
+        let call = format!(" trognon_{name}(");
+        let mut calls = header.split(&call).skip(1);
+        let is_declared = calls.any(|after| {
+            let inside = after.split(')').next().unwrap();
+            inside
+                .split(',')
+                .map(last)
+                .eq(takes.iter().copied().cloned())
+        });
+        if !is_declared {
+            found.push(format!(
+                "`include/trognon.h` needs a function `trognon_{name}` that takes {takes:?}"
+            ));
+        }
+    }
+    refuse("ADR 0049, operations without their function:", found);
+}
+
 /// ADR 0048: another way to calculate is a setting, unless it uses what some hardware does not
 /// have.
 #[test]

@@ -1,7 +1,7 @@
 //! The backend for all graphics cards, through Vulkan.
 
 use crate::{Backend, Calculation, Folder, Machine, Prepared, not_tested, reference::decoded};
-use std::{rc::Rc, time::Duration};
+use std::{collections::BTreeMap, rc::Rc, time::Duration};
 use trognon_gen::{
     kernel::Kernel,
     parts::Part,
@@ -88,7 +88,8 @@ impl Machine for Card {
     }
 
     fn prepared(&self, text: &str) -> Box<dyn Prepared> {
-        let runner = Runner::new(self.workshop.clone(), text, None);
+        let program = crate::read(text).unwrap_or_else(|mistake| panic!("{mistake}"));
+        let runner = Runner::new(self.workshop.clone(), program, BTreeMap::new());
         Box::new(runner.unwrap_or_else(|e| panic!("{e:?}")))
     }
 }
@@ -115,11 +116,16 @@ impl Calculation for OnCard {
 
 impl Prepared for Runner {
     fn run(&self, given: &[Option<&[u8]>]) {
-        Runner::run(self, given).unwrap();
+        for (held, numbers) in self.given().zip(given) {
+            if let Some(numbers) = numbers {
+                held.write(numbers);
+            }
+        }
+        Runner::run(self).unwrap();
     }
 
     fn read(&self, result: usize, bytes: &mut [u8]) {
-        Runner::read(self, result, bytes);
+        self.wanted().nth(result).unwrap().read(bytes);
     }
 }
 

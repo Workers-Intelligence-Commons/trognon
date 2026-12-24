@@ -54,34 +54,24 @@ impl Known {
         READ.get_or_init(read).clone()
     }
 
-    /// The same with an operation or a kernel from outside, whose text says which one it is.
-    pub fn with(&self, text: &str) -> Result<Known, Mistake> {
+    /// The same with an operation from outside, which comes with it.
+    pub fn with_operation(&self, text: &str) -> Result<(Known, Arc<Operation>), Mistake> {
         let mut known = self.clone();
-        let lines = text.lines().map(|l| l.split('#').next().unwrap());
-        let first = lines.enumerate().find(|l| !l.1.trim().is_empty());
-        let word = first.and_then(|l| l.1.split_whitespace().nth(1));
-        let is_operation = word == Some("operation");
-        if !is_operation && word != Some("kernel") {
-            let place = Place {
-                line: first.map_or(1, |l| l.0 + 1),
-                column: 1,
-                length: first.map_or(0, |l| l.1.trim_end().chars().count()),
-            };
-            let expected = "`trognon operation 1` or `trognon kernel 1`".to_string();
-            return Err(Mistake::new(text, place, MistakeKind::Expected(expected)));
+        let operation = Arc::new(Operation::parse(text)?);
+        let name = operation.name.clone();
+        if !name.contains('.') {
+            return Err(at(text, "operation", &name, MistakeKind::NoPrefix));
         }
-        if is_operation {
-            let operation = Operation::parse(text)?;
-            let name = operation.name.clone();
-            if !name.contains('.') {
-                return Err(at(text, "operation", &name, MistakeKind::NoPrefix));
-            }
-            if known.operations.contains_key(&name) {
-                return Err(at(text, "operation", &name, MistakeKind::NameTaken));
-            }
-            known.operations.insert(name, Arc::new(operation));
-            return Ok(known);
+        if known.operations.contains_key(&name) {
+            return Err(at(text, "operation", &name, MistakeKind::NameTaken));
         }
+        known.operations.insert(name, operation.clone());
+        Ok((known, operation))
+    }
+
+    /// The same with a kernel from outside.
+    pub fn with_kernel(&self, text: &str) -> Result<Known, Mistake> {
+        let mut known = self.clone();
         let kernel = Kernel::parse(text, &self.operations)?;
         if kernel.code.trim().is_empty() {
             return Err(at(text, "kernel", &kernel.name, MistakeKind::NoCode));

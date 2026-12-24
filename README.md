@@ -8,56 +8,53 @@ Trognon can calculate a small language model on a graphics card, as [examples/sm
 
 Each operation has a formula, a plain calculation that is proved to follow it, and an error accepted from a kernel. People write fast kernels for each kind of hardware, however they like. Tests call the kernel and the plain calculation with the same inputs, and the kernel is correct when the results agree within that error.
 
-A program is a text that says which values it gives, which operations it applies and which results it wants. For example, this one adds three weighted streams together, then normalizes each row of the result:
+A program says which values it gives, which operations it applies and which results it wants. Software builds it by calling functions. For example, this one adds three weighted streams together, then normalizes each row of the result:
 
+```c
+trognon_program *program = trognon_begin_program();
+trognon_numbers streams = trognon_give(TROGNON_HALF, 3072, 768);
+trognon_numbers weights = trognon_give(TROGNON_SINGLE, 3, 256);
+trognon_numbers scale = trognon_give(TROGNON_HALF, 3072, 1);
+trognon_numbers result = trognon_rms_norm(trognon_mix(streams, weights), scale, 0.000001, 1);
+trognon_want(result.value);
+const trognon_error *error = trognon_end_program(program);
 ```
-trognon program 1
-give streams half 3072 x 768
-give weights single 3 x 256
-give scale half 3072 x 1
-want result = rms_norm(mix(streams, weights), scale, floor = 0.000001)
-```
 
-Here, `half` and `single` stand for numbers of 16 and 32 bits. Numbers can also have 8 or 4 bits, because many models are published with such weights. Some models, for example DeepSeek V4.1 Flash, also round some of their results to 8 or 4 bits. A size such as `3072 x 768` gives how many numbers a row holds, then how many rows there are.
+Here, `TROGNON_HALF` and `TROGNON_SINGLE` stand for numbers of 16 and 32 bits. Numbers can also have 8 or 4 bits, because many models are published with such weights. Some models, for example DeepSeek V4.1 Flash, also round some of their results to 8 or 4 bits. A size gives how many numbers a row holds, then how many rows there are.
 
-A program can also apply a calculation to each number of a value, such as an activation function. It writes this calculation as a formula, for example `y = x / (1 + exp(-x))`, and Trognon makes the kernel by itself.
+A program can also apply a calculation to each number of a value, such as an activation function. It writes this calculation as a formula, for example `trognon_over(x, trognon_plus(trognon_number(1), trognon_exp(trognon_opposite(x))))` for x / (1 + exp(-x)), and Trognon makes the kernel by itself.
 
-Some models hold many blocks and choose a few of them for each token, which is a piece of text. A program writes this choice with whole numbers that say places. For example, `chosen = choose(scores, among, count = 10)` gives the places of the 10 largest scores of each row, where `among` says how many of the first scores of each row it can choose from. A formula then reads these scores with `scores[chosen]`, and an operation reads the chosen rows of a value with `x[rows chosen]`.
+Some models hold many blocks and choose a few of them for each token, which is a piece of text. A program writes this choice with whole numbers that say places. For example, `trognon_choose(scores, among, 10)` gives the places of the 10 largest scores of each row, where `among` says how many of the first scores of each row it can choose from. `trognon_columns` then reads these scores, and `trognon_rows` reads the chosen rows of a value.
 
 The generator writes the parts that a program can be made of, each one a kernel alone or several kernels joined. Before the program first runs, Trognon compiles the parts that the machine can run and measures them there. It remembers their times, so that the same part is not measured again. Then it chooses the parts that calculate the whole program with the smallest sum of times.
 
 ## Using it from C
 
-The interface has four functions, described in [include/trognon.h](include/trognon.h). In this example, `text` holds the program above, while `given` and `wanted` hold a pointer to the numbers of each value, in the order of the text:
+The functions are described in [include/trognon.h](include/trognon.h), with comments that Doxygen can turn into pages. Once the program above has ended, the software gives numbers to its values, runs it and reads its result with the same variables:
 
 ```c
-trognon_program *program;
-const trognon_error *error = trognon_prepare(text, NULL, &program);
-if (!error) {
-    const void *given[] = {streams, weights, scale};
-    void *wanted[] = {result};
-    error = trognon_run(program, given, wanted);
-}
-if (error) puts(error->message);
+trognon_set(streams.value, streams_numbers);
+trognon_set(weights.value, weights_numbers);
+trognon_set(scale.value, scale_numbers);
+trognon_run(program);
+trognon_get(result.value, result_numbers);
 trognon_free(program);
 ```
 
-When the text holds a mistake, the message shows its place. For example, this is the message when the last line says `stream` instead of `streams`:
+Each function that can fail says why. For example, this is the message when `scale` has 1024 numbers instead of 3072:
 
 ```
-line 5, column 28: no value is named `stream`. Did you mean `streams`?
-  want result = rms_norm(mix(stream, weights), scale, floor = 0.000001)
-                             ^^^^^^
+trognon_rms_norm: `input` has 3072 numbers in a row, so `scale` needs 3072 numbers in a row, but it has 1024
 ```
 
-`cargo build --release` makes the library in `target/release`. To prepare and run a program, the library needs the compiler `glslang` and a graphics card that Vulkan can use.
+`cargo build --release` makes the library in `target/release`. To end and run a program, the library needs the compiler `glslang` and a graphics card that Vulkan can use.
 
-The fourth function, `trognon_add`, adds an operation or a kernel written outside Trognon. The folder [runtime/tests](runtime/tests) holds an example of each, `reverse.operation` and `reverse.kernel`.
+An operation or a kernel written outside Trognon can be added with `trognon_add_operation` and `trognon_add_kernel`. The folder [runtime/tests](runtime/tests) holds an example of each, `reverse.operation` and `reverse.kernel`.
 
 ## Folders
 
 - `spec`: what each operation takes, gives and computes, with its proofs and the error accepted.
-- `gen`: the generator, which reads programs and writes the ways to calculate them, and the rewrites it may apply with their proofs.
+- `gen`: the generator, which builds programs and writes the ways to calculate them, and the rewrites it may apply with their proofs.
 - `backends`: the kernels written by hand, for each kind of hardware, with their tests and measurements.
 - `registry`: how the fastest kernels are found, and what a machine remembers, which is its measurements and its compiled kernels.
 - `runtime`: the code behind the C interface.

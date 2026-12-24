@@ -20,7 +20,7 @@ An operation is described in `spec` by its formula, a plain calculation that is 
 
 For each operation, a text in `spec/operations` says what it takes and what it gives, with the sizes. `gen/src/operation.rs` describes the form of this text.
 
-A program is a text too, and `gen/src/program.rs` describes its form.
+Software builds a program with the functions of `include/trognon.h` ([ADR 0049](docs/adr/0049-software-builds-a-program-with-functions.md)). `gen/src/calls.rs` holds what these functions do, and `gen/src/build.rs` refuses what makes no sense. The tests write programs as texts, and `gen/src/program.rs` describes their form.
 
 A kernel lives in the folder of its backend, in one file. The file starts with what the kernel declares, for example the operation it does, and ends with its code. `gen/src/kernel.rs` describes this form. A kernel does not know where its values come from or where they go, so the same kernel can run alone or joined to others.
 
@@ -38,7 +38,7 @@ Start with `spec`. Without a reference and an accepted error, nothing can tell w
 
 Test the accepted error itself. It has to accept a correct calculation that adds in another order, and refuse calculations with a deliberate mistake.
 
-A new operation also needs its text in `spec/operations` and a line in `OPERATIONS`, in `spec/src/lib.rs`. It also needs its bricks, the same calculation written with the other operations and with formulas, in `tests/tests/bricks.rs`.
+A new operation also needs its text in `spec/operations` and a line in `OPERATIONS`, in `spec/src/lib.rs`. It also needs its bricks, the same calculation written with the other operations and with formulas, in `tests/tests/bricks.rs`. It needs its function in the interface too, in `include/trognon.h` and `runtime/src/write.rs`.
 
 Before writing a kernel, check that neither a formula ([ADR 0040](docs/adr/0040-a-program-writes-calculations-on-each-number-as-formulas.md)) nor a schedule of the existing kernels can give the operation. Trognon keeps as few kernels as it can ([ADR 0030](docs/adr/0030-a-kernel-can-take-longer-to-write-for-fewer-kernels-or-more-speed.md)). When a kernel already does the operation, a faster way becomes a setting of this kernel ([ADR 0048](docs/adr/0048-an-operation-has-one-kernel-and-its-settings-do-the-rest.md)).
 
@@ -54,9 +54,9 @@ Test the kernel joined to others as well as alone, because it can be correct alo
 
 Do not weaken a test without telling the user. A test is weakened when it catches fewer mistakes than before, or different ones, for example when you remove a case, accept a larger error or change a reference. Before the commit, say explicitly what the test no longer catches, and why ([ADR 0045](docs/adr/0045-an-agent-tells-its-user-before-it-weakens-a-test.md)). You can add cases without telling the user.
 
-## The language of programs only grows
+## The interface only grows
 
-Trognon has to read every version of the language of programs that it has ever published, and keep its meaning ([ADR 0037](docs/adr/0037-every-text-says-which-version-of-its-language-it-uses.md)). So never remove a word from a published version, and never change what a published word or operation means. A new word needs a new version of the language.
+Software compiled with one version of Trognon has to work with every later one ([ADR 0011](docs/adr/0011-the-c-interface-stays-the-same-when-the-code-for-the-hardware-changes.md), [ADR 0049](docs/adr/0049-software-builds-a-program-with-functions.md)). So once a version is published, never remove a function of the interface, and never change what a function, an operation or a code of an error means. Trognon promises nothing about the texts of programs, which only its tests use.
 
 ## Decisions are records in `docs/adr`
 

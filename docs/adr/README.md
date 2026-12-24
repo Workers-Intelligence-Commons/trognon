@@ -68,6 +68,7 @@ A new record starts from [template.md](template.md).
 | [0046](0046-nothing-is-added-when-what-exists-can-do-the-work.md) | Nothing is added when what exists can do the work |
 | [0047](0047-a-result-can-be-stored-in-8-or-4-bits.md) | A result can be stored in 8 or 4 bits |
 | [0048](0048-an-operation-has-one-kernel-and-its-settings-do-the-rest.md) | An operation has one kernel, and its settings do the rest |
+| [0049](0049-software-builds-a-program-with-functions.md) | Software builds a program with functions |
 
 ## Open questions
 
