@@ -1,6 +1,6 @@
 //! The references of all the operations, applied to a whole program.
 
-use super::{EXACT, Expected, wide};
+use crate::{EXACT, Expected, wide};
 use std::collections::BTreeMap;
 use trognon_gen::{
     operation::Role,

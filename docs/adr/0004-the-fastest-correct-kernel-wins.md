@@ -1,6 +1,6 @@
 # 0004. The fastest correct kernel wins, however it is written
 
-Status: not yet followed, 2026-12-22.
+Status: not yet followed, 2026-12-22. Its rule that several kernels can do the same operation on the same hardware is replaced by [ADR 0048](0048-an-operation-has-one-kernel-and-its-settings-do-the-rest.md).
 
 ## Decision
 

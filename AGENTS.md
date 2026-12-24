@@ -38,9 +38,9 @@ Start with `spec`. Without a reference and an accepted error, nothing can tell w
 
 Test the accepted error itself. It has to accept a correct calculation that adds in another order, and refuse calculations with a deliberate mistake.
 
-A new operation also needs its text in `spec/operations` and a line in `OPERATIONS`, in `spec/src/lib.rs`.
+A new operation also needs its text in `spec/operations` and a line in `OPERATIONS`, in `spec/src/lib.rs`. It also needs its bricks, the same calculation written with the other operations and with formulas, in `tests/tests/bricks.rs`.
 
-Before writing a kernel, check that neither a formula ([ADR 0040](docs/adr/0040-a-program-writes-calculations-on-each-number-as-formulas.md)) nor a schedule of the existing kernels can give the operation. Trognon keeps as few kernels as it can ([ADR 0030](docs/adr/0030-a-kernel-can-take-longer-to-write-for-fewer-kernels-or-more-speed.md)).
+Before writing a kernel, check that neither a formula ([ADR 0040](docs/adr/0040-a-program-writes-calculations-on-each-number-as-formulas.md)) nor a schedule of the existing kernels can give the operation. Trognon keeps as few kernels as it can ([ADR 0030](docs/adr/0030-a-kernel-can-take-longer-to-write-for-fewer-kernels-or-more-speed.md)). When a kernel already does the operation, a faster way becomes a setting of this kernel ([ADR 0048](docs/adr/0048-an-operation-has-one-kernel-and-its-settings-do-the-rest.md)).
 
 Then write the kernel and declare its pieces, so that Trognon can join it to others. A false declaration can give wrong results without any warning.
 

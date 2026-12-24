@@ -1,16 +1,16 @@
 //! Programs of one operation, with sizes and numbers drawn at random.
 
-use super::{Numbers, Random};
+use crate::{Numbers, Random, operations};
 use trognon_gen::{
     operation::{Operation, Role},
     program::{Program, Rows},
     schedule::{Kind, SHARED},
     text::{Expression, Sizes},
 };
-use trognon_vulkan::known::Known;
 
 /// Draws sizes until the operation accepts them. Gives the text of the program too.
 pub fn draw(operation: &Operation, random: &mut Random, from: &[u32]) -> (String, Program) {
+    let operations = operations();
     for _ in 0..200_000 {
         let mut pick = || from[(random.share() * from.len() as f32) as usize];
         let mut sizes = Sizes::new();
@@ -32,7 +32,7 @@ pub fn draw(operation: &Operation, random: &mut Random, from: &[u32]) -> (String
             }
         }
         if let Some(text) = text(operation, &sizes)
-            && let Ok(program) = Known::own().read(&text)
+            && let Ok(program) = Program::parse(&text, &operations)
         {
             return (text, program);
         }

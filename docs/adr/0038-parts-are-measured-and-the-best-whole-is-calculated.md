@@ -1,6 +1,6 @@
 # 0038. Parts are measured and the best whole is calculated
 
-Status: not yet followed, 2026-12-22.
+Status: not yet followed, 2026-12-22. Its rule that a kernel can be made for some generations of hardware because it is faster is replaced by [ADR 0048](0048-an-operation-has-one-kernel-and-its-settings-do-the-rest.md).
 
 ## Decision
 

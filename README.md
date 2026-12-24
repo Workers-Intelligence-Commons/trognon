@@ -63,7 +63,7 @@ The fourth function, `trognon_add`, adds an operation or a kernel written outsid
 - `runtime`: the code behind the C interface.
 - `include`: the public C interface.
 - `examples`: software that uses Trognon from outside, through the C interface.
-- `tests`: the tests that concern several backends, none yet.
+- `tests`: the tests that every backend has to pass, and what the tests of the backends share.
 - `bench`: the measurements that concern several backends, none yet.
 
 ## Checking the code

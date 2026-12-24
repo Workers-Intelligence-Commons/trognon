@@ -1,0 +1,13 @@
+[package]
+name = "trognon-tests"
+description = "The tests of Trognon that every backend has to pass"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+trognon-gen = { path = "../gen" }
+trognon-spec = { path = "../spec" }
+trognon-vulkan = { path = "../backends/spirv" }

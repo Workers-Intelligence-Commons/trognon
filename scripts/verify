@@ -15,4 +15,5 @@ if [ -n "$unproved" ]; then
     echo "$unproved" >&2
     exit 1
 fi
-CARGO_TARGET_DIR=target/verus exec cargo verus verify --workspace "$@"
+# The package of the tests holds no proof, and uses parts of `spec` that are hidden from Verus.
+CARGO_TARGET_DIR=target/verus exec cargo verus verify --workspace --exclude trognon-tests "$@"

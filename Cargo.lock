@@ -98,12 +98,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "trognon-tests"
+version = "0.0.0"
+dependencies = [
+ "trognon-gen",
+ "trognon-spec",
+ "trognon-vulkan",
+]
+
+[[package]]
 name = "trognon-vulkan"
 version = "0.0.0"
 dependencies = [
  "trognon-gen",
  "trognon-registry",
  "trognon-spec",
+ "trognon-tests",
 ]
 
 [[package]]

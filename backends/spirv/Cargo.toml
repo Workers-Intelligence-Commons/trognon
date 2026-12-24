@@ -11,3 +11,6 @@ publish.workspace = true
 trognon-gen = { path = "../../gen" }
 trognon-registry = { path = "../../registry" }
 trognon-spec = { path = "../../spec" }
+
+[dev-dependencies]
+trognon-tests = { path = "../../tests" }
