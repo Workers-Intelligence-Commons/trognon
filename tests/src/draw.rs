@@ -328,3 +328,10 @@ pub fn of_kinds(
     });
     given.collect()
 }
+
+/// Sizes that the kernels of an operation accept.
+pub fn suited(operation: &Operation, random: &mut Random) -> Vec<Program> {
+    let sizes = [1, 2, 3, 4, 16, 32, 64, 128, 256, 512];
+    let drawn = std::iter::repeat_with(|| draw(operation, random, &sizes).1).take(3000);
+    drawn.collect()
+}

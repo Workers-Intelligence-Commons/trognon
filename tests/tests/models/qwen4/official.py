@@ -25,7 +25,7 @@ from transformers.models.qwen4_moe.modeling_qwen4_moe import (
     create_compression_mask,
 )
 
-sys.path.append(str(Path(__file__).parents[1] / "common"))
+sys.path.append(str(Path(__file__).parents[1]))
 from program import Text, half
 
 WIDTH, STREAMS, SMALL, FLOOR = 32, 4, 16, "0.000001"

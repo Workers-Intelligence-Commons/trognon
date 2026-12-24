@@ -5,10 +5,12 @@
 //! of each backend must be faster than the bricks in a program of the repository.
 
 mod common;
-use common::{Folder, ON_THE_HARDWARE, programs_of_models};
+use common::{ON_THE_HARDWARE, programs_of_models};
 use std::{collections::BTreeMap, time::Duration};
 use trognon_gen::program::Program;
-use trognon_tests::{Machine, Random, backends, operations, reference::reference};
+use trognon_tests::{
+    Machine, Random, on_every_machine_that_says_times, operations, reference::reference,
+};
 
 /// The operations that the others cannot give. Only the owner of the repository adds one here.
 const WITHOUT_BRICKS: [&str; 1] = ["choose"];
@@ -461,11 +463,7 @@ fn kernels_are_faster_than_bricks_somewhere() {
     let programs = programs_of_models();
     let used: Vec<_> = programs.iter().flat_map(|p| &p.1.operations).collect();
     let mut found = vec![];
-    for backend in backends() {
-        let folder = Folder::new(backend.folder());
-        let Some(machine) = backend.open(&folder.0) else {
-            continue;
-        };
+    on_every_machine_that_says_times(|backend, machine| {
         for (name, _, from) in WITH_BRICKS {
             let named = used.iter().filter(|a| a.operation.name == name);
             let cases = named.filter_map(|a| from(&|size| a.sizes[size].parse().unwrap()));
@@ -473,7 +471,7 @@ fn kernels_are_faster_than_bricks_somewhere() {
             let sizes: BTreeMap<String, Bricks> = small.map(|b| (b.sizes.clone(), b)).collect();
             // One size is enough, and the others are not measured.
             let is_faster = sizes.iter().any(|(sizes, bricks)| {
-                let [kernel, together] = times(&*machine, bricks);
+                let [kernel, together] = times(machine, bricks);
                 println!("{name}, {sizes}: {kernel:.1?}, and {together:.1?} with bricks");
                 kernel < together
             });
@@ -481,7 +479,7 @@ fn kernels_are_faster_than_bricks_somewhere() {
                 found.push(format!("`{name}` in `{}`", backend.folder()));
             }
         }
-    }
+    });
     assert!(
         found.is_empty(),
         "ADR 0029: in the programs of the repository, bricks are as fast as {found:?}. Remove the \
@@ -491,9 +489,14 @@ fn kernels_are_faster_than_bricks_somewhere() {
 
 /// How long the operation takes, then its bricks.
 fn times(machine: &dyn Machine, bricks: &Bricks) -> [Duration; 2] {
-    let run = bricks
-        .programs()
-        .map(|program| machine.ready(&program, &bricks.drawn(&program, 1)));
+    let run = bricks.programs().map(|program| {
+        let chosen = machine.chosen(&program).into_iter();
+        let chosen: Vec<_> = chosen.map(|(part, _)| part.schedule).collect();
+        let numbers = bricks.drawn(&program, 1);
+        let names = program.given.iter().map(|id| &program.values[*id].name[..]);
+        let given: Vec<_> = names.zip(numbers.iter().map(|n| &n[..])).collect();
+        machine.ready(&program, &chosen).timed(&given)
+    });
     let mut times = [vec![], vec![]];
     // One after the other, so that what disturbs the hardware disturbs both.
     for _ in 0..15 {

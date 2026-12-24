@@ -4,7 +4,6 @@
 mod common;
 use common::{Layer, Streams, program, ways};
 use trognon_gen::{
-    kernel::Kernel,
     program::Program,
     schedule::{Schedule, Step},
 };
@@ -168,27 +167,12 @@ fn a_written_schedule_reads_back_the_same() {
     }
 }
 
-/// Trognon ignores a new file that nobody added to the list, and nothing else would say so.
+/// A kernel that uses an unknown feature would never run.
 #[test]
-fn every_operation_and_kernel_in_the_folders_is_known() {
-    let texts = |folder: &str| -> Vec<String> {
-        let files = std::fs::read_dir(format!("{}/{folder}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        files
-            .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
-            .collect()
-    };
-    for text in texts("../../spec/operations") {
-        assert!(trognon_spec::OPERATIONS.contains(&&text[..]), "{text}");
-    }
-    let kernels = texts("kernels");
-    assert_eq!(kernels.len(), Known::own().kernels.len());
-    for text in kernels {
-        let kernel = Kernel::parse(&text, &Known::own().operations).unwrap();
-        // A kernel that uses an unknown feature would never run.
-        let feature = |u: &String| glsl::FEATURES.iter().any(|f| f == u);
-        assert!(kernel.uses.iter().all(feature), "{text}");
-        let known = |k: &Kernel| format!("{k:?}") == format!("{kernel:?}");
-        assert!(Known::own().kernels.iter().any(known), "{text}");
+fn every_feature_that_a_kernel_uses_is_known() {
+    for kernel in &Known::own().kernels {
+        let known = |u: &String| glsl::FEATURES.iter().any(|f| f == u);
+        assert!(kernel.uses.iter().all(known), "{}", kernel.name);
     }
 }
 

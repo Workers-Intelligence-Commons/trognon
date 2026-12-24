@@ -1,14 +1,16 @@
 //! The backend for all graphics cards, through Vulkan.
 
-use crate::{Backend, Machine, reference};
-use std::{path::Path, rc::Rc, time::Duration};
+use crate::{Backend, Calculation, Folder, Machine, Prepared, not_tested, reference::decoded};
+use std::{rc::Rc, time::Duration};
 use trognon_gen::{
     kernel::Kernel,
+    parts::Part,
     program::Program,
     schedule::{Kind, Schedule},
 };
 use trognon_vulkan::{
-    Buffer, Device, Launch, Pipeline, Plan, glsl, half, known::Known, workshop::Workshop,
+    Buffer, Device, Launch, Pipeline, Plan, glsl, half, known::Known, runner::Runner,
+    workshop::Workshop,
 };
 
 pub struct Vulkan;
@@ -22,45 +24,102 @@ impl Backend for Vulkan {
         Known::own().kernels.clone()
     }
 
-    fn open(&self, memory: &Path) -> Option<Box<dyn Machine>> {
-        // The times of a processor that imitates a card say nothing of a card.
-        if std::env::var_os("TROGNON_TEST_ON_PROCESSOR").is_some() {
-            return None;
-        }
-        Some(Box::new(Card {
-            workshop: Workshop::open(card(), memory).unwrap(),
-            device: card(),
-        }))
+    fn open(&self, without: &[&str]) -> Box<dyn Machine> {
+        let features = glsl::FEATURES.into_iter();
+        let features: Vec<&str> = features.filter(|f| !without.contains(f)).collect();
+        let folder = Folder::new();
+        Box::new(Card {
+            workshop: Rc::new(Workshop::open(card_with(&features), &folder.0).unwrap()),
+            _folder: folder,
+        })
     }
 }
 
 struct Card {
-    workshop: Workshop,
-    /// The workshop keeps its own, and remembers the time of a program instead of running it again.
-    device: Device,
+    workshop: Rc<Workshop>,
+    /// Removed with the card.
+    _folder: Folder,
 }
 
 /// How often a program runs in a row, because one run is too short to be measured well.
 const REPEATS: usize = 64;
 
 impl Machine for Card {
-    fn has_what_it_uses(&self, kernel: &Kernel) -> bool {
-        let has = |u: &String| self.device.features().contains(&u.as_str());
-        kernel.uses.iter().all(has)
+    fn kernels(&self) -> Vec<Kernel> {
+        let has = |u: &String| self.workshop.device.features().contains(&u.as_str());
+        let mut kernels = Vulkan.kernels();
+        kernels.retain(|k| k.uses.iter().all(has));
+        kernels
     }
 
-    fn chosen(&self, program: &Program) -> Vec<Schedule> {
+    fn says_times(&self) -> bool {
+        // The times of a processor that imitates a card say nothing of a card.
+        std::env::var_os("TROGNON_TEST_ON_PROCESSOR").is_none()
+    }
+
+    fn parts(&self, program: &Program) -> Vec<Part> {
+        let device = &self.workshop.device;
+        let mut parts = glsl::parts(&Known::own(), program, device.features());
+        parts.retain(|part| {
+            let fits =
+                glsl::group_memory(&part.schedule, device.features()) <= device.group_memory();
+            if !fits {
+                let kernels = part.schedule.kernels.iter().map(|k| &k.source[..]);
+                let kernels = kernels.collect::<Vec<_>>().join(" with ");
+                not_tested(&format!(
+                    "`{kernels}` of `spirv` for some sizes: a group of this card has too little memory"
+                ));
+            }
+            fits
+        });
+        parts
+    }
+
+    fn ready(&self, program: &Program, way: &[Schedule]) -> Box<dyn Calculation> {
+        let device = self.workshop.device.clone();
+        let ready = ready(&device, program, way);
+        Box::new(OnCard { device, ready })
+    }
+
+    fn chosen(&self, program: &Program) -> Vec<(Part, Duration)> {
         let prepared = self.workshop.prepare(program).unwrap();
-        let parts = prepared.chosen.iter();
-        parts.map(|p| prepared.parts[*p].schedule.clone()).collect()
+        let part = |p: &usize| (prepared.parts[*p].clone(), prepared.times[*p].unwrap());
+        prepared.chosen.iter().map(part).collect()
     }
 
-    fn ready(&self, program: &Program, given: &[Vec<f32>]) -> Box<dyn Fn() -> Duration> {
-        let names = program.given.iter().map(|id| &program.values[*id].name[..]);
-        let given: Vec<_> = names.zip(given.iter().map(|n| &n[..])).collect();
-        let ready = ready(&self.device, program, &self.chosen(program));
-        let plan = ready.plan(&self.device, &given, REPEATS);
+    fn prepared(&self, text: &str) -> Box<dyn Prepared> {
+        let runner = Runner::new(self.workshop.clone(), text, None);
+        Box::new(runner.unwrap_or_else(|e| panic!("{e:?}")))
+    }
+}
+
+struct OnCard {
+    device: Rc<Device>,
+    ready: Ready,
+}
+
+impl Calculation for OnCard {
+    fn what(&self) -> &str {
+        &self.ready.what
+    }
+
+    fn run(&self, given: &[(&str, &[f32])]) -> Vec<Vec<f32>> {
+        self.ready.run(&self.device, given)
+    }
+
+    fn timed(&self, given: &[(&str, &[f32])]) -> Box<dyn Fn() -> Duration> {
+        let plan = self.ready.plan(&self.device, given, REPEATS);
         Box::new(move || plan.run().unwrap() / REPEATS as u32)
+    }
+}
+
+impl Prepared for Runner {
+    fn run(&self, given: &[Option<&[u8]>]) {
+        Runner::run(self, given).unwrap();
+    }
+
+    fn read(&self, result: usize, bytes: &mut [u8]) {
+        Runner::read(self, result, bytes);
     }
 }
 
@@ -222,18 +281,6 @@ impl Ready {
             })
             .collect();
         device.plan(&launches.repeat(repeats)).unwrap()
-    }
-}
-
-/// The numbers that these codes stand for. A code that holds no number gives an invalid number.
-pub fn decoded(kind: Kind, bytes: &[u8]) -> Vec<f64> {
-    let number = |code| reference::number_of(kind, code).unwrap_or(f64::NAN);
-    match kind {
-        Kind::Eighth => {
-            let two = |b: &u8| [number(b & 15), number(b >> 4)];
-            bytes.iter().flat_map(two).collect()
-        }
-        _ => bytes.iter().map(|b| number(*b)).collect(),
     }
 }
 

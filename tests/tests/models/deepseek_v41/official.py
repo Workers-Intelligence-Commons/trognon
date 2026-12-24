@@ -29,7 +29,7 @@ from pathlib import Path
 
 import torch
 
-sys.path.append(str(Path(__file__).parents[1] / "common"))
+sys.path.append(str(Path(__file__).parents[1]))
 from program import Text, half
 
 WIDTH, STREAMS, VOCABULARY, LENGTH = 32, 4, 64, 64

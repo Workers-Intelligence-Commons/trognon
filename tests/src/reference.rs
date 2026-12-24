@@ -91,6 +91,18 @@ pub fn number_of(kind: Kind, code: u8) -> Option<f64> {
     }
 }
 
+/// The numbers that these codes stand for. A code that holds no number gives an invalid number.
+pub fn decoded(kind: Kind, bytes: &[u8]) -> Vec<f64> {
+    let number = |code| number_of(kind, code).unwrap_or(f64::NAN);
+    match kind {
+        Kind::Eighth => {
+            let two = |b: &u8| [number(b & 15), number(b >> 4)];
+            bytes.iter().flat_map(two).collect()
+        }
+        _ => bytes.iter().map(|b| number(*b)).collect(),
+    }
+}
+
 /// The code of the number of this type that is the nearest to `x`.
 pub fn code_of(kind: Kind, x: f64) -> u8 {
     match kind {

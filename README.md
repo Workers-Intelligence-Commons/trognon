@@ -75,7 +75,7 @@ scripts/verify   # the proofs
 cargo test       # the tests
 ```
 
-The tests of the kernels and of the C interface need the same compiler and the same kind of card as the library. A kernel that needs instructions that the card does not have is not tested. With the variable `TROGNON_TEST_ON_PROCESSOR`, which can be empty, the tests of the kernels run on a processor instead, when its driver for Vulkan is installed. The test of the C interface also needs a C compiler named `cc`.
+The tests of the kernels and of the C interface need the same compiler and the same kind of card as the library. A kernel that needs instructions that the card does not have is not tested. The tests write `NOT TESTED` for everything that they skip on a machine. With the variable `TROGNON_TEST_ON_PROCESSOR`, which can be empty, the tests of the kernels run on a processor instead, when its driver for Vulkan is installed. The test of the C interface also needs a C compiler named `cc`.
 
 ## License
 

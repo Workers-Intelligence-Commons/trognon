@@ -7,15 +7,15 @@
 //! small whole model of DeepSeek V4.1 Flash. For these, the references are compared with the results
 //! of the official code, and Trognon is compared with the references.
 
-mod common;
-use common::reference::{code_of, following, reference};
-use common::*;
 use std::collections::BTreeMap;
 use trognon_gen::{
     program::{Program, View},
     schedule::Kind,
 };
-use trognon_vulkan::{glsl, half, known::Known, runner::Runner, workshop::Workshop};
+use trognon_tests::{
+    Expected, Machine, Random, half, on_every_machine, read,
+    reference::{code_of, decoded, following, reference},
+};
 
 struct Sizes {
     tokens: usize,
@@ -437,7 +437,7 @@ impl Model {
             places: 256,
             count: 48,
         };
-        let read = |text: &str| Known::own().read(text).unwrap();
+        let read = |text: &str| trognon_tests::read(text).unwrap();
         let (l, e, c) = (linear.text(), experts.text(), chosen.text());
         let numbers = [
             linear.numbers(&read(&l), random),
@@ -465,7 +465,7 @@ give tokens whole 1 x {tokens} below {vocabulary}
         );
         let mut lines = String::from("start = table[rows tokens]\n");
         for (i, (layer, numbers)) in self.layers(random).into_iter().enumerate() {
-            let program = Known::own().read(&layer).unwrap();
+            let program = read(&layer).unwrap();
             for (id, numbers) in program.given.iter().zip(numbers) {
                 given.insert(format!("l{i}_{}", program.values[*id].name), numbers);
             }
@@ -581,20 +581,24 @@ fn follows_the_references(
     name: &str,
     text: &str,
     given: impl Fn(&Program, &mut Random) -> Vec<Vec<f32>>,
-    features: &[&str],
+    without: &[&str],
     largest: f64,
 ) {
-    let folder = std::env::temp_dir().join(format!(
-        "trognon-test-{}-{}-{}",
-        std::process::id(),
-        name.replace(' ', "-"),
-        features.concat()
-    ));
+    on_every_machine(without, |machine| {
+        follows_on(machine, name, text, &given, largest)
+    });
+}
+
+fn follows_on(
+    machine: &dyn Machine,
+    name: &str,
+    text: &str,
+    given: &impl Fn(&Program, &mut Random) -> Vec<Vec<f32>>,
+    largest: f64,
+) {
     let mut random = Random(12);
-    let device = card_with(features);
-    let workshop = Workshop::open(device, &folder).unwrap();
-    let runner = Runner::new(workshop.into(), text, None).unwrap_or_else(|e| panic!("{e:?}"));
-    let program = &Known::own().read(text).unwrap();
+    let prepared = machine.prepared(text);
+    let program = &read(text).unwrap();
     let given = given(program, &mut random);
     let kind = |id: &usize| program.values[*id].kind;
     let exact = reference(program, &given, |_, x| x);
@@ -610,12 +614,12 @@ fn follows_the_references(
         .map(|(id, x)| bytes(kind(id), x))
         .collect();
     let pointers: Vec<Option<&[u8]>> = memory.iter().map(|m| Some(&m[..])).collect();
-    runner.run(&pointers).unwrap();
+    prepared.run(&pointers);
     let mut told = BTreeMap::new();
     for (i, id) in program.results.iter().enumerate() {
         let value = &program.values[*id];
         let mut read = vec![0; (value.row * value.rows * value.kind.bits()).div_ceil(8) as usize];
-        runner.read(i, &mut read);
+        prepared.read(i, &mut read);
         let far = distance(&exact[*id], &numbers(value.kind, &read));
         let accepted = 2.0 * distance(&exact[*id], &rounded[*id]);
         assert!(
@@ -626,8 +630,7 @@ fn follows_the_references(
         assert!(accepted < largest, "{}: {accepted}", value.name);
         told.insert(value.name.clone(), format!("{far:.1e} of {accepted:.1e}"));
     }
-    eprintln!("{name} with {features:?}: {told:?}");
-    let _ = std::fs::remove_dir_all(folder);
+    eprintln!("{name}: {told:?}");
 }
 
 /// The most that rounding may move the result of a layer, or of a small whole model. With more,
@@ -637,10 +640,11 @@ const LAYER: f64 = 0.01;
 /// The same for the numbers that are read to calculate a code or to make a choice. The references go
 /// on from each code of Trognon, so fewer rounding errors add up before the next one.
 const BEFORE_A_CODE: f64 = 0.003;
-const ALL: &[&str] = &glsl::FEATURES;
-const NO_MATRICES: &[&str] = &[glsl::TEAMS, glsl::HALVES];
+/// What is left out of the hardware.
+const NOTHING: &[&str] = &[];
+const MATRICES: &[&str] = &["cooperative_matrices"];
 
-fn layer_follows(tokens: usize, features: &[&str]) {
+fn layer_follows(tokens: usize, without: &[&str]) {
     let sizes = Sizes {
         tokens,
         width: 512,
@@ -650,10 +654,10 @@ fn layer_follows(tokens: usize, features: &[&str]) {
     };
     let given = |program: &Program, random: &mut Random| sizes.numbers(program, random);
     let name = format!("layer of {tokens}");
-    follows_the_references(&name, &sizes.text(), given, features, LAYER);
+    follows_the_references(&name, &sizes.text(), given, without, LAYER);
 }
 
-fn experts_follow(tokens: usize, features: &[&str]) {
+fn experts_follow(tokens: usize, without: &[&str]) {
     let sizes = Experts {
         tokens,
         width: 512,
@@ -664,10 +668,10 @@ fn experts_follow(tokens: usize, features: &[&str]) {
     };
     let given = |program: &Program, random: &mut Random| sizes.numbers(program, random);
     let name = format!("experts of {tokens}");
-    follows_the_references(&name, &sizes.text(), given, features, LAYER);
+    follows_the_references(&name, &sizes.text(), given, without, LAYER);
 }
 
-fn chosen_tokens_follow(tokens: usize, features: &[&str]) {
+fn chosen_tokens_follow(tokens: usize, without: &[&str]) {
     let sizes = Chosen {
         tokens,
         width: 512,
@@ -678,46 +682,46 @@ fn chosen_tokens_follow(tokens: usize, features: &[&str]) {
     };
     let given = |program: &Program, random: &mut Random| sizes.numbers(program, random);
     let name = format!("chosen tokens of {tokens}");
-    follows_the_references(&name, &sizes.text(), given, features, LAYER);
+    follows_the_references(&name, &sizes.text(), given, without, LAYER);
 }
 
 #[test]
 fn chosen_tokens_follow_the_references_for_one_token() {
-    chosen_tokens_follow(1, ALL);
+    chosen_tokens_follow(1, NOTHING);
 }
 
 #[test]
 fn chosen_tokens_follow_the_references_without_matrix_instructions() {
-    chosen_tokens_follow(16, NO_MATRICES);
+    chosen_tokens_follow(16, MATRICES);
 }
 
 #[test]
 fn experts_follow_the_references_for_one_token() {
-    experts_follow(1, ALL);
+    experts_follow(1, NOTHING);
 }
 
 #[test]
 fn experts_follow_the_references_without_matrix_instructions() {
-    experts_follow(16, NO_MATRICES);
+    experts_follow(16, MATRICES);
 }
 
 #[test]
 fn a_whole_layer_follows_the_references_for_one_token() {
-    layer_follows(1, ALL);
+    layer_follows(1, NOTHING);
 }
 
 #[test]
 fn a_whole_layer_follows_the_references_for_several_tokens() {
-    layer_follows(16, ALL);
+    layer_follows(16, NOTHING);
 }
 
 /// Many cards have no instructions for matrices, and every operation has to run on them too.
 #[test]
 fn a_whole_layer_follows_the_references_without_matrix_instructions() {
-    layer_follows(16, NO_MATRICES);
+    layer_follows(16, MATRICES);
 }
 
-fn model_follows(tokens: usize, features: &[&str]) {
+fn model_follows(tokens: usize, without: &[&str]) {
     let model = Model {
         tokens,
         width: 512,
@@ -732,19 +736,19 @@ fn model_follows(tokens: usize, features: &[&str]) {
         &format!("model of {tokens}"),
         &text,
         given,
-        features,
+        without,
         4.0 * LAYER,
     );
 }
 
 #[test]
 fn a_whole_model_follows_the_references() {
-    model_follows(1, ALL);
+    model_follows(1, NOTHING);
 }
 
 #[test]
 fn a_whole_model_follows_the_references_for_several_tokens() {
-    model_follows(16, ALL);
+    model_follows(16, NOTHING);
 }
 
 /// The same program with matrices of small numbers. Those of the experts have 4 bits
@@ -841,11 +845,17 @@ impl Together {
 /// A tiny error can change which code is stored or which place is chosen, and then everything after
 /// it. So the test judges each code and each choice that the program wants. To judge what comes
 /// after, the references go on from the codes and the choices of Trognon.
-fn follows_the_official_code(name: &str, features: &[&str]) {
-    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+fn follows_the_official_code(name: &str, without: &[&str]) {
+    on_every_machine(without, |machine| {
+        follows_the_official_code_on(machine, name)
+    });
+}
+
+fn follows_the_official_code_on(machine: &dyn Machine, name: &str) {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/models");
     let file = |end: &str| std::fs::read(folder.join(format!("{name}.{end}"))).unwrap();
     let text = String::from_utf8(file("program")).unwrap();
-    let program = &Known::own().read(&text).unwrap();
+    let program = &read(&text).unwrap();
     let each_run = text.lines().nth(1).unwrap().trim_start_matches("# ");
     let each_run: Vec<&str> = each_run.split(' ').collect();
     let named = |id: usize| &program.values[id].name[..];
@@ -888,14 +898,7 @@ fn follows_the_official_code(name: &str, features: &[&str]) {
         (kind.is_code() || kind == Kind::Whole) && !program.given.contains(id)
     };
 
-    let cache = std::env::temp_dir().join(format!(
-        "trognon-test-{}-{}-{}",
-        std::process::id(),
-        name.replace('/', "-"),
-        features.concat()
-    ));
-    let workshop = Workshop::open(card_with(features), &cache).unwrap();
-    let runner = Runner::new(workshop.into(), &text, None).unwrap_or_else(|e| panic!("{e:?}"));
+    let prepared = machine.prepared(&text);
     // The values that each calculation by the references reads at each run.
     let mut kept: [Vec<Vec<f32>>; 3] = [vec![], vec![], vec![]];
     let (mut outs, mut codes) = (Together::default(), Together::default());
@@ -904,11 +907,11 @@ fn follows_the_official_code(name: &str, features: &[&str]) {
         .zip(wanted.chunks(wanted.len() / runs.len()))
         .enumerate()
     {
-        runner.run(given).unwrap();
+        prepared.run(given);
         let mut got = BTreeMap::new();
         for (i, id) in program.results.iter().enumerate() {
             let mut read = vec![0; size(*id)];
-            runner.read(i, &mut read);
+            prepared.read(i, &mut read);
             got.insert(*id, numbers(program.values[*id].kind, &read));
         }
         let seen: BTreeMap<usize, Vec<f64>> = (got.iter())
@@ -998,51 +1001,50 @@ fn follows_the_official_code(name: &str, features: &[&str]) {
         }
         let far = distance(&all.wanted, &all.got);
         let accepted = 2.0 * distance(&all.wanted, &all.rounded);
-        eprintln!("{name}, {what}, with {features:?}: {far:.1e} of {accepted:.1e}");
+        eprintln!("{name}, {what}: {far:.1e} of {accepted:.1e}");
         assert!(far <= accepted, "{name}, {what}: {far:e} for {accepted:e}");
         assert!(what == "codes" || accepted < LAYER, "{name}: {accepted:e}");
     }
-    let _ = std::fs::remove_dir_all(cache);
 }
 
 #[test]
 fn linear_attention_of_qwen4_follows_the_official_code_for_one_token() {
-    follows_the_official_code("qwen4/linear_1", ALL);
+    follows_the_official_code("qwen4/linear_1", NOTHING);
 }
 
 #[test]
 fn linear_attention_of_qwen4_follows_the_official_code_for_several_tokens() {
-    follows_the_official_code("qwen4/linear_16", ALL);
+    follows_the_official_code("qwen4/linear_16", NOTHING);
 }
 
 #[test]
 fn attention_of_qwen4_follows_the_official_code_for_one_token() {
-    follows_the_official_code("qwen4/chosen_1", ALL);
+    follows_the_official_code("qwen4/chosen_1", NOTHING);
 }
 
 #[test]
 fn attention_of_qwen4_follows_the_official_code_for_several_tokens() {
-    follows_the_official_code("qwen4/chosen_16", ALL);
+    follows_the_official_code("qwen4/chosen_16", NOTHING);
 }
 
 #[test]
 fn a_model_of_qwen4_follows_the_official_code_for_one_token() {
-    follows_the_official_code("qwen4/model_1", ALL);
+    follows_the_official_code("qwen4/model_1", NOTHING);
 }
 
 #[test]
 fn a_model_of_qwen4_follows_the_official_code_for_several_tokens() {
-    follows_the_official_code("qwen4/model_16", ALL);
+    follows_the_official_code("qwen4/model_16", NOTHING);
 }
 
 #[test]
 fn a_model_of_deepseek_v41_follows_the_official_code_for_one_token() {
-    follows_the_official_code("deepseek_v41/model_1", ALL);
+    follows_the_official_code("deepseek_v41/model_1", NOTHING);
 }
 
 #[test]
 fn a_model_of_deepseek_v41_follows_the_official_code_for_several_tokens() {
-    follows_the_official_code("deepseek_v41/model_16", ALL);
+    follows_the_official_code("deepseek_v41/model_16", NOTHING);
 }
 
 /// The time of the layer at its real size, or of another one with BLOCK=experts or BLOCK=chosen. It
@@ -1050,8 +1052,6 @@ fn a_model_of_deepseek_v41_follows_the_official_code_for_several_tokens() {
 #[test]
 #[ignore = "a measurement"]
 fn measure_the_layer() {
-    let folder = std::env::var("FOLDER").unwrap_or("trognon-measure-layer".into());
-    let folder = std::env::temp_dir().join(folder);
     let tokens = std::env::var("TOKENS").map_or(1, |t| t.parse().unwrap());
     let sizes = Sizes {
         tokens,
@@ -1087,41 +1087,27 @@ fn measure_the_layer() {
         Ok(_) => with_small_matrices(&text),
         _ => text,
     };
-    let workshop = Workshop::open(card(), &folder).unwrap();
-    let program = Known::own().read(&text).unwrap();
-    let start = std::time::Instant::now();
-    let parts =
-        trognon_vulkan::glsl::parts(&Known::own(), &program, workshop.device.features()).len();
-    eprintln!(
-        "{} operations, {parts} parts found in {:?}",
-        program.operations.len(),
-        start.elapsed()
-    );
-    let prepared = workshop.prepare(&program).unwrap();
-    eprintln!(
-        "{} measured in {:?}, {:?} expected, {:?} together",
-        prepared.measured,
-        start.elapsed(),
-        prepared.expected,
-        prepared.whole
-    );
-    for part in &prepared.chosen {
-        let names: Vec<_> = prepared.parts[*part]
-            .operations
-            .iter()
-            .map(|o| {
-                let made = program.operations[*o].writes();
-                format!(
-                    "{} -> {}",
-                    program.operations[*o].operation.name,
-                    program.values[*made.last().unwrap()].name
-                )
-            })
-            .collect();
+    let program = read(&text).unwrap();
+    on_every_machine(NOTHING, |machine| {
+        let start = std::time::Instant::now();
+        let parts = machine.parts(&program).len();
+        let count = program.operations.len();
         eprintln!(
-            "{:>10.1?}  {}",
-            prepared.times[*part].unwrap(),
-            names.join(", ")
+            "{count} operations, {parts} parts found in {:?}",
+            start.elapsed()
         );
-    }
+        let chosen = machine.chosen(&program);
+        let expected: std::time::Duration = chosen.iter().map(|c| c.1).sum();
+        eprintln!("prepared in {:?}, {expected:?} expected", start.elapsed());
+        for (part, time) in chosen {
+            let name = |o: &usize| {
+                let applied = &program.operations[*o];
+                let made = applied.writes();
+                let made = &program.values[*made.last().unwrap()].name;
+                format!("{} -> {made}", applied.operation.name)
+            };
+            let names: Vec<_> = part.operations.iter().map(name).collect();
+            eprintln!("{time:>10.1?}  {}", names.join(", "));
+        }
+    });
 }

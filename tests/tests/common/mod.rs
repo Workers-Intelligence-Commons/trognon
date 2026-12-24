@@ -38,23 +38,3 @@ pub fn programs_of_models() -> Vec<(PathBuf, Program)> {
     assert!(!found.is_empty(), "no program in the repository");
     found
 }
-
-/// A folder of its own for what a machine remembers, so that it measures again each time.
-pub struct Folder(pub PathBuf);
-
-impl Folder {
-    pub fn new(name: &str) -> Folder {
-        let test = std::thread::current()
-            .name()
-            .unwrap_or("")
-            .replace(':', "-");
-        let name = format!("trognon-{name}-{test}-{}", std::process::id());
-        Folder(std::env::temp_dir().join(name))
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
