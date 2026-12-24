@@ -2,7 +2,7 @@
 
 Trognon is the compute library of [Workers' Intelligence Commons](https://workers-intelligence-commons.org). It holds the kernels, the functions a graphics card or a processor runs to do the calculations of an AI model. It is made to run them as fast as the hardware allows, on every kind of machine, without depending on anyone else's kernels or kernel compiler.
 
-Trognon cannot run a model yet. It holds the first operations, a generator for small programs, the first kernels for graphics cards and the C interface. Its design is a set of decision records, listed in [docs/adr](docs/adr/README.md) with the questions that are still open.
+Trognon can calculate a small language model on a graphics card, as [examples/smollm2](examples/smollm2/main.c) shows. It holds the first operations, a generator for small programs, the first kernels for graphics cards and the C interface. Its design is a set of decision records, listed in [docs/adr](docs/adr/README.md) with the questions that are still open.
 
 ## How it works
 
@@ -62,6 +62,7 @@ The fourth function, `trognon_add`, adds an operation or a kernel written outsid
 - `registry`: how the fastest kernels are found, and what a machine remembers, which is its measurements and its compiled kernels.
 - `runtime`: the code behind the C interface.
 - `include`: the public C interface.
+- `examples`: software that uses Trognon from outside, through the C interface.
 - `tests`: the tests that concern several backends, none yet.
 - `bench`: the measurements that concern several backends, none yet.
 
