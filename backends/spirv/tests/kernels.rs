@@ -842,10 +842,11 @@ macro_rules! attention {
     ($($name:ident $sizes:expr;)*) => {
         mod attention {
             $(mod $name {
+                use super::super::card;
                 #[test]
-                fn chosen_rows() { super::super::attention_follows($sizes, true) }
+                fn chosen_rows() { super::super::attention_follows(&card(), $sizes, true) }
                 #[test]
-                fn same_rows() { super::super::attention_follows($sizes, false) }
+                fn same_rows() { super::super::attention_follows(&card(), $sizes, false) }
             })*
         }
     };
@@ -853,13 +854,24 @@ macro_rules! attention {
 
 attention! {
     large_heads [16, 256, 40, 12, 3];
+    long_text [3, 64, 1100, 1030, 1];
     many_rows [8, 64, 100, 7, 4];
     one_token [16, 16, 5, 5, 1];
     uneven_sizes [3, 20, 9, 4, 2];
 }
 
-fn attention_follows([heads, key, rows, count, tokens]: [usize; 5], chosen_rows: bool) {
-    let device = card();
+/// Without instructions that add between threads, the threads add through the memory of the group.
+#[test]
+fn attention_follows_without_teams() {
+    let device = card_with(&[glsl::HALVES]);
+    attention_follows(&device, [3, 20, 70, 9, 2], false);
+}
+
+fn attention_follows(
+    device: &Device,
+    [heads, key, rows, count, tokens]: [usize; 5],
+    chosen_rows: bool,
+) {
     let mut random = Random(17);
     {
         let given = format!(
@@ -878,7 +890,7 @@ fn attention_follows([heads, key, rows, count, tokens]: [usize; 5], chosen_rows:
         };
         {
             let program = program(&lines);
-            let ways = all_ways(&device, &program);
+            let ways = all_ways(device, &program);
             let at = |name: &str| {
                 let mut given = program.given.iter();
                 given
@@ -893,7 +905,7 @@ fn attention_follows([heads, key, rows, count, tokens]: [usize; 5], chosen_rows:
                     let limits = [1, rows, most / 2 + 1, most];
                     given[at("among")] = (0..tokens).map(|t| limits[t % 4] as f32).collect();
                     let what = format!("{lines}\n{scores:?} {values:?}");
-                    check(&device, &program, &ways, &what, &given);
+                    check(device, &program, &ways, &what, &given);
                 }
             }
         }

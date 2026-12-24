@@ -1,22 +1,24 @@
 trognon kernel 1
-# Softmax attention. `sharing` threads that follow one another do `heads_here` heads of one token. Of
-# each head, a thread keeps some numbers of the query and of the result. A pack is four numbers.
+# Softmax attention. The threads of a group are shared between `heads_of_group` heads of one token.
+# Those of a head are cut into crews, and each crew reads its own rows. In a crew, `sharing` threads
+# that follow one another share the numbers of a row. A pack is four numbers.
 #
-# The largest score is only known at the end, so each head remembers the largest one so far. The
-# sums are made smaller each time a larger one comes, which gives the same result.
+# The largest score is only known at the end, so each crew remembers the largest one so far. The
+# sums are made smaller each time a larger one comes, which gives the same result. At the end, the
+# sums of the crews are made smaller in the same way, then added.
 #
 # `at_once` rows are read at once, so that a thread does not wait for each row before it asks for the
 # next one.
 
-kernel attention key_packs=key_packs value_packs=value_packs rows=rows heads=heads here=heads_here sharing=sharing at_once=at_once
+kernel attention key_packs=key_packs value_packs=value_packs rows=rows heads=heads sharing=sharing crews=crews at_once=at_once
 does attention
-try sharing 4 16 32
-try heads_here 1 4 16
+try sharing 1 4 16
+try heads_of_group 1 4
 try at_once 1 8
+size crews = 64 / heads_of_group / sharing
 size reach = 4 * sharing
 size key_packs = (key + reach - 1 - (key + reach - 1) % reach) / reach
 size value_packs = (value + reach - 1 - (value + reach - 1) % reach) / reach
-size heads_of_group = 64 / sharing * heads_here
 size parts = (heads + heads_of_group - 1 - (heads + heads_of_group - 1) % heads_of_group) / heads_of_group
 size query_numbers = heads_of_group * key
 size result_numbers = heads_of_group * value
@@ -42,22 +44,26 @@ code
 #else
 #define $few [[dont_unroll]]
 #endif
+shared float $largest_of[64];
+
 void $read(uint token, uint first) {
     uint mine = gl_LocalInvocationIndex % $sharing;
-    first += gl_LocalInvocationIndex / $sharing * $here;
-    vec4 query[$here][$key_packs], sum[$here][$value_packs];
-    float largest[$here], weights[$here];
-    [[unroll]] for (uint h = 0; h < $here; h++) {
-        // The last group can have more threads than its heads need. These threads calculate the
-        // last head again, and their results are not written.
-        uint head = min(first + h, $heads - 1);
-        $few for (uint p = 0; p < $key_packs; p++) query[h][p] = $queries4(token, head, p * $sharing + mine);
-        $few for (uint p = 0; p < $value_packs; p++) sum[h][p] = vec4(0.0);
-        largest[h] = -1.0 / 0.0;
-        weights[h] = 0.0;
-    }
+    uint crew = gl_LocalInvocationIndex / $sharing % $crews;
+    uint head = first + gl_LocalInvocationIndex / ($sharing * $crews);
+    // The last group can have more threads than its heads need. These threads calculate the last
+    // head again, and their results are not written.
+    bool is_needed = head < $heads;
+    head = min(head, $heads - 1);
+
+    vec4 query[$key_packs], sum[$value_packs];
+    $few for (uint p = 0; p < $key_packs; p++) query[p] = $queries4(token, head, p * $sharing + mine);
+    $few for (uint p = 0; p < $value_packs; p++) sum[p] = vec4(0.0);
+    float largest = -1.0 / 0.0, weights = 0.0;
+
+    // All the crews do the same number of rounds, because the threads add numbers together.
     uint many = min($among(token), $rows);
-    $long for (uint start = 0; start < many; start += $at_once) {
+    $long for (uint round = 0; round < many; round += $crews * $at_once) {
+        uint start = round + crew * $at_once;
         vec4 key[$at_once][$key_packs], value[$at_once][$value_packs];
         [[unroll]] for (uint i = 0; i < $at_once; i++) {
             // A row after the last one is read again and counts for nothing.
@@ -65,29 +71,40 @@ void $read(uint token, uint first) {
             $few for (uint p = 0; p < $key_packs; p++) key[i][p] = $keys4(token, row, p * $sharing + mine);
             $few for (uint p = 0; p < $value_packs; p++) value[i][p] = $values4(token, row, p * $sharing + mine);
         }
-        [[unroll]] for (uint h = 0; h < $here; h++) {
-            float score[$at_once];
-            float larger = largest[h];
-            [[unroll]] for (uint i = 0; i < $at_once; i++) {
-                score[i] = 0.0;
-                $few for (uint p = 0; p < $key_packs; p++) score[i] += dot(query[h][p], key[i][p]);
-                score[i] = trognon_add(score[i], $sharing);
-                if (start + i < many) larger = max(larger, score[i]);
-            }
-            float smaller = trognon_exp(largest[h] - larger);
-            $few for (uint p = 0; p < $value_packs; p++) sum[h][p] *= smaller;
-            weights[h] *= smaller;
-            largest[h] = larger;
-            [[unroll]] for (uint i = 0; i < $at_once; i++) {
-                float weight = start + i < many ? trognon_exp(score[i] - larger) : 0.0;
-                $few for (uint p = 0; p < $value_packs; p++) sum[h][p] += weight * value[i][p];
-                weights[h] += weight;
-            }
+        float score[$at_once];
+        float larger = largest;
+        [[unroll]] for (uint i = 0; i < $at_once; i++) {
+            score[i] = 0.0;
+            $few for (uint p = 0; p < $key_packs; p++) score[i] += dot(query[p], key[i][p]);
+            score[i] = trognon_add(score[i], $sharing);
+            if (start + i < many) larger = max(larger, score[i]);
+        }
+        // A crew that has no row yet has no largest score either.
+        float smaller = larger > largest ? trognon_exp(largest - larger) : 1.0;
+        $few for (uint p = 0; p < $value_packs; p++) sum[p] *= smaller;
+        weights *= smaller;
+        largest = larger;
+        [[unroll]] for (uint i = 0; i < $at_once; i++) {
+            float weight = start + i < many ? trognon_exp(score[i] - larger) : 0.0;
+            $few for (uint p = 0; p < $value_packs; p++) sum[p] += weight * value[i][p];
+            weights += weight;
         }
     }
-    [[unroll]] for (uint h = 0; h < $here; h++) {
-        if (first + h >= $heads) break;
-        $few for (uint p = 0; p < $value_packs; p++)
-            $result4_put(token, first + h, p * $sharing + mine, sum[h][p] / weights[h]);
+
+    $largest_of[gl_LocalInvocationIndex] = largest;
+    barrier();
+    uint first_crew = gl_LocalInvocationIndex - crew * $sharing;
+    float larger = largest;
+    [[unroll]] for (uint t = 0; t < $crews; t++) larger = max(larger, $largest_of[first_crew + t * $sharing]);
+    float smaller = larger > largest ? trognon_exp(largest - larger) : 1.0;
+    weights = trognon_add(mine == 0 ? weights * smaller : 0.0, $sharing * $crews);
+    $few for (uint p = 0; p < $value_packs; p++) {
+        // The threads in the same place of each crew have the same numbers of the row.
+        vec4 all = vec4(0.0);
+        [[unroll]] for (uint m = 0; m < $sharing; m++) {
+            vec4 added = trognon_add(mine == m ? sum[p] * smaller : vec4(0.0), $sharing * $crews);
+            if (mine == m) all = added;
+        }
+        if (is_needed && crew == 0) $result4_put(token, head, p * $sharing + mine, all / weights);
     }
 }
