@@ -1,0 +1,23 @@
+embedding half 48 x 64
+queries_0 half 48 x 48
+keys_0 half 48 x 16
+values_0 half 48 x 16
+out_0 half 48 x 48
+gate_0 half 48 x 64
+up_0 half 48 x 64
+down_0 half 64 x 48
+before_attention_0 half 48 x 1
+before_feed_forward_0 half 48 x 1
+queries_1 half 48 x 48
+keys_1 half 48 x 16
+values_1 half 48 x 16
+out_1 half 48 x 48
+gate_1 half 48 x 64
+up_1 half 48 x 64
+down_1 half 64 x 48
+before_attention_1 half 48 x 1
+before_feed_forward_1 half 48 x 1
+end half 48 x 1
+tokens whole 1 x 16 each run
+person whole 1 x 16 each run
+position whole 1 x 16 each run

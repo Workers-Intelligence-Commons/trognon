@@ -1,0 +1,48 @@
+#version 460
+// Each number of the result is the sum of the products of a row of `left` with a row of `right`.
+//
+// A group gives `HEIGHT` rows of `WIDTH` numbers. Each thread does four columns, and threads that follow each other share
+// the terms, as many as it takes for the group to have 64 threads.
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_clustered : require
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint HEIGHT = 1;
+layout(constant_id = 1) const uint WIDTH = 16;
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer From { float at[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer To { float at[]; };
+layout(push_constant) uniform Given { From left, right; To result; uint rows, right_rows, columns, terms, together; } given;
+
+const uint SHARING = 256 / WIDTH;
+
+float add(float x)
+{
+    if (SHARING == 1) return x;
+    if (SHARING == 4) return subgroupClusteredAdd(x, 4);
+    return subgroupClusteredAdd(x, 16);
+}
+
+void main()
+{
+    uint thread = gl_SubgroupInvocationID, share = thread % SHARING;
+    uint row = gl_WorkGroupID.y * HEIGHT, first = row / given.together * given.columns;
+    uint column = gl_WorkGroupID.x * WIDTH + thread / SHARING * 4;
+    float sum[HEIGHT * 4];
+    for (uint i = 0; i < HEIGHT * 4; i++) sum[i] = 0;
+    for (uint t = share; t < (given.terms + 3) / 4; t += SHARING)
+        for (uint c = 0; c < 4; c++) {
+            if (column + c >= given.columns) break;
+            for (uint e = 0; e < 4; e++) {
+                uint term = t * 4 + e;
+                if (term >= given.terms) break;
+                float right = given.right.at[(first + column + c) * given.terms + term];
+                for (uint r = 0; r < HEIGHT; r++) sum[r * 4 + c] += given.left.at[(row + r) * given.terms + term] * right;
+            }
+        }
+    for (uint r = 0; r < HEIGHT; r++)
+        for (uint c = 0; c < 4; c++) {
+            float all = add(sum[r * 4 + c]);
+            if (share == 0 && column + c < given.columns) given.result.at[(row + r) * given.columns + column + c] = all;
+        }
+}

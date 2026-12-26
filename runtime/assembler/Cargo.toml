@@ -1,0 +1,11 @@
+[package]
+name = "trognon-assembler"
+description = "Puts together the pieces that people write for the hardware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+trognon-program = { path = "../program" }

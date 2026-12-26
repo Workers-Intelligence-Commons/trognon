@@ -1,0 +1,67 @@
+//! A kernel gives the results that its description says, on the hardware (ADR 0066).
+
+use trognon_assembler::description::Description;
+use trognon_tests::{
+    compiled,
+    kernels::{Agreed, Case, Judged, Said, agree, all_tests, judge},
+    kernels_of, machines, say,
+};
+
+/// Where the kernels of the tests are, once compiled.
+const FOLDER: &str = concat!(env!("OUT_DIR"), "/kernels");
+
+/// The kernel of the tests that this hardware has, with the cases where both parts of its description agree.
+fn kernel(kind: &str) -> Option<(String, Description, Vec<Case>)> {
+    let folder = format!("{FOLDER}/{kind}/matrix_product");
+    let Ok(text) = std::fs::read_to_string(format!("{folder}/description.toml")) else {
+        say(&format!("NOT TESTED: the kernels of the tests on {kind}, because nobody wrote one for it"));
+        return None;
+    };
+    let read = Description::read(&text, "matrix_product").unwrap_or_else(|x| panic!("{x}"));
+    let Agreed { faults, cases } = agree(&read, 0);
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+    Some((folder, read, cases))
+}
+
+/// The right code is accepted, and the same code with one mistake is refused, each time.
+#[test]
+fn only_a_right_kernel_is_accepted() {
+    for (mut on, hardware) in machines() {
+        let kind = on.facts().iter().find(|x| x.0 == "gpu.interface").unwrap().1.clone();
+        let Some((folder, read, cases)) = kernel(&kind) else { continue };
+        let mut judged = |name: &str| judge(&read, &std::fs::read(format!("{folder}/{name}.{}", compiled(&kind))).unwrap(), &cases, &mut *on, hardware);
+        match judged("code") {
+            Judged::Lacks(what) => {
+                say(&format!("NOT TESTED: matrix_product on {kind}, because this hardware lacks {what}"));
+                continue;
+            }
+            Judged::Done(faults, compared) => {
+                assert!(faults.is_empty() && compared > cases.len(), "\n{}", faults.join("\n"));
+                println!("{compared} launches of the right kernel are right");
+            }
+        }
+        for (k, line) in std::fs::read_to_string(format!("{folder}/mistakes.txt")).unwrap().lines().enumerate() {
+            let mistake = line.split(" | ").next().unwrap();
+            let Judged::Done(faults, _) = judged(&format!("mistake_{k}")) else { unreachable!("the right one ran") };
+            println!("{mistake}:\n  {}", faults.join("\n  "));
+            assert!(!faults.is_empty(), "not seen: {mistake}");
+        }
+    }
+}
+
+/// Every kernel of the project passes every test before it is given out.
+#[test]
+fn every_kernel_of_the_project_is_right() {
+    let mut faults = vec![];
+    for (mut on, hardware) in machines() {
+        let kind = on.facts().iter().find(|x| x.0 == "gpu.interface").unwrap().1.clone();
+        for (name, text, code) in kernels_of(&kind) {
+            let said: Said = all_tests(name, text, code, &mut *on, hardware);
+            if let Some(why) = said.missing {
+                say(&format!("NOT TESTED: the code of a kernel, {kind}/{name}, because {why}"));
+            }
+            faults.extend(said.faults.into_iter().map(|x| format!("{kind}/{name}: {x}")));
+        }
+    }
+    assert!(faults.is_empty(), "\n{}", faults.join("\n"));
+}

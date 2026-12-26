@@ -1,0 +1,433 @@
+//! Looks at a whole program, and finds what is known of each step before any run.
+
+use crate::{
+    Format, Id, Kind, Known, Mistake, One, Program, Range, Set, Size, Step, Two, Writing, Wrong, circles,
+    kind,
+};
+
+pub fn is_along_runs(steps: &[Step], id: Id) -> bool {
+    match steps[id.at()] {
+        Step::Index { limit } => matches!(steps[limit.at()], Step::Runs),
+        Step::Before { index, .. } => is_along_runs(steps, index),
+        _ => false,
+    }
+}
+
+pub fn end(writing: Writing) -> Result<Program, Mistake> {
+    let Writing {
+        steps,
+        places,
+        mistake,
+        ..
+    } = writing;
+    if let Some(mistake) = mistake {
+        return Err(mistake);
+    }
+    let refuse = |i: usize, wrong| {
+        Err(Mistake {
+            place: places[i].clone(),
+            wrong,
+        })
+    };
+    if let Some(i) = steps
+        .iter()
+        .position(|s| matches!(s, Step::Before { next: None, .. }))
+    {
+        return refuse(i, Wrong::NextMissing);
+    }
+    let sizes = sizes(&steps);
+    for (i, step) in steps.iter().enumerate() {
+        if let Some(wrong) = wrong_shape(&steps, step, &sizes) {
+            return refuse(i, wrong);
+        }
+    }
+    if let Some(id) = circles::endless(&steps) {
+        return refuse(id.at(), Wrong::NeverEnds);
+    }
+    let free = free(&steps);
+    let values = values(&steps);
+    for (i, step) in steps.iter().enumerate() {
+        if let Some(wrong) = wrong_table(&steps, step, &free).or_else(|| wrong_value(&steps, step, &sizes, &values)) {
+            return refuse(i, wrong);
+        }
+    }
+    let formats: Vec<_> = steps.iter().zip(&values).map(|(step, x)| format(step, x, &values)).collect();
+    let known = values
+        .into_iter()
+        .zip(sizes)
+        .zip(free)
+        .zip(formats)
+        .map(|(((value, sizes), free), format)| Known {
+            kind: value.kind,
+            format,
+            range: value.range,
+            sizes,
+            free,
+        })
+        .collect();
+    Ok(Program {
+        steps,
+        known,
+        places,
+    })
+}
+
+/// Calculates one thing for each step from those of the steps that it uses, again and again until
+/// nothing changes, because the next value of a recursion comes after it.
+fn settle<T: PartialEq>(steps: &[Step], mut all: Vec<T>, of: impl Fn(&[T], usize) -> T) -> Vec<T> {
+    loop {
+        let mut is_changed = false;
+        for i in 0..steps.len() {
+            let new = of(&all, i);
+            is_changed |= new != all[i];
+            all[i] = new;
+        }
+        if !is_changed {
+            return all;
+        }
+    }
+}
+
+fn sizes(steps: &[Step]) -> Vec<Vec<Size>> {
+    let all = settle(
+        steps,
+        vec![None; steps.len()],
+        |all: &[Option<Vec<Size>>], i| match &steps[i] {
+            Step::Before { next, .. } if is_along_runs(steps, Id(i as u32)) => {
+                next.and_then(|next| {
+                    if next.at() == i {
+                        Some(vec![])
+                    } else {
+                        all[next.at()].clone()
+                    }
+                })
+            }
+            Step::ForAll { indices, .. } => Some(
+                indices
+                    .iter()
+                    .map(|index| match steps[index.at()] {
+                        Step::Index { limit } if matches!(steps[limit.at()], Step::Runs) => {
+                            Size::Endless
+                        }
+                        Step::Index { limit } => Size::Of(limit),
+                        _ => unreachable!("the writing puts only indices here"),
+                    })
+                    .collect(),
+            ),
+            Step::Given { sizes, .. } | Step::Constant { sizes, .. } => {
+                Some(sizes.iter().map(|&x| Size::Of(x)).collect())
+            }
+            Step::Copy { of, .. } => all[of.at()].clone(),
+            Step::Replace { table, by, places } => all[table.at()].clone().or_else(|| {
+                let rest = all[by.at()].iter().flatten().skip(1).copied();
+                Some(places.iter().map(|_| Size::Endless).chain(rest).collect())
+            }),
+            _ => Some(vec![]),
+        },
+    );
+    all.into_iter().map(Option::unwrap_or_default).collect()
+}
+
+fn wrong_shape(steps: &[Step], step: &Step, sizes: &[Vec<Size>]) -> Option<Wrong> {
+    let rank = |x: &Id| sizes[x.at()].len();
+    match step {
+        Step::At { table, places } if rank(table) != places.len() => {
+            return Some(Wrong::WrongPlaces {
+                given: places.len(),
+                needed: rank(table),
+            });
+        }
+        Step::At { places, .. } => places.iter().any(|x| rank(x) > 0),
+        Step::Replace { table, by, places } => {
+            let is_right = rank(by) > 0 && rank(table) + 1 == places.len() + rank(by);
+            return (!is_right).then_some(Wrong::WrongShape);
+        }
+        Step::Before {
+            index,
+            start,
+            next: Some(next),
+        } if is_along_runs(steps, *index) => {
+            let is_right = rank(start) == 0 || rank(start) == rank(next);
+            return (!is_right).then_some(Wrong::NextOfAnotherShape);
+        }
+        Step::Copy { .. } => false,
+        _ => step.uses().iter().any(|x| rank(x) > 0),
+    }
+    .then_some(Wrong::TableAsNumber)
+}
+
+fn free(steps: &[Step]) -> Vec<Vec<Id>> {
+    settle(steps, vec![vec![]; steps.len()], |all: &[Vec<Id>], i| {
+        let mut found: Vec<Id> = vec![];
+        let mut add = |x: Id, without: &[Id]| {
+            found.extend(all[x.at()].iter().filter(|i| !without.contains(i)));
+        };
+        let limit = |index: Id| match steps[index.at()] {
+            Step::Index { limit } => limit,
+            _ => unreachable!("the writing puts only indices here"),
+        };
+        match &steps[i] {
+            Step::Index { limit } if matches!(steps[limit.at()], Step::Runs) => {}
+            Step::Index { .. } => found.push(Id(i as u32)),
+            Step::SizeOf { index } => add(limit(*index), &[]),
+            Step::Last { before } => {
+                if let Step::Before { index, .. } = steps[before.at()] {
+                    add(*before, &[index]);
+                    add(limit(index), &[index]);
+                }
+            }
+            // What was kept does not depend on what the run before had as indices.
+            Step::Before { start, index, .. } if is_along_runs(steps, *index) => add(*start, &[]),
+            Step::ForAll { value, indices } => {
+                add(*value, indices);
+                indices.iter().for_each(|&index| add(limit(index), indices));
+            }
+            step => step.uses().into_iter().for_each(|x| add(x, &[])),
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Value {
+    kind: Kind,
+    range: Range,
+    /// It is calculated only from numbers written in the program, so nobody gave it a format.
+    is_written: bool,
+}
+
+impl Value {
+    fn whole(range: Range) -> Value {
+        Value {
+            kind: Kind::Whole,
+            range,
+            is_written: false,
+        }
+    }
+    fn parts(self) -> (Kind, Range, bool) {
+        (self.kind, self.range, self.is_written)
+    }
+}
+
+fn values(steps: &[Step]) -> Vec<Value> {
+    // None until something is known, which happens only inside a recursion.
+    let all = settle(
+        steps,
+        vec![None; steps.len()],
+        |all: &[Option<Value>], i| {
+            let of = |x: Id| all[x.at()];
+            match &steps[i] {
+                Step::Number(x) if x.is_finite() && *x == x.floor() => Some(Value {
+                    is_written: true,
+                    ..Value::whole(Range::only(*x))
+                }),
+                Step::Number(x) => Some(Value {
+                    kind: Kind::Written,
+                    range: Range::only(*x),
+                    is_written: true,
+                }),
+                Step::AtMost(most) => Some(Value::whole(Range::new(0.0, *most as f64))),
+                Step::Runs => Some(Value::whole(Range::new(0.0, f64::INFINITY))),
+                Step::Index { limit } => {
+                    let limit = of(*limit)?;
+                    Some(Value::whole(Range::new(
+                        0.0,
+                        (limit.range.high - 1.0).max(0.0),
+                    )))
+                }
+                Step::SizeOf { index } => match steps[index.at()] {
+                    Step::Index { limit } => Some(Value {
+                        is_written: false,
+                        ..of(limit)?
+                    }),
+                    _ => unreachable!("the writing puts only indices here"),
+                },
+                Step::One(what, a) => Some(one(*what, of(*a)?)),
+                Step::Two(what, a, b) => Some(two(*what, of(*a)?, of(*b)?)),
+                Step::If { yes, no, .. } => match (of(*yes), of(*no)) {
+                    (Some(a), Some(b)) => Some(either(a, b)),
+                    (a, b) => a.or(b),
+                },
+                Step::Before { start, next, .. } => {
+                    let start = Value {
+                        is_written: false,
+                        ..of(*start)?
+                    };
+                    let Some(next) = next.and_then(of) else {
+                        return Some(start);
+                    };
+                    let mut new = either(start, next);
+                    new.is_written = false;
+                    // A range that still grows after a turn has no limit that we know.
+                    if let Some(old) = of(Id(i as u32)) {
+                        if new.range.low < old.range.low {
+                            new.range.low = f64::NEG_INFINITY;
+                        }
+                        if new.range.high > old.range.high {
+                            new.range.high = f64::INFINITY;
+                        }
+                        new.range = new.range.with(old.range);
+                    }
+                    Some(new)
+                }
+                Step::Last { before: x } | Step::At { table: x, .. } => of(*x),
+                Step::ForAll { value: x, .. } | Step::Copy { of: x, .. } => of(*x),
+                Step::Given { set, .. } | Step::Constant { set, .. } => Some(match set {
+                    Set::Natural => Value::whole(Range::new(0.0, u32::MAX as f64)),
+                    Set::Real(format) => Value {
+                        kind: Kind::Real(*format),
+                        range: Range::ALL,
+                        is_written: false,
+                    },
+                }),
+                Step::Replace { table, by, .. } => match (of(*table), of(*by)) {
+                    (Some(a), Some(b)) => Some(either(a, b)),
+                    (a, b) => a.or(b),
+                },
+            }
+        },
+    );
+    all.into_iter()
+        .map(|x| {
+            x.unwrap_or(Value {
+                kind: Kind::Written,
+                range: Range::ALL,
+                is_written: false,
+            })
+        })
+        .collect()
+}
+
+fn format(step: &Step, x: &Value, values: &[Value]) -> Format {
+    match (step, x.kind) {
+        (Step::Two(Two::Less | Two::Equal, a, b), _) => {
+            kind::result(&[values[a.at()].parts(), values[b.at()].parts()])
+        }
+        (_, Kind::Real(format)) => format,
+        _ => Format::Real32,
+    }
+}
+
+fn either(a: Value, b: Value) -> Value {
+    Value {
+        kind: kind::passing(a.parts(), b.parts()),
+        range: a.range.with(b.range),
+        is_written: a.is_written && b.is_written,
+    }
+}
+
+/// A result that is not whole. Rounding can move it, so nothing is said of its range.
+fn real(all: &[Value]) -> Value {
+    let is_written = all.iter().all(|x| x.is_written);
+    let parts: Vec<_> = all.iter().map(|x| x.parts()).collect();
+    let kind = if is_written {
+        Kind::Written
+    } else {
+        Kind::Real(kind::result(&parts))
+    };
+    Value {
+        kind,
+        range: Range::ALL,
+        is_written,
+    }
+}
+
+fn one(what: One, a: Value) -> Value {
+    match what {
+        One::Floor => Value {
+            kind: Kind::Whole,
+            range: Range::new(a.range.low.floor(), a.range.high.floor()),
+            is_written: a.is_written,
+        },
+        One::Exp | One::Log | One::Sin | One::Cos => real(&[a]),
+    }
+}
+
+fn two(what: Two, a: Value, b: Value) -> Value {
+    let (x, y) = (a.range, b.range);
+    let corners = |f: fn(f64, f64) -> f64| {
+        let all = [
+            f(x.low, y.low),
+            f(x.low, y.high),
+            f(x.high, y.low),
+            f(x.high, y.high),
+        ];
+        if all.iter().any(|x| x.is_nan()) {
+            return Range::ALL;
+        }
+        all.iter()
+            .fold(Range::only(all[0]), |found, &x| found.with(Range::only(x)))
+    };
+    let is_whole = a.kind == Kind::Whole && b.kind == Kind::Whole;
+    let range = match what {
+        Two::Less | Two::Equal => return Value::whole(Range::new(0.0, 1.0)),
+        // The range serves the whole part of the quotient, which is exact.
+        Two::Divide if is_whole && y.low > 0.0 => {
+            return Value {
+                range: corners(|x, y| x / y),
+                ..real(&[a, b])
+            };
+        }
+        _ if !is_whole => return real(&[a, b]),
+        Two::Divide => return real(&[a, b]),
+        Two::Add => corners(|x, y| x + y),
+        Two::Subtract => corners(|x, y| x - y),
+        Two::Multiply => corners(|x, y| x * y),
+    };
+    Value {
+        kind: Kind::Whole,
+        range,
+        is_written: a.is_written && b.is_written,
+    }
+}
+
+fn wrong_table(steps: &[Step], step: &Step, free: &[Vec<Id>]) -> Option<Wrong> {
+    let Step::ForAll { indices, .. } = step else { return None };
+    indices.iter().find_map(|index| {
+        let Step::Index { limit } = steps[index.at()] else { return None };
+        if matches!(steps[limit.at()], Step::Runs) {
+            return Some(Wrong::TableOfAllRuns);
+        }
+        free[limit.at()].iter().any(|x| indices.contains(x)).then_some(Wrong::SizeOfItsOwnIndex)
+    })
+}
+
+fn wrong_value(
+    steps: &[Step],
+    step: &Step,
+    sizes: &[Vec<Size>],
+    values: &[Value],
+) -> Option<Wrong> {
+    let outside = |table: Id, places: &[Id]| {
+        places
+            .iter()
+            .zip(&sizes[table.at()])
+            .find_map(|(place, size)| {
+                let place = values[place.at()].range;
+                let Size::Of(size) = size else { return None };
+                let size = values[size.at()].range.high;
+                // Some of the places can be inside, and a condition can keep the others from being read.
+                (place.low >= size || place.high < 0.0).then_some(Wrong::Outside {
+                    lowest: place.low,
+                    highest: place.high,
+                    size,
+                })
+            })
+    };
+    match step {
+        Step::Index { limit } => {
+            let is_size =
+                values[limit.at()].kind == Kind::Whole || matches!(steps[limit.at()], Step::Runs);
+            (!is_size).then_some(Wrong::NotASize)
+        }
+        Step::At { table, places } | Step::Replace { table, places, .. } => {
+            if places.iter().any(|x| values[x.at()].kind != Kind::Whole) {
+                return Some(Wrong::PlaceNotWhole);
+            }
+            outside(*table, places)
+        }
+        _ => None,
+    }
+}

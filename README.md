@@ -1,78 +1,77 @@
 # Trognon
 
-Trognon is the compute library of [Workers' Intelligence Commons](https://workers-intelligence-commons.org). It holds the kernels, the functions a graphics card or a processor runs to do the calculations of an AI model. It is made to run them as fast as the hardware allows, on every kind of machine, without depending on anyone else's kernels or kernel compiler.
+Trognon is a library that does the calculations of AI models on graphics cards. You write a calculation as maths, and Trognon looks for the fastest way to do it on your machine.
 
-Trognon can calculate a small language model on a graphics card, as [examples/smollm2](examples/smollm2/main.c) shows. It holds the first operations, a generator for small programs, the first kernels for graphics cards and the C interface. Its design is a set of decision records, listed in [docs/adr](docs/adr/README.md) with the questions that are still open.
+Trognon belongs to [Workers' Intelligence Commons](https://workers-intelligence-commons.org).
 
-## How it works
+Trognon is a C header and one library, for Linux and Windows on x86-64. It uses graphics cards through Vulkan or CUDA. It needs the driver of the card and, for Vulkan on Linux, the Vulkan loader, which is the file `libvulkan.so.1`.
 
-Each operation has a formula, a plain calculation that is proved to follow it, and an error accepted from a kernel. People write fast kernels for each kind of hardware, however they like. Tests call the kernel and the plain calculation with the same inputs, and the kernel is correct when the results agree within that error.
+This is a test version. It can calculate whole models, for example Qwen 4 in [examples/qwen4](examples/qwen4/main.c). A kernel is code that a person writes to do a large calculation fast, for example a matrix product. This version has no kernel yet, so large models are slow.
 
-A program says which values it gives, which operations it applies and which results it wants. Software builds it by calling functions. For example, this one adds three weighted streams together, then normalizes each row of the result:
+## Writing a calculation
 
-```c
-trognon_program *program = trognon_begin_program();
-trognon_numbers streams = trognon_give(TROGNON_HALF, 3072, 768);
-trognon_numbers weights = trognon_give(TROGNON_SINGLE, 3, 256);
-trognon_numbers scale = trognon_give(TROGNON_HALF, 3072, 1);
-trognon_numbers result = trognon_rms_norm(trognon_mix(streams, weights), scale, 0.000001, 1);
-trognon_want(result.value);
-const trognon_error *error = trognon_end_program(program);
-```
-
-Here, `TROGNON_HALF` and `TROGNON_SINGLE` stand for numbers of 16 and 32 bits. Numbers can also have 8 or 4 bits, because many models are published with such weights. Some models, for example DeepSeek V4.1 Flash, also round some of their results to 8 or 4 bits. A size gives how many numbers a row holds, then how many rows there are.
-
-A program can also apply a calculation to each number of a value, such as an activation function. It writes this calculation as a formula, for example `trognon_over(x, trognon_plus(trognon_number(1), trognon_exp(trognon_opposite(x))))` for x / (1 + exp(-x)), and Trognon makes the kernel by itself.
-
-Some models hold many blocks and choose a few of them for each token, which is a piece of text. A program writes this choice with whole numbers that say places. For example, `trognon_choose(scores, among, 10)` gives the places of the 10 largest scores of each row, where `among` says how many of the first scores of each row it can choose from. `trognon_columns` then reads these scores, and `trognon_rows` reads the chosen rows of a value.
-
-The generator writes the parts that a program can be made of, each one a kernel alone or several kernels joined. Before the program first runs, Trognon compiles the parts that the machine can run and measures them there. It remembers their times, so that the same part is not measured again. Then it chooses the parts that calculate the whole program with the smallest sum of times.
-
-## Using it from C
-
-The functions are described in [include/trognon.h](include/trognon.h), with comments that Doxygen can turn into pages. Once the program above has ended, the software gives numbers to its values, runs it and reads its result with the same variables:
+A program describes a calculation with three ideas: calculate on numbers, read a number in a table, and calculate a value from the value before it. For example, this program is the product of two matrices of 256 rows and 256 columns:
 
 ```c
-trognon_set(streams.value, streams_numbers);
-trognon_set(weights.value, weights_numbers);
-trognon_set(scale.value, scale_numbers);
-trognon_run(program);
-trognon_get(result.value, result_numbers);
-trognon_free(program);
+#include "trognon.h"
+
+trognon_program *program = trognon_begin();
+trognon_let a = trognon_given(TROGNON_REAL_32, 256, 256);
+trognon_let b = trognon_given(TROGNON_REAL_32, 256, 256);
+trognon_let i = trognon_in(256), j = trognon_in(256), k = trognon_in(256);
+
+trognon_let sum = trognon_before(k, 0);
+trognon_next(sum, trognon_add(sum, trognon_multiply(trognon_at(a, i, k), trognon_at(b, k, j))));
+trognon_let product = trognon_for_all(trognon_last(sum), i, j);
+
+trognon_error error = trognon_end(program);
 ```
 
-Each function that can fail says why. For example, this is the message when `scale` has 1024 numbers instead of 3072:
+The program does not say which kernel to use or where the numbers sit in memory. So at the first run of the program, Trognon measures several ways to calculate it and keeps the fastest one that fits in memory. When the software calls `trognon_write_kernels_cache` before this run, Trognon also writes this choice in a file, so the next start on the same machine does not measure again.
 
+A run gives the numbers and says where to write the result:
+
+```c
+trognon_run *run = trognon_new_run(program);
+trognon_read_from(run, a, a_numbers);
+trognon_read_from(run, b, b_numbers);
+trognon_write_to(run, product, product_numbers);
+error = trognon_start(run);
 ```
-trognon_rms_norm: `input` has 3072 numbers in a row, so `scale` needs 3072 numbers in a row, but it has 1024
-```
 
-`cargo build --release` makes the library in `target/release`. To end and run a program, the library needs the compiler `glslang` and a graphics card that Vulkan can use.
+`trognon_start` returns before the result is there, and `trognon_callback_when_done` calls a function of yours when the run is done.
 
-An operation or a kernel written outside Trognon can be added with `trognon_add_operation` and `trognon_add_kernel`. The folder [runtime/tests](runtime/tests) holds an example of each, `reverse.operation` and `reverse.kernel`.
+[trognon.h](api/include/trognon.h) describes the whole interface, and [tests/programs](tests/programs) holds about fifty calculations written this way, for example attention and convolution.
 
-## Folders
+## Building Trognon
 
-- `spec`: what each operation takes, gives and computes, with its proofs and the error accepted.
-- `gen`: the generator, which builds programs and writes the ways to calculate them, and the rewrites it may apply with their proofs.
-- `backends`: the kernels written by hand, for each kind of hardware, with their tests and measurements.
-- `registry`: how the fastest kernels are found, and what a machine remembers, which is its measurements and its compiled kernels.
-- `runtime`: the code behind the C interface.
-- `include`: the public C interface.
-- `examples`: software that uses Trognon from outside, through the C interface.
-- `tests`: the tests that every backend has to pass, and what the tests of the backends share.
-- `bench`: the measurements that concern several backends, none yet.
-
-## Checking the code
-
-The proofs need [Verus](https://github.com/verus-lang/verus), a tool that proves properties of Rust programs, in the version written in `verus-version`.
+To build Trognon, you need Rust, a C compiler, glslang and NVRTC. The last two compile the code written for Vulkan and for CUDA. [requirements.toml](requirements.toml) gives their versions, and `scripts/tools` downloads the tools of this file into a new folder and prints the variables that point to them:
 
 ```sh
-scripts/verify   # the proofs
-cargo test       # the tests
+eval "$(scripts/tools /path/to/a/new/folder)"
+cargo build --release -p trognon --no-default-features --features vulkan,cuda
 ```
 
-The tests of the kernels and of the C interface need the same compiler and the same kind of card as the library. A kernel that needs instructions that the card does not have is not tested. The tests write `NOT TESTED` for everything that they skip on a machine. With the variable `TROGNON_TEST_ON_PROCESSOR`, which can be empty, the tests of the kernels run on a processor instead, when its driver for Vulkan is installed. The test of the C interface also needs a C compiler named `cc`.
+The library is then in `target/release`.
+
+## Adding a kernel
+
+To add a kernel, you write one folder with its code and a description of what it calculates and how. Trognon finds where the kernel fits in a program, and uses it when it is the fastest. [tests/kernels](tests/kernels) holds an example for each kind of hardware.
+
+The folder of a kernel of the project goes in `kernels`, under its kind of hardware in [backends](backends). Software can also give its own kernel while it runs, with `trognon_add_kernel`. The code of this kernel must already be compiled.
+
+## Changing Trognon
+
+A change to Trognon must respect the decisions in [docs/adr](docs/adr/README.md) and pass these two scripts:
+
+```sh
+scripts/verify   # the checks that need no graphics card
+scripts/test     # the checks that need one
+```
+
+Besides the tools above, `scripts/verify` needs `spirv-val`, which comes with SPIRV-Tools.
+
+`scripts/test` has to pass with Vulkan and with CUDA, on one machine or on several.
 
 ## License
 

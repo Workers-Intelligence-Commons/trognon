@@ -1,14 +1,25 @@
 [workspace]
-members = ["backends/spirv", "gen", "registry", "runtime", "spec", "tests"]
+members = ["api", "backends/cuda", "backends/vulkan", "reference", "release", "runtime/assembler", "runtime/ir", "runtime/plan", "runtime/program", "tests", "tests/checks"]
 resolver = "3"
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/Workers-Intelligence-Commons/trognon"
 publish = false
 
 [workspace.dependencies]
-# The library of Verus, from the same day as the release in `verus-version`.
+# The library of Verus, from the same day as the release in `requirements.toml`.
 vstd = "=0.0.0-2026-12-20-0236"
+
+# The reference calculates with many digits, and the search tries many ways to write a calculation, so their tests are slow
+# without this. Every check of the dev profile stays.
+[profile.dev.package.trognon-reference]
+opt-level = 2
+[profile.dev.package.trognon-ir]
+opt-level = 2
+[profile.dev.package.trognon-assembler]
+opt-level = 2
+[profile.dev.package.trognon-plan]
+opt-level = 2

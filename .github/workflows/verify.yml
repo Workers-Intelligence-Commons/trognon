@@ -1,0 +1,49 @@
+# Runs the checks that need no GPU, and builds the library for each system. Those of
+# `scripts/test` need one, so people run them on their own machines (ADR 0070).
+name: verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04 # The solver of Verus does not start on an older one.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # The checks compare with the last version that was given out.
+          persist-credentials: false
+      - run: sudo apt-get -qq update && sudo apt-get -qq install -y spirv-tools
+      - run: |
+          eval "$(scripts/tools "$RUNNER_TEMP/tools")"
+          scripts/verify
+  build:
+    strategy:
+      matrix:
+        include:
+          # The oldest Linux of GitHub, because the library needs a system at least as recent as the one that builds it.
+          - { system: linux, on: ubuntu-22.04, files: "target/release/libtrognon.so target/release/libtrognon.a" }
+          - { system: windows, on: windows-2022, files: "target/release/trognon.dll target/release/trognon.dll.lib target/release/trognon.lib" }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          eval "$(scripts/tools "$RUNNER_TEMP/tools")"
+          cargo build --release --locked -p trognon --no-default-features --features vulkan,cuda
+          mkdir built
+          cp ${{ matrix.files }} built
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.system }}
+          path: built
+          if-no-files-found: error

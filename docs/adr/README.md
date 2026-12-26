@@ -4,6 +4,8 @@ Each record in this folder holds one decision about Trognon, or one question tha
 
 A decision changes through a new record that replaces the old one. The old record stays, and only its status changes, to name the record that replaces it. An open question is answered the same way, by a new record that holds the decision.
 
+The numbers that are missing below belonged to the first design of Trognon, which was replaced as a whole. Git keeps these records.
+
 ## The status of a record
 
 The status line holds one of these values:
@@ -25,57 +27,36 @@ A new record starts from [template.md](template.md).
 
 | Record | Decision |
 | --- | --- |
-| [0001](0001-the-library-is-named-trognon.md) | The library is named Trognon |
-| [0002](0002-no-library-or-compiler-from-someone-else-decides-what-a-kernel-does.md) | No library or compiler from someone else decides what a kernel does |
-| [0003](0003-trognon-runs-on-every-machine.md) | Trognon runs on every machine |
-| [0004](0004-the-fastest-correct-kernel-wins.md) | The fastest correct kernel wins, however it is written |
-| [0005](0005-every-operation-has-a-formula-and-a-reference-that-runs.md) | Every operation has a formula and a reference that runs. Superseded by 0023 |
-| [0006](0006-trognon-changes-a-calculation-only-when-a-proof-allows-it.md) | Trognon changes a calculation only when a proof allows it. Superseded by 0024 |
-| [0007](0007-a-few-basic-operations-are-enough-for-every-model.md) | A few basic operations are enough for every model |
-| [0008](0008-people-write-the-heavy-calculations-and-trognon-joins-them.md) | People write the heavy calculations, and Trognon joins them |
-| [0009](0009-trognon-joins-operations-by-itself.md) | Trognon joins operations by itself |
-| [0010](0010-each-machine-measures-the-kernels-it-can-run-and-keeps-the-fastest.md) | Each machine measures the kernels it can run and keeps the fastest |
-| [0011](0011-the-c-interface-stays-the-same-when-the-code-for-the-hardware-changes.md) | The C interface stays the same when the code for the hardware changes |
-| [0012](0012-every-kernel-is-compared-with-the-reference.md) | Every kernel is compared with the reference |
-| [0013](0013-one-mode-always-gives-the-same-bits-so-a-calculation-can-be-checked.md) | One mode always gives the same bits, so a calculation can be checked |
+| [0001](0001-the-library-is-named-trognon-and-so-is-what-it-gives.md) | The library is named Trognon, and so is what it gives |
 | [0014](0014-every-compiled-file-that-the-project-gives-out-is-signed.md) | Every compiled file that the project gives out is signed |
-| [0019](0019-the-name-of-a-compiled-file-is-calculated-from-its-content.md) | The name of a compiled file is calculated from its content |
+| [0019](0019-the-name-of-a-compiled-file-is-calculated-from-its-content.md) | The name of a compiled file is calculated from its content. Superseded by 0071 |
 | [0020](0020-anyone-can-make-a-compiled-file-again-and-get-the-same-one.md) | Anyone can make a compiled file again and get the same one |
-| [0022](0022-the-reference-gives-the-result-and-tests-judge-every-kernel-against-it.md) | The reference gives the result, and tests judge every kernel against it |
-| [0023](0023-formulas-references-and-proofs-are-in-rust-and-checked-by-verus.md) | Formulas, references and proofs are in Rust and checked by Verus |
-| [0024](0024-trognon-changes-a-calculation-only-when-verus-has-checked-the-proof.md) | Trognon changes a calculation only when Verus has checked the proof |
-| [0025](0025-the-code-that-writes-the-kernels-is-in-rust.md) | The code that writes the kernels is in Rust |
-| [0026](0026-kernels-are-compiled-before-the-model-runs.md) | Kernels are compiled before the model runs |
-| [0027](0027-a-kernel-is-compiled-once-kept-and-can-be-passed-on.md) | A kernel is compiled once, kept, and can be passed on |
-| [0028](0028-the-kernels-for-all-graphics-cards-come-first-with-vulkan-and-those-for-amd-second.md) | The kernels for all graphics cards come first, with Vulkan, and those for AMD second |
-| [0029](0029-the-interface-names-operations-and-never-kernels.md) | The interface names operations and never kernels |
-| [0030](0030-a-kernel-can-take-longer-to-write-for-fewer-kernels-or-more-speed.md) | A kernel can take longer to write for fewer kernels or more speed |
-| [0031](0031-trognon-joins-kernels-with-a-language-of-its-own.md) | Trognon joins kernels with a language of its own |
-| [0032](0032-a-kernel-says-which-operations-it-does.md) | A kernel says which operations it does |
-| [0033](0033-the-accepted-error-judges-every-result.md) | The accepted error judges every result |
-| [0034](0034-every-kernel-is-measured-before-a-model-first-runs.md) | Every kernel is measured before a model first runs. Superseded by 0038 |
-| [0035](0035-one-language-describes-the-kernels-and-the-schedules.md) | One language describes the kernels and the schedules |
-| [0036](0036-a-program-says-what-it-wants-and-a-schedule-says-how.md) | A program says what it wants and a schedule says how |
-| [0037](0037-every-text-says-which-version-of-its-language-it-uses.md) | Every text says which version of its language it uses |
-| [0038](0038-parts-are-measured-and-the-best-whole-is-calculated.md) | Parts are measured and the best whole is calculated |
-| [0039](0039-the-interface-prepares-runs-and-frees-a-program.md) | The interface prepares, runs and frees a program |
-| [0040](0040-a-program-writes-calculations-on-each-number-as-formulas.md) | A program writes calculations on each number as formulas |
-| [0041](0041-software-can-add-its-own-operations-and-kernels.md) | Software can add its own operations and kernels |
-| [0042](0042-a-program-can-choose-what-it-reads.md) | A program can choose what it reads |
-| [0043](0043-the-memory-of-what-a-model-has-read-has-a-fixed-size.md) | The memory of what a model has read has a fixed size |
-| [0044](0044-a-value-says-how-its-numbers-are-stored.md) | A value says how its numbers are stored |
 | [0045](0045-an-agent-tells-its-user-before-it-weakens-a-test.md) | An agent tells its user before it weakens a test |
-| [0046](0046-nothing-is-added-when-what-exists-can-do-the-work.md) | Nothing is added when what exists can do the work |
-| [0047](0047-a-result-can-be-stored-in-8-or-4-bits.md) | A result can be stored in 8 or 4 bits |
-| [0048](0048-an-operation-has-one-kernel-and-its-settings-do-the-rest.md) | An operation has one kernel, and its settings do the rest |
-| [0049](0049-software-builds-a-program-with-functions.md) | Software builds a program with functions |
+| [0050](0050-three-ideas-are-enough-to-write-a-calculation.md) | Three ideas are enough to write a calculation |
+| [0051](0051-only-a-major-version-can-break-something.md) | Only a major version can break something |
+| [0052](0052-shortcuts-are-a-separate-library-written-with-the-interface.md) | Shortcuts are a separate library written with the interface |
+| [0053](0053-a-mistake-is-an-error-given-as-early-as-possible.md) | A mistake is an error, given as early as possible |
+| [0054](0054-between-two-runs-only-what-the-program-asks-for-is-kept.md) | Between two runs, only what the program asks for is kept |
+| [0055](0055-trognon-is-one-header-and-one-library.md) | Trognon is one header and one library |
+| [0056](0056-the-error-of-the-hardware-says-how-precise-a-result-must-be.md) | The error of the hardware says how precise a result must be |
+| [0057](0057-some-formats-are-for-storing-numbers-and-others-for-calculating.md) | Some formats are for storing numbers and others for calculating |
+| [0058](0058-every-basic-operation-has-code-written-by-hand-on-each-kind-of-hardware.md) | Every basic operation has code written by hand on each kind of hardware |
+| [0059](0059-a-kernel-is-a-folder-with-its-code-and-its-description.md) | A kernel is a folder with its code and its description |
+| [0060](0060-trognon-finds-where-a-kernel-fits-by-solving-an-equation.md) | Trognon finds where a kernel fits by solving an equation |
+| [0061](0061-only-the-code-of-a-kernel-knows-the-code-of-a-kernel.md) | Only the code of a kernel knows the code of a kernel |
+| [0062](0062-trognon-takes-the-fastest-plan-that-fits-in-memory.md) | Trognon takes the fastest plan that fits in memory |
+| [0063](0063-a-proved-check-accepts-every-plan-before-it-runs.md) | A proved check accepts every plan before it runs |
+| [0064](0064-a-long-calculation-is-cut-and-never-refused.md) | A long calculation is cut and never refused |
+| [0065](0065-the-reference-is-the-base-itself-calculated-on-the-processor.md) | The reference is the base itself, calculated on the processor |
+| [0066](0066-kernels-are-tested-before-they-are-given-out.md) | Kernels are tested before they are given out |
+| [0067](0067-everything-that-is-not-the-code-of-a-kernel-is-in-rust.md) | Everything that is not the code of a kernel is in Rust |
+| [0069](0069-software-can-give-its-own-kernels-to-trognon.md) | Software can give its own kernels to Trognon |
+| [0070](0070-a-change-is-accepted-only-when-both-scripts-pass.md) | A change is accepted only when both scripts pass |
+| [0071](0071-the-name-of-what-people-download-says-its-version-and-its-system.md) | The name of what people download says its version and its system |
 
 ## Open questions
 
 | Record | Question |
 | --- | --- |
-| [0015](0015-which-language-is-used-for-the-code-that-writes-the-kernels.md) | Which language is used for the code that writes the kernels? Answered by 0025 |
-| [0016](0016-which-light-calculations-can-trognon-add-to-a-kernel.md) | Which light calculations can Trognon add to a kernel? |
-| [0017](0017-which-hardware-comes-first.md) | Which hardware comes first? Answered by 0028 |
-| [0018](0018-which-sums-can-trognon-join-to-another-kernel-by-itself.md) | Which sums can Trognon join to another kernel by itself? Answered by 0031 |
 | [0021](0021-who-holds-the-signing-keys.md) | Who holds the signing keys, and how? |
+| [0068](0068-how-do-people-add-a-kernel-without-building-trognon-again.md) | How do people add a kernel without building Trognon again? Answered by 0069 |

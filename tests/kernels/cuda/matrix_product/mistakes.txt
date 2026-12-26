@@ -1,0 +1,5 @@
+the last term is forgotten | if (term >= given.terms) break; | if (term + 1 >= given.terms) break;
+a number loses its last bits | + term] * right; | + term] * __int_as_float(__float_as_int(right) & 0xFFFFE000);
+each number is written one place too far | + column + c] = all; | + column + c + 1] = all;
+the first matrix is always read | first = row / given.together * given.columns; | first = 0;
+the threads do not add what they found | float all = add<SHARING>(sum[r * 4 + c]); | float all = sum[r * 4 + c];

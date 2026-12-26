@@ -1,5 +1,0 @@
-trognon operation 1
-# Each row of the result is the same row of the input, from its last number to its first.
-operation lab.reverse
-takes input half width x rows
-gives result half width x rows

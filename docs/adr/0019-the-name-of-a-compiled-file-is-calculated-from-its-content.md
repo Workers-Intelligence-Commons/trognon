@@ -1,6 +1,6 @@
 # 0019. The name of a compiled file is calculated from its content
 
-Status: not yet followed, 2026-12-22.
+Status: superseded by [ADR 0071](0071-the-name-of-what-people-download-says-its-version-and-its-system.md), 2026-12-26.
 
 ## Decision
 

@@ -1,0 +1,48 @@
+//! The solver reads the descriptions of kernels, right and wrong, and speaks for every size (ADR 0066).
+
+use trognon_assembler::description::Description;
+use trognon_tests::solver::solve;
+
+fn text(name: &str) -> String {
+    std::fs::read_to_string(format!("{}/descriptions/{name}/description.toml", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+fn faults(name: &str, text: &str) -> Vec<String> {
+    solve(&Description::read(text, name).unwrap_or_else(|x| panic!("{name}: {x}")))
+}
+
+#[test]
+fn right_descriptions_are_shown_right_for_every_size() {
+    for name in ["matrix_product", "matrix_product_when_cooperative_instructions_are_available", "rms_norm", "mix", "short_convolution", "linear_attention", "attention"] {
+        let start = std::time::Instant::now();
+        let found = faults(name, &text(name));
+        println!("{name}: {:.1} s", start.elapsed().as_secs_f64());
+        assert!(found.is_empty(), "{name}:\n{}", found.join("\n"));
+    }
+}
+
+/// Each of them is wrong only for some sizes: what is right, what takes its place, and what the solver has to say.
+const MISTAKES: [(&str, &str, &str, &str); 12] = [
+    ("matrix_product", r#"["must", "left_over", 0],"#, r#"["must", "left_over", "left_over"],"#, "never be written"),
+    ("matrix_product", r#"["x6", "less", "x5", "columns"],"#, r#"["x6", "less", "x5", "right_rows"],"#, "outside of right"),
+    ("matrix_product", r#"["x8", "less", "term", "terms"],"#, r#"["x8", "less", "term", "right_rows"],"#, "outside of left"),
+    ("matrix_product", r#"["x20", "less", "x19", "columns"],"#, r#"["x20", "less", "x19", "right_rows"],"#, "outside of result"),
+    ("matrix_product", r#"["x18", "same", "share", 0],"#, r#"["x18", "less", "share", 2],"#, "written twice"),
+    ("matrix_product", r#"["count", "tiles_across", "quotient_up", "columns", "width"],"#, r#"["count", "tiles_across", "quotient", "columns", "width"],"#, "never be written"),
+    ("rms_norm", r#"["must", "block_left", 0],"#, r#"["must", "block_left", "block_left"],"#, "never be written"),
+    ("rms_norm", r#"["must", "part_left", 0],"#, r#"["must", "part_left", "part_left"],"#, "outside of sums"),
+    ("matrix_product_when_cooperative_instructions_are_available", r#"["must", "terms_left", 0],"#, r#"["must", "terms_left", "terms_left"],"#, "outside of left"),
+    ("attention", r#"["x10", "less", "i", "key"],"#, r#"["x10", "less", "i", "value"],"#, "outside of queries"),
+    ("attention", r#"["x103", "less", "n", "value"],"#, r#"["x103", "less", "n", "key"],"#, "never be written"),
+    ("attention", r#"["x101", "same", "crew", 0],"#, r#"["x101", "less", "crew", 2],"#, "written twice"),
+];
+
+#[test]
+fn a_description_with_a_mistake_is_refused() {
+    for (name, right, wrong, said) in MISTAKES {
+        let text = text(name);
+        assert_eq!(text.matches(right).count(), 1, "{name}: {right}");
+        let found = faults(name, &text.replace(right, wrong));
+        println!("{wrong}\n  {}", found.join("\n  "));
+        assert!(found.iter().any(|x| x.contains(said)), "{name} with {wrong}: {found:?}");
+    }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "trognon-plan"
+description = "Chooses how a program runs, and runs it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.verus]
+verify = true
+
+[dependencies]
+vstd.workspace = true
+trognon-assembler = { path = "../assembler" }
+trognon-ir = { path = "../ir" }
+trognon-program = { path = "../program" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }

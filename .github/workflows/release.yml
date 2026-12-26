@@ -1,0 +1,35 @@
+# A tag such as v0.1.0 gives out a version: checked, built, packed (ADR 0071) and signed (ADR 0014).
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  # It also builds the library for each system, and this run keeps what was built.
+  verify:
+    uses: ./.github/workflows/verify.yml
+  give:
+    needs: verify
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: built
+      - run: cargo build --quiet --locked -p trognon-release
+      # The key is only in this step, after everything is built.
+      - env:
+          KEY: ${{ secrets.TROGNON_SIGNING_KEY }}
+        run: |
+          trap 'rm -f "$RUNNER_TEMP/key"' EXIT
+          (umask 077 && printf '%s\n' "$KEY" > "$RUNNER_TEMP/key")
+          scripts/release "$GITHUB_REF_NAME" built given "$RUNNER_TEMP/key" > notes.md
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "Trognon $GITHUB_REF_NAME" --notes-file notes.md given/*

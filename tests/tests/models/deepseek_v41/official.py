@@ -1,14 +1,13 @@
 """Calculates a small model of DeepSeek V4.1 Flash with the official code, on random numbers. It
-writes programs of Trognon that take 1 or 16 tokens at each run, the numbers that each program is
-given, and the results of the official code.
+writes the numbers that a program of Trognon is given when it takes 16 tokens at each run, and the
+results of the official code.
 
 It needs torch, and the file `inference/model.py` of commit 314113f8a7dadb388215396ba5fbee2c610a04d6
 of https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash. It writes the files in its own folder:
 
     python official.py MODEL.PY
 
-`model_1` takes 1 token at each run, and `model_16` takes 16. The files have the same form as those
-of the folder `qwen4`.
+The files have the same form as those of the folder `qwen4`.
 
 The calculation is different from the official one in these points:
 
@@ -36,7 +35,7 @@ WIDTH, STREAMS, VOCABULARY, LENGTH = 32, 4, 64, 64
 HEADS, HEAD, TURNING, LOW, PARTS, PART_LOW, WINDOW = 4, 32, 8, 32, 2, 32, 8
 SEARCH_HEADS, SEARCH_HEAD, FOUND, BLOCK, BLOCKS = 4, 32, 4, 4, 3
 EXPERTS, CHOSEN, HIDDEN, LIMIT, SCALE = 8, 2, 32, 0.5, 1.5
-ROUNDS, SMALL, FLOOR = 3, "0.000001", "0.00000000000000000001"
+ROUNDS = 3
 # For each layer, how many tokens become one row of the memory that it reads. 0 is for a layer that
 # reads only the last tokens.
 RATIOS = (0, 2, 2, 1, 1)
@@ -154,14 +153,6 @@ def part(weights, start):
     return {n.removeprefix(start): w for n, w in weights.items() if n.startswith(start)}
 
 
-def total(line, count=STREAMS):
-    return " + ".join(line(i) for i in range(count))
-
-
-def least(x, most):
-    return f"-max(-{x}, -{most})"
-
-
 class Model(Text):
     def __init__(self, tokens):
         super().__init__(tokens, LENGTH)
@@ -249,177 +240,51 @@ class Model(Text):
         self.give("all_blocks", "whole", torch.full((tokens, 1), BLOCKS), BLOCKS + 1)
         self.give("all_experts", "whole", torch.full((tokens, 1), EXPERTS), EXPERTS + 1)
 
-    def codes(self, name, value, format, width=HEAD, group=32):
-        """Adds the lines that divide each group of numbers of `value` by a number that the group
-        shares, and store the results in 8 or 4 bits. `NAME_codes` holds the results, and
-        `NAME_shared` the shared numbers."""
-        largest = lambda all: all[0] if len(all) == 1 else f"max({all[0]}, {largest(all[1:])})"
-        eight = [f"{value}[eight_{width}_{k}]" for k in range(8)]
-        self.lines.append(f"{name}_eight = single({largest([f'{sign}{x}' for x in eight for sign in ['', '-']])})")
-        most = largest([f"{name}_eight[then_{width}_{group}_{k}]" for k in range(group // 8)])
-        # The power of two nearest to `x * 1.5` is the smallest one that is not below `x`.
-        shared = {
-            ("quarter", 32): f"power(max({most}, 0.0001) * 1.5 / 448)",
-            ("eighth", 32): f"power({most} * 1.5 / 6)",
-            ("eighth", 16): f"quarter(max({most}, {6 * 2**-9}) / 6)",
-        }[format, group]
-        self.lines += [
-            f"want {name}_shared = {shared}",
-            f"want {name}_codes = {format}({value} / {name}_shared[shared_{width}_{group}])",
-        ]
-
-    def round(self, value, format, width=HEAD):
-        """Adds the lines that round `value` as the official code does. `VALUE_rounded` holds the
-        rounded numbers."""
-        self.codes(value, value, format, width)
-        self.lines.append(f"{value}_rounded = {value}_codes * {value}_shared[shared_{width}_32]")
-
-    def turn(self, value, other, cosines, sines, sign="+"):
-        return f"{value} * {cosines} {sign} {value}[{other}] * {sines}"
-
-    def mix(self, name, streams, fn, scale, base):
-        """Adds the lines that calculate how much the next block reads of each stream, how much each
-        stream takes of the result of this block, and how much each new stream takes of the old ones.
-        Returns the name of the table that holds these last numbers."""
+    def block(self, name, weights, kind, more=lambda: None):
+        """Gives the values of one block: those that say how much it reads of each stream and how much each
+        new stream takes of the old ones, the scale of what it reads, then those of `more`."""
+        fn, scale, base = (weights[f"hc_{kind}_{w}"] for w in ["fn", "scale", "base"])
         for s in range(STREAMS):
             self.give(f"{name}_fn_{s}", "half", fn[:, s * WIDTH : (s + 1) * WIDTH])
         sizes = torch.tensor([STREAMS, STREAMS, STREAMS**2])
         self.give(f"{name}_scale", "single", scale.repeat_interleave(sizes))
         self.give(f"{name}_base", "single", base)
-        made = total(lambda s: f"matrix_product({streams}_{s}, {name}_fn_{s})")
-        squares = total(lambda s: f"sum({streams}_{s} * {streams}_{s})")
-        self.lines += [
-            f"{name}_all = single(({made}) / sqrt(({squares}) / {STREAMS * WIDTH} + {FLOOR}) * {name}_scale + {name}_base)",
-            f"{name}_reads = single(1 / (1 + exp(-{name}_all[0 to {STREAMS}])) + {SMALL})",
-            f"{name}_takes = single(2 / (1 + exp(-{name}_all[{STREAMS} to {2 * STREAMS}])))",
-        ]
-        own = f"{name}_all[{2 * STREAMS} to {(2 + STREAMS) * STREAMS}]"
-        self.lines.append(
-            f"{name}_table_0 = single(1 / ({total(lambda k: f'exp({name}_all[first_{k}] - {own})')}) + {SMALL})"
-        )
-        sides = ["down"] + ["across", "down"] * (ROUNDS - 1)
-        for i, side in enumerate(sides):
-            old = f"{name}_table_{i}"
-            self.lines.append(
-                f"{name}_table_{i + 1} = single({old} / ({total(lambda k: f'{old}[{side}_{k}]')} + {SMALL}))"
-            )
-        return f"{name}_table_{len(sides)}"
-
-    def block(self, name, streams, weights, kind, reads, calculate):
-        """Adds the lines of one block: what it reads of the streams, its calculation, and the new
-        streams. `reads` names how much it reads of each stream, which the block before calculated.
-        The first block has none and reads only the first stream. Returns the name that the next
-        block takes as `reads`."""
-        table = self.mix(name, streams, *(weights[f"hc_{kind}_{w}"] for w in ["fn", "scale", "base"]))
         self.give(f"{name}_norm", "half", weights[f"{kind}_norm.weight"])
-        inside = f"{streams}_0" if reads is None else total(lambda s: f"{reads}[{s} to {s + 1}] * {streams}_{s}")
-        self.lines.append(f"{name}_mixed = {inside}")
-        self.lines.append(f"{name}_in = rms_norm({name}_mixed, {name}_norm, floor = {FLOOR})")
-        calculate(name)
-        for k in range(STREAMS):
-            old = total(lambda j: f"{table}[{j * STREAMS + k} to {j * STREAMS + k + 1}] * {streams}_{j}")
-            self.lines.append(f"{name}_{k} = {name}_takes[{k} to {k + 1}] * {name}_out + {old}")
-        return f"{name}_reads"
+        more()
 
-    def tables(self, name, streams, weights, features):
-        """Adds the lines that change each stream with the rows of the tables. The program does not
-        read the tables. It is given their rows as `features`."""
+    def tables(self, weights, features):
+        """The program does not read the tables. It is given their rows as `features`."""
         self.give("features", "half", lambda r: features[self.now(r)])
         self.give("to_value", "half", weights["wkv.weight"][STREAMS * WIDTH :])
-        self.round("features", "quarter")
-        self.lines.append("value = matrix_product(features_rounded, to_value)")
         for s in range(STREAMS):
             self.give(f"to_key_{s}", "half", weights["wkv.weight"][s * WIDTH : (s + 1) * WIDTH])
             self.give(f"query_scale_{s}", "half", weights["q_weight"][s])
             self.give(f"key_scale_{s}", "half", weights["k_weight"][s])
-            size = f"max(match_{s}, -match_{s})"
-            self.lines += [
-                f"match_{s} = single(sum(rms_norm(matrix_product(features_rounded, to_key_{s}), key_scale_{s}, floor = {FLOOR}) * rms_norm({streams}_{s}, query_scale_{s}, floor = {FLOOR})) / {WIDTH ** 0.5})",
-                f"root_{s} = single(match_{s} / max({size}, 0.000000000000000000000000000001) * sqrt(max({size}, {SMALL})))",
-                f"{name}_{s} = {streams}_{s} + value / (1 + exp(-root_{s}))",
-            ]
 
-    def memory(self, name, i, w):
-        """Adds the lines that write the memory of layer `i`, which the layers after it can read too.
+    def memory(self, i, w):
+        """Gives the memory of layer `i`, still empty, which the layers after it can read too.
         Every `ratio` tokens become one row in `memory`, stored in 4 bits, with its shared numbers in
         `memory_shared`. They also become one row in `found`, which is used to search the memory."""
         ratio, size = RATIOS[i], LENGTH // RATIOS[i]
         self.give(f"to_row_{i}", "half", w["compressor.wkv.weight"])
         self.give(f"row_scale_{i}", "half", w["compressor.norm.weight"])
-        made = f"matrix_product({name}_in, to_row_{i})"
         if ratio > 1:
             self.give(f"to_share_{i}", "half", w["compressor.wgate.weight"])
             self.give(f"raw_{i}", "half", torch.zeros(LENGTH, HEAD))
             self.give(f"shares_{i}", "half", torch.zeros(LENGTH, HEAD))
-            self.lines += [
-                f"raw_{i}[rows token_rows] = {made}",
-                f"shares_{i}[rows token_rows] = matrix_product({name}_in, to_share_{i})",
-            ]
-            of = lambda value, k: f"{value}_{i}[rows member_{ratio}_{k}]"
-            share = lambda k: total(lambda m: f"exp({of('shares', m)} - {of('shares', k)})", ratio)
-            self.lines.append(f"together_{i} = {total(lambda k: f'{of('raw', k)} / ({share(k)})', ratio)}")
-            made = f"together_{i}"
-        turned = lambda x: self.turn(x, "other", f"row_cosines_{ratio}", f"row_sines_{ratio}")
         self.give(f"to_found_{i}", "half", w["indexer.wk.weight"])
         self.give(f"found_scale_{i}", "half", w["indexer.k_norm.weight"])
         self.give(f"memory_{i}", "eighth", torch.zeros(size, HEAD))
         self.give(f"memory_shared_{i}", "quarter", torch.zeros(size, HEAD // 16))
         self.give(f"found_{i}", "half", torch.zeros(size, SEARCH_HEAD))
-        self.lines += [
-            f"row_{i} = rms_norm({made}, row_scale_{i}, floor = {FLOOR})",
-            f"new_found_{i} = rms_norm(matrix_product(row_{i}, to_found_{i}), found_scale_{i}, floor = {FLOOR})",
-            f"turned_found_{i} = {turned(f'new_found_{i}')}",
-            f"turned_row_{i} = {turned(f'row_{i}')}",
-        ]
-        self.round(f"turned_found_{i}", "eighth")
-        self.codes(f"turned_row_{i}", f"turned_row_{i}", "eighth", group=16)
-        self.lines += [
-            f"found_{i}[rows new_rows_{ratio}] = turned_found_{i}_rounded * 1",
-            f"memory_{i}[rows new_rows_{ratio}] = eighth(turned_row_{i}_codes)",
-            f"memory_shared_{i}[rows new_rows_{ratio}] = quarter(turned_row_{i}_shared)",
-        ]
 
-    def search(self, name, i, w):
-        """Adds the lines that choose, for each token, the `FOUND` rows of the memory with the largest
-        scores, and copy them into `near`."""
-        ratio, tokens = RATIOS[i], self.tokens
-        source = max(m for m in MEMORY_LAYERS if m <= i)
+    def search(self, i, w):
+        """Gives what serves to choose, for each token, the `FOUND` rows of the memory with the largest scores."""
         self.give(f"to_search_{i}", "half", w["indexer.wq_b.weight"])
         self.give(f"to_weights_{i}", "half", w["indexer.weights_proj.weight"])
-        repeated = lambda x: f"{x}[rows repeated {SEARCH_HEADS}]"
-        turned = self.turn(f"search_{i}", "other", repeated("cosines_far"), repeated("sines_far"))
-        self.lines += [
-            f"search_{i} = matrix_product({repeated(f'{name}_low_rounded')}, to_search_{i}[rows search_heads by {SEARCH_HEAD}], matrices = {SEARCH_HEADS * tokens})",
-            f"turned_search_{i} = {turned}",
-        ]
-        self.round(f"turned_search_{i}", "eighth")
-        self.lines += [
-            f"weights_{i} = single(matrix_product({name}_in, to_weights_{i}) / {(SEARCH_HEADS * SEARCH_HEAD) ** 0.5})",
-            f"scores_{i} = mix(max(0, matrix_product(turned_search_{i}_rounded, found_{source})), weights_{i})",
-        ]
-        scores = f"scores_{i}"
-        if i == BLOCK_LAYER:
-            best = f"{scores}[in_block_0]"
-            for k in range(1, BLOCK):
-                best = f"max({best}, {scores}[in_block_{k}])"
-            self.lines += [
-                f"block_scores = single({best} + last_block)",
-                f"want best_blocks = choose(block_scores, started_blocks, count = {BLOCKS})",
-                "kept_scores = single(block_scores[best_blocks])",
-                "want lowest = choose(single(-kept_scores), all_blocks, count = 1)",
-                "limit = single(kept_scores[lowest])",
-            ]
-        elif i > BLOCK_LAYER:
-            # A row of a block that was not chosen gets a very low score.
-            huge = "1" + "0" * 30
-            scores += f" - {huge} * max(0, limit - block_scores[block_of])"
-        self.lines += [
-            f"want best_{i} = choose(single({scores}), complete_{ratio}, count = {FOUND})",
-            f"near_{i}[rows chosen_rows_{i}] = memory_{source}[rows best_{i}][spread] * memory_shared_{source}[rows best_{i}][spread_shared] * open",
-        ]
-
     def attention(self, i, w):
-        """Gives the values of the attention of layer `i`. Returns the function that adds its lines.
+        """Gives the values of the attention of layer `i`. Returns the function that gives those that come after the values
+        of the block.
 
         A group is a layer that searches the memory and the layers after it that use the rows it has
         chosen. A layer without memory is a group alone. All the layers of a group read the same value
@@ -431,7 +296,6 @@ class Model(Text):
         chosen_at = 1 + len(layers) * self.ring
         rows = chosen_at + (tokens * FOUND if ratio else 0)
         window_at = 1 + layers.index(i) * self.ring
-        kind = "far" if ratio else "near"
         if i == group:
             first = torch.zeros(rows, WIDE)
             first[0, HEAD] = 1
@@ -462,43 +326,19 @@ class Model(Text):
         sinks[:, HEAD] = w["attn_sink"]
         self.give(f"sinks_{i}", "half", sinks.reshape(-1))
 
-        def calculate(name):
-            heads = lambda x: f"{x}_{kind}[in_head]"
-            self.round(f"{name}_in", "quarter")
-            self.lines.append(f"{name}_low = rms_norm(matrix_product({name}_in_rounded, to_low_{i}), low_scale_{i}, floor = {FLOOR})")
-            self.round(f"{name}_low", "quarter")
+        def more():
             if i in MEMORY_LAYERS:
-                self.memory(name, i, w)
+                self.memory(i, w)
             if i in SEARCH_LAYERS:
-                self.search(name, i, w)
-            table = f"near_{group}[rows read_{i}]"
-            self.lines += [
-                f"queries_{i} = matrix_product({name}_low_rounded, to_queries_{i})",
-                f"turned_{i} = ({self.turn(f'queries_{i}', 'other_heads', heads('cosines'), heads('sines'))}) / {HEAD ** 0.5}",
-                f"keys_{i} = rms_norm(matrix_product({name}_in_rounded, to_keys_{i}), key_scale_of_{i}, floor = {FLOOR})",
-                f"turned_keys_{i} = {self.turn(f'keys_{i}', 'other', f'cosines_{kind}', f'sines_{kind}')}",
-            ]
-            self.round(f"turned_keys_{i}", "quarter")
-            self.lines += [
-                f"near_{group}[rows window_{i}] = turned_keys_{i}_rounded[spread] * open",
-                f"attended_{i} = attention(turned_{i}[spread_heads] * open_heads + sinks_{i}, {table}, {table}[0 to {HEAD}], filled_{i}, sets = {tokens})",
-                f"back_{i} = {self.turn(f'attended_{i}', 'other_heads', heads('cosines'), heads('sines'), '-')}",
-            ]
-            self.round(f"back_{i}", "quarter", HEADS * HEAD)
-            size = HEADS * HEAD // PARTS
+                self.search(i, w)
             for g in range(PARTS):
                 cut = slice(g * PART_LOW, (g + 1) * PART_LOW)
                 self.give(f"part_{i}_{g}", "half", w["wo_a.weight"][cut])
                 self.give(f"to_width_{i}_{g}", "half", w["wo_b.weight"][:, cut])
-                self.lines.append(f"parted_{i}_{g} = matrix_product(back_{i}_rounded[{g * size} to {(g + 1) * size}], part_{i}_{g})")
-                self.round(f"parted_{i}_{g}", "quarter")
-            out = lambda g: f"matrix_product(parted_{i}_{g}_rounded, to_width_{i}_{g})"
-            self.lines.append(f"{name}_out = {total(out, PARTS)}")
 
-        return calculate
+        return more
 
     def experts(self, i, w):
-        tokens = self.tokens
         both = lambda e: torch.cat([w[f"{e}.w1.weight"], w[f"{e}.w3.weight"]])
         self.give(f"to_notes_{i}", "half", w["gate.weight"])
         self.give(f"notes_base_{i}", "single", w["gate.bias"])
@@ -506,34 +346,6 @@ class Model(Text):
         self.give(f"second_{i}_of_experts", "half", torch.cat([w[f"experts.{e}.w2.weight"] for e in range(EXPERTS)]))
         self.give(f"first_{i}_of_all", "half", both("shared_experts"))
         self.give(f"second_{i}_of_all", "half", w["shared_experts.w2.weight"])
-
-        def bent(x):
-            gate = f"({least(f'{x}[0 to {HIDDEN}]', LIMIT)})"
-            up = f"max(-{LIMIT}, {least(f'{x}[{HIDDEN} to {2 * HIDDEN}]', LIMIT)})"
-            return f"{gate} / (1 + exp(-{gate})) * {up}"
-
-        def calculate(name):
-            note = f"raw_notes_{i}"
-            each = f"matrices = {tokens * CHOSEN}"
-            self.round(f"{name}_in", "quarter")
-            self.lines += [
-                f"{note} = matrix_product({name}_in, to_notes_{i})",
-                f"notes_{i} = single(sqrt(max({note}, 0) + log(1 + exp(-max({note}, -{note})))))",
-                f"want experts_{i} = choose(single(notes_{i} + notes_base_{i}), all_experts, count = {CHOSEN})",
-                f"share_{i} = single(notes_{i}[experts_{i}] / sum(notes_{i}[experts_{i}]) * {SCALE})",
-                f"inside_{i} = matrix_product({name}_in_rounded[rows repeated {CHOSEN}], first_{i}_of_experts[rows experts_{i} by {2 * HIDDEN}], {each})",
-                f"bent_{i} = {bent(f'inside_{i}')} * share_{i}[rows repeated {CHOSEN}][chosen_expert]",
-                f"shared_{i} = matrix_product({name}_in_rounded, first_{i}_of_all)",
-                f"shared_bent_{i} = {bent(f'shared_{i}')}",
-            ]
-            self.round(f"bent_{i}", "quarter")
-            self.round(f"shared_bent_{i}", "quarter")
-            self.lines += [
-                f"from_experts_{i} = mix(matrix_product(bent_{i}_rounded, second_{i}_of_experts[rows experts_{i} by {WIDTH}], {each}), ones)",
-                f"{name}_out = from_experts_{i} + matrix_product(shared_bent_{i}_rounded, second_{i}_of_all)",
-            ]
-
-        return calculate
 
 
 def clear_choices(model):
@@ -607,28 +419,21 @@ def main(path):
     ids, features, wanted = clear_choices(model)
     turns = [model.layers[i].attn.freqs_cis for i in [0, 1]]
 
-    for tokens in [1, 16]:
-        text = Model(tokens)
-        text.give("table", "half", weights["embed.weight"])
-        text.give("tokens", "whole", lambda r: ids[0][text.now(r)][:, None], VOCABULARY)
-        text.constants(turns)
-        text.lines += [f"start_{s} = table[rows tokens]" for s in range(STREAMS)]
-        streams, reads = "start", None
-        for i in range(len(RATIOS)):
-            w = part(weights, f"layers.{i}.")
-            if i == TABLE_LAYER:
-                text.tables("fed", streams, part(w, "engram."), features)
-                streams = "fed"
-            then = text.block(f"a{i}", streams, w, "attn", reads, text.attention(i, part(w, "attn.")))
-            reads = text.block(f"e{i}", f"a{i}", w, "ffn", then, text.experts(i, part(w, "ffn.")))
-            streams = f"e{i}"
-        text.give("last_scale", "half", weights["norm.weight"])
-        text.give("to_scores", "half", weights["head.weight"])
-        text.lines += [
-            f"last = {total(lambda s: f'{reads}[{s} to {s + 1}] * {streams}_{s}')}",
-            f"want out_scores = matrix_product(rms_norm(last, last_scale, floor = {FLOOR}), to_scores)",
-        ]
-        text.write(Path(__file__).parent / f"model_{tokens}", wanted)
+    text = Model(16)
+    text.give("table", "half", weights["embed.weight"])
+    text.give("tokens", "whole", lambda r: ids[0][text.now(r)][:, None])
+    text.constants(turns)
+    for i in range(len(RATIOS)):
+        w = part(weights, f"layers.{i}.")
+        if i == TABLE_LAYER:
+            text.tables(part(w, "engram."), features)
+        more = text.attention(i, part(w, "attn."))
+        text.block(f"a{i}", w, "attn", more)
+        text.experts(i, part(w, "ffn."))
+        text.block(f"e{i}", w, "ffn")
+    text.give("last_scale", "half", weights["norm.weight"])
+    text.give("to_scores", "half", weights["head.weight"])
+    text.write(Path(__file__).parent / "model_16", wanted)
 
 
 main(sys.argv[1])

@@ -1,0 +1,32 @@
+#!/bin/sh
+# Puts the tools of requirements.toml in a folder, and prints the variables that say where they are:
+#
+#     eval "$(scripts/tools FOLDER)"
+#
+# It installs nothing, so removing the folder removes everything. Rust comes with rustup.
+set -eu
+[ $# -eq 1 ] || { echo "scripts/tools FOLDER" >&2; exit 2; }
+project=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$1"
+cd "$1"
+case $(uname -s) in Linux) system=linux ;; MINGW* | MSYS*) system=windows ;; *) echo "no tools are listed for this system" >&2; exit 1 ;; esac
+sed -n "s/^ *\"$system \(.*\)\",\$/\1/p" "$project/requirements.toml" | while read -r sum from; do
+    if [ ! -d "$sum" ]; then
+        curl --fail --silent --show-error --location --retry 3 --output "$sum.zip" "$from"
+        echo "$sum  $sum.zip" | sha256sum --check --quiet >&2
+        mkdir "$sum.new"
+        unzip -q "$sum.zip" -d "$sum.new"
+        rm "$sum.zip"
+        mv "$sum.new" "$sum"
+    fi
+done
+here() { found=$(find "$PWD" -name "$1" -type f | head -n 1); [ -n "$found" ] || { echo "$1 is not in what was fetched" >&2; exit 1; }; echo "$found"; }
+if [ $system = linux ]; then
+    glslang=$(here glslang) nvrtc=$(here libnvrtc.so.13) verus=$(here verus)
+    chmod +x "$glslang" "$(dirname "$verus")"/*
+    echo "export PATH='$(dirname "$glslang"):$(dirname "$verus")':\"\$PATH\""
+else
+    glslang=$(here glslang.exe) nvrtc=$(cygpath -m "$(here nvrtc64_130_0.dll)")
+    echo "export PATH='$(dirname "$glslang")':\"\$PATH\""
+fi
+echo "export TROGNON_NVRTC='$nvrtc'"

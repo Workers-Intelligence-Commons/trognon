@@ -1,0 +1,20 @@
+# What people need to build Trognon and to check it, with the exact versions. Another version can give another compiled
+# file (ADR 0020). The version of Rust is in rust-toolchain.toml, where its own tools read it.
+
+# Compiles the code written for Vulkan. Before 16.7.0, it loses a rule that keeps the infinities.
+glslang = "16.7.0"
+
+# Compiles the code written for CUDA. NVIDIA gives it in the package nvidia-cuda-nvrtc of PyPI.
+nvrtc = "13.5.79"
+
+# Checks the proofs.
+verus = "0.2026.12.20.7c69201"
+
+# Where they come from: the system, the SHA-256 of the file, and its address. `scripts/tools` takes them from here.
+files = [
+    "linux ee144a7353953a92ab4f80847d352697fb5124b0b103a912ea6b005083f7d1ef https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-linux-x86_64-release.zip",
+    "linux 6aa9dc4ff34175ec50027965859672e10adeab03aecf8b1cf67ca37b2764b313 https://files.pythonhosted.org/packages/8e/1d/dcba3aded6bd4a14f9dea04e701681969a2fdfe59e8e5eeb3c5559dcc294/nvidia_cuda_nvrtc-13.5.79-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl",
+    "linux eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365 https://github.com/verus-lang/verus/releases/download/release/0.2026.12.20.7c69201/verus-0.2026.12.20.7c69201-x86-linux.zip",
+    "windows 33ac52645145fe2f31f4d7bd451d9b5b8843a38d43efb8945aab49cc9fe28ae1 https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-windows-x86_64-release.zip",
+    "windows 2c0103d6359b7e4cc772545e61cc0e0c7eb2cc5c20065bd6439293f20eea969f https://files.pythonhosted.org/packages/9c/ee/fe8d7ad2c5b1622f468679ac61f2d45e046c93e9c53db5a22e8049ce1a02/nvidia_cuda_nvrtc-13.5.79-py3-none-win_amd64.whl",
+]

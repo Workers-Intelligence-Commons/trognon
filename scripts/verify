@@ -1,19 +1,3 @@
 #!/bin/sh
-# Checks every proof of the workspace, with the version of Verus this repository fixes.
-set -eu
-cd "$(dirname "$0")/.."
-wanted=$(cat verus-version)
-found=$(verus --version 2>/dev/null | sed -n 's/^ *Version: *//p')
-if [ "$found" != "$wanted" ]; then
-    echo "Verus $wanted is needed, and ${found:-none} was found." >&2
-    echo "Get it from https://github.com/verus-lang/verus/releases/tag/release/$wanted" >&2
-    exit 1
-fi
-unproved=$(grep -rnE '\b(assume|admit|axiom|external_body|external_fn_specification|assume_specification)\b' --include='*.rs' spec/src gen/src | grep -v '^spec/src/numbers.rs:' || true)
-if [ -n "$unproved" ]; then
-    echo "Only spec/src/numbers.rs may assume something without proof (ADR 0023):" >&2
-    echo "$unproved" >&2
-    exit 1
-fi
-# The package of the tests holds no proof, and uses parts of `spec` that are hidden from Verus.
-CARGO_TARGET_DIR=target/verus exec cargo verus verify --workspace --exclude trognon-tests "$@"
+# Runs every check that needs no GPU, and says which records hold (ADR 0070).
+cd "$(dirname "$0")/.." && exec cargo run --quiet -p trognon-checks -- verify
