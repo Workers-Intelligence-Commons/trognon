@@ -26,6 +26,11 @@ const CASES: u64 = 4;
 /// Enough to follow the errors in cases as small as those.
 const PATIENCE: Patience = Patience { bits: 512, depth: 3_000 };
 
+/// What to say of a code that lacks this function.
+pub fn no_function(name: &str) -> String {
+    format!("its code has no function named {name}. There has to be one for each choice of the settings: the name of the kernel, then each setting, with _ between them")
+}
+
 pub fn compare(kernel: &Arc<Compiled>, kind: &Kind) -> Compared {
     match try_all(kernel, kind) {
         Ok(found) => found,
@@ -77,6 +82,7 @@ fn try_all(kernel: &Arc<Compiled>, kind: &Kind) -> Result<Compared, Stop> {
                         lacks = Some(what);
                         continue 'settings;
                     }
+                    Err(Stop::Hardware(Failure::NoFunction(name))) => return Ok(Compared::Wrong(no_function(&name))),
                     Err(stop) => return Ok(Compared::Wrong(format!("it does not run: {stop:?} (with {})", shown_values(of, &values)))),
                 };
                 match wrong(kernel, kind, &case, &right, &found) {

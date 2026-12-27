@@ -2,6 +2,7 @@
 
 use crate::api::{
     cache::cache,
+    compare::no_function,
     device::share,
     error::{Code, Error, Held},
     hardware::open,
@@ -137,6 +138,7 @@ impl Ready {
             Stop::WrongPlan | Stop::Unfit(_) => (Code::WrongProgram, "Trognon has a mistake: the plan that it made for this program is wrong, so nothing ran".into()),
             Stop::NotYet(x) => (Code::WrongProgram, format!("{}: Trognon cannot calculate this yet: {}", self.at(x.0), x.1)),
             Stop::Hardware(Failure::NoDevice) => (Code::WrongProgram, "there is no hardware that Trognon can use".into()),
+            Stop::Hardware(Failure::NoFunction(name)) => (Code::WrongProgram, format!("a kernel cannot run: {}", no_function(name))),
             Stop::Hardware(failure) => (Code::WrongProgram, format!("the hardware failed: {failure:?}")),
         }
     }

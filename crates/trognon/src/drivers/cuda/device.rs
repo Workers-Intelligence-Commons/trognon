@@ -270,7 +270,10 @@ impl Backend for Device {
         let (mut module, mut entry) = (null_mut(), null_mut());
         check(unsafe { (self.cu.load)(&mut module, text.as_ptr().cast()) })?;
         self.codes.push(Some((module, null_mut())));
-        check(unsafe { (self.cu.entry)(&mut entry, module, name.as_ptr()) })?;
+        match unsafe { (self.cu.entry)(&mut entry, module, name.as_ptr()) } {
+            driver::NOT_FOUND => return Err(Failure::NoFunction(name.to_string_lossy().into_owned())),
+            code => check(code)?,
+        }
         *self.codes.last_mut().expect("just added") = Some((module, entry));
         self.threads.insert(self.codes.len() - 1, kernel.threads);
         Ok(Prepared(self.codes.len() - 1))

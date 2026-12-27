@@ -75,6 +75,8 @@ pub enum Failure {
     NoRoom,
     /// The driver refused a code.
     Refused,
+    /// The code of a kernel has no function with this name, and its description needs it.
+    NoFunction(String),
     /// The driver gave up. Nothing on this device can be used any more.
     Lost,
     /// Another failure of the driver, with its number.

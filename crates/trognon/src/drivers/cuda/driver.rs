@@ -14,6 +14,8 @@ pub const SUCCESS: c_int = 0;
 pub const OUT_OF_MEMORY: c_int = 2;
 /// The driver could not turn PTX into code: wrong text, a version it does not know, or no compiler for it.
 pub const BAD_CODE: [c_int; 3] = [218, 222, 221];
+/// A code has nothing with this name.
+pub const NOT_FOUND: c_int = 500;
 /// After one of these, the driver refuses everything on this device: a read or a write outside of the memory, a
 /// calculation stopped for its time, and the other faults of the threads.
 pub const LOST: [c_int; 10] = [700, 702, 709, 710, 714, 715, 716, 717, 718, 719];

@@ -102,6 +102,14 @@ fn software_gives_its_own_kernels() {
         let (code, text) = add(&wrong);
         assert!(code == 1 && text.contains(why) && text.contains(wrong.to_str().unwrap()), "{code} {text}");
     }
+    // The functions of a kernel for CUDA have its name, so this one has none. The message says which one was looked for.
+    if kind == "cuda" {
+        let other = folder(&kernel, &code, top.join("other_name"));
+        let text = fs::read_to_string(other.join("description.toml")).unwrap();
+        fs::write(other.join("description.toml"), text.replace(&format!("kernel = \"{}\"", name.to_str().unwrap()), "kernel = \"other_name\"")).unwrap();
+        let (code, text) = add(&other);
+        assert!(code == 1 && text.contains("no function named other_name_"), "{code} {text}");
+    }
     // Each kernel with a mistake is refused, with the place where it is wrong.
     let mistakes: Vec<String> = fs::read_dir(&kernel).unwrap().map(|x| x.unwrap().file_name().into_string().unwrap()).filter(|x| x.starts_with("mistake_") && x.ends_with(compiled(&kind))).collect();
     assert!(!mistakes.is_empty());
