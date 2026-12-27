@@ -123,7 +123,10 @@ fn packed(project: &Project, build: &Built, to: &str) -> Result<(PathBuf, PathBu
             let new = from.join(system.folder).join(file);
             if LIBRARIES.contains(file) { fs::copy(build.folder.join(file), new).map(|_| ()) } else { fs::write(new, file) }.unwrap();
         }
-        trognon_release::pack(system, VERSION, &project.root, &from, &given).map_err(|x| Outcome::Fails(vec![x]))?;
+        // From the folder where the script runs, as the workflow names them.
+        let here = std::env::current_dir().unwrap();
+        let [from, given] = [&from, &given].map(|x| x.strip_prefix(&here).unwrap_or(x));
+        trognon_release::pack(system, VERSION, &project.root, from, given).map_err(|x| Outcome::Fails(vec![x]))?;
     }
     Ok((from, given))
 }

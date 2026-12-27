@@ -72,9 +72,9 @@ pub fn pack(system: &System, version: &str, root: &Path, from: &Path, to: &Path)
     if system.end == "zip" {
         run(Command::new("zip").args(["-q", "-X"]).arg(system.archive(version)).args(&names).env("TZ", "UTC").current_dir(to))?;
     } else {
-        let tar = to.join(format!("{stem}.tar"));
+        let tar = format!("{stem}.tar");
         run(Command::new("tar").args(["--format=ustar", "--owner=0", "--group=0", "--numeric-owner", "-cf"]).arg(&tar).args(&names).current_dir(to))?;
-        run(Command::new("gzip").args(["-n", "-9"]).arg(&tar))?;
+        run(Command::new("gzip").args(["-n", "-9"]).arg(&tar).current_dir(to))?;
     }
     said(&folder, fs::remove_dir_all(&folder))?;
     said(&archive, fs::metadata(&archive))?;
