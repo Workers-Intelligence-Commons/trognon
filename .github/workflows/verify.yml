@@ -19,7 +19,8 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get -qq update && sudo apt-get -qq install -y spirv-tools
       - run: |
-          eval "$(scripts/tools "$RUNNER_TEMP/tools")"
+          tools=$(scripts/tools "$RUNNER_TEMP/tools") # On its own line, so that a failure stops here.
+          eval "$tools"
           scripts/verify
   build:
     strategy:
@@ -38,7 +39,8 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          eval "$(scripts/tools "$RUNNER_TEMP/tools")"
+          tools=$(scripts/tools "$RUNNER_TEMP/tools") # On its own line, so that a failure stops here.
+          eval "$tools"
           cargo build --release --locked -p trognon --no-default-features --features vulkan,cuda
           mkdir built
           cp ${{ matrix.files }} built

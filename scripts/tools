@@ -10,12 +10,14 @@ project=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$1"
 cd "$1"
 case $(uname -s) in Linux) system=linux ;; MINGW* | MSYS*) system=windows ;; *) echo "no tools are listed for this system" >&2; exit 1 ;; esac
+# Windows has no `unzip`, and its own `tar` reads these files.
+unpack() { if [ $system = linux ]; then unzip -q "$1" -d "$2"; else "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$1" -C "$2"; fi; }
 sed -n "s/^ *\"$system \(.*\)\",\$/\1/p" "$project/requirements.toml" | while read -r sum from; do
     if [ ! -d "$sum" ]; then
         curl --fail --silent --show-error --location --retry 3 --output "$sum.zip" "$from"
         echo "$sum  $sum.zip" | sha256sum --check --quiet >&2
         mkdir "$sum.new"
-        unzip -q "$sum.zip" -d "$sum.new"
+        unpack "$sum.zip" "$sum.new"
         rm "$sum.zip"
         mv "$sum.new" "$sum"
     fi
