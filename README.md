@@ -41,7 +41,7 @@ error = trognon_start(run);
 
 `trognon_start` returns before the result is there, and `trognon_callback_when_done` calls a function of yours when the run is done.
 
-[trognon.h](api/include/trognon.h) describes the whole interface, and [tests/programs](tests/programs) holds about fifty calculations written this way, for example attention and convolution.
+[trognon.h](include/trognon.h) describes the whole interface, and [tests/programs](tests/programs) holds about fifty calculations written this way, for example attention and convolution.
 
 ## Building Trognon
 

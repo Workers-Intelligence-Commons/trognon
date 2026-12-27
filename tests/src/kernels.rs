@@ -9,13 +9,13 @@ use crate::{
     solver::solve,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use trognon_assembler::description::{Description, Values, What, Way, how::How, value};
-use trognon_plan::{
+use trognon::runtime::assembler::description::{Description, Values, What, Way, how::How, value};
+use trognon::runtime::plan::{
     backend::{Backend, Failure as Refusal, Kernel, Launch, Prepared, Threads},
     cases::{LONG, WHOLE, Work, candidates, case, encoded, limit, read_back, shown_values},
     kernels::settings,
 };
-pub use trognon_plan::cases::{Case, Tables};
+pub use trognon::runtime::plan::cases::{Case, Tables};
 use trognon_program::{Format, Id, Set};
 use trognon_reference::{
     limit::{Error, Hardware, What as Operation},

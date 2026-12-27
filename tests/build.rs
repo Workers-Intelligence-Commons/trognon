@@ -1,8 +1,8 @@
 //! Compiles the part of the tests that is in C, because only C can use the macros of the header.
 
 #[cfg(feature = "cuda")]
-#[path = "../backends/cuda/compiler.rs"]
-mod compiler;
+#[path = "../crates/trognon/build/nvrtc.rs"]
+mod nvrtc;
 
 use std::{env, fs, path::Path, process::Command};
 
@@ -35,9 +35,9 @@ fn main() {
         compile.arg(format!("{}program={name}", if is_microsoft { "/D" } else { "-D" }));
         if is_microsoft {
             // It says of the variables that it makes by itself for the lists of the header that nobody uses them (C4189).
-            compile.args(["/nologo", "/std:c11", "/W4", "/WX", "/wd4189", "/Z7", "/MD", "/I../api/include", "/c"]).arg(file).arg(format!("/Fo{}", object.display()));
+            compile.args(["/nologo", "/std:c11", "/W4", "/WX", "/wd4189", "/Z7", "/MD", "/I../include", "/c"]).arg(file).arg(format!("/Fo{}", object.display()));
         } else {
-            compile.args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-fPIC", "-I../api/include", "-c"]).arg(file).arg("-o").arg(&object);
+            compile.args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-fPIC", "-I../include", "-c"]).arg(file).arg("-o").arg(&object);
         }
         run(&mut compile);
         objects.push(object);
@@ -56,15 +56,15 @@ fn main() {
     });
     #[cfg(feature = "cuda")]
     {
-        println!("cargo:rerun-if-changed=../backends/cuda/compiler.rs");
+        println!("cargo:rerun-if-changed=../crates/trognon/build/nvrtc.rs");
         println!("cargo:rerun-if-env-changed=TROGNON_NVRTC");
-        kernels("cuda", "code.cu", &|from, text| fs::write(from.with_extension("ptx"), compiler::compile(from.to_str().unwrap(), text, &[])).unwrap());
+        kernels("cuda", "code.cu", &|from, text| fs::write(from.with_extension("ptx"), nvrtc::compile(from.to_str().unwrap(), text, &[])).unwrap());
     }
     println!("cargo:rerun-if-changed=programs");
     println!("cargo:rustc-link-search=native={out}");
     println!("cargo:rustc-link-lib=static=written");
     println!("cargo:rerun-if-changed=c");
-    println!("cargo:rerun-if-changed=../api/include");
+    println!("cargo:rerun-if-changed=../include");
     println!("cargo:rerun-if-env-changed=CC");
 }
 

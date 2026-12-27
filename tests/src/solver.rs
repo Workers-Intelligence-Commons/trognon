@@ -12,12 +12,12 @@ use std::{
     process::{Command, Stdio},
     rc::Rc,
 };
-use trognon_assembler::description::{
+use trognon::runtime::assembler::description::{
     Description, Values, Way, What, Whole,
     how::{self, Block, Do, How, Kind, Math, Value, Where},
     words::Word,
 };
-use trognon_plan::kernels::settings;
+use trognon::runtime::plan::kernels::settings;
 use trognon_program::{Format, Id, Kind as Kinds, One, Set, Step, Two};
 
 /// How much work the solver does for one answer, in its own unit: as much as Verus gives it for one proof. It only decides when a

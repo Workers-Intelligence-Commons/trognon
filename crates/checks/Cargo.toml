@@ -1,0 +1,11 @@
+[package]
+name = "trognon-checks"
+description = "Runs every check of the project and says which record each one holds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+trognon-packaging = { path = "../packaging" }

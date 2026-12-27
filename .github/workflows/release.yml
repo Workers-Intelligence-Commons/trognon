@@ -11,6 +11,7 @@ jobs:
     uses: ./.github/workflows/verify.yml
   give:
     needs: verify
+    environment: release # Holds the key, and only a tag of a version opens it.
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
@@ -22,7 +23,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: built
-      - run: cargo build --quiet --locked -p trognon-release
+      - run: cargo build --quiet --locked -p trognon-packaging
       # The key is only in this step, after everything is built.
       - env:
           KEY: ${{ secrets.TROGNON_SIGNING_KEY }}

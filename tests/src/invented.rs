@@ -7,8 +7,8 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use trognon_assembler::Code;
-use trognon_plan::{
+use trognon::runtime::assembler::Code;
+use trognon::runtime::plan::{
     backend::{Backend, Done, Failure, Kernel, Launch, Memory, Prepared, Threads},
     sequential::Given,
 };

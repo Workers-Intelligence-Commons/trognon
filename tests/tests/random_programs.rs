@@ -2,8 +2,8 @@
 //! reference gives (ADR 0053, ADR 0058, ADR 0066).
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use trognon_assembler::parts::{Kernels, Made, Parts, Written};
-use trognon_plan::{
+use trognon::runtime::assembler::parts::{Kernels, Made, Parts, Written};
+use trognon::runtime::plan::{
     room::{Counted, Share},
     sequential::{Given, Sequential, Stop},
 };

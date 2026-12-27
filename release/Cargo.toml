@@ -1,8 +1,0 @@
-[package]
-name = "trognon-release"
-description = "Prepares the files that the project gives out"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
-publish.workspace = true

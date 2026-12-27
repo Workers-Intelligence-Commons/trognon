@@ -2,7 +2,7 @@
 //! known in advance and are whole numbers, which the hardware calculates exactly, so nothing here needs the reference.
 
 use std::collections::HashMap;
-use trognon_plan::sequential::{Given, Sequential};
+use trognon::runtime::plan::sequential::{Given, Sequential};
 use trognon_program::{Id, Program, Two, Writing};
 use trognon_tests::{author::numbers, machines, say, timed::Timed};
 

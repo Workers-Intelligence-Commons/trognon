@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
 };
-use trognon_assembler::description::{
+use trognon::runtime::assembler::description::{
     Description, Values, Way,
     how::{Block, Do, How, Kind, Math, Memory, Step, Value, Where},
     value,

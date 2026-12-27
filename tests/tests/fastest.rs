@@ -2,7 +2,7 @@
 //! faster than the others, so that what changes between two measures of one plan cannot hide it.
 
 use std::{collections::HashMap, time::Duration};
-use trognon_plan::{
+use trognon::runtime::plan::{
     backend::Backend,
     sequential::{Given, Sequential, Ways},
 };

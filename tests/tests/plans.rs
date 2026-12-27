@@ -1,8 +1,8 @@
 //! The check accepts the plans that Trognon makes, and refuses those with a deliberate mistake (ADR 0063).
 
 use std::{cell::RefCell, collections::HashMap};
-use trognon_assembler::parts::{Item, Kernels, Made, Part, Parts, Table, Written};
-use trognon_plan::{
+use trognon::runtime::assembler::parts::{Item, Kernels, Made, Part, Parts, Table, Written};
+use trognon::runtime::plan::{
     check::{Moment, Table as Place, accepts},
     moments::Moments,
 };

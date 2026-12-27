@@ -4,8 +4,8 @@ use std::{
     collections::HashSet,
     sync::Mutex,
 };
-use trognon_assembler::Code;
-use trognon_plan::backend::{Backend, Done, Failure, Kernel, Launch, Memory, Prepared};
+use trognon::runtime::assembler::Code;
+use trognon::runtime::plan::backend::{Backend, Done, Failure, Kernel, Launch, Memory, Prepared};
 
 /// What is open and that nobody uses, by the name of its kind.
 static IDLE: Mutex<Vec<(&'static str, Box<dyn Backend>)>> = Mutex::new(vec![]);

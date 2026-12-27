@@ -2,7 +2,7 @@
 //! the time of every plan is known and does not change, and the right choice can be found by trying them all.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use trognon_plan::{
+use trognon::runtime::plan::{
     cache::Cache,
     room::{Counted, Share},
     sequential::{Choice, Sequential, Stop, Ways},

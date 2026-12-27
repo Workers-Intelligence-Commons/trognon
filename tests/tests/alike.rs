@@ -2,7 +2,7 @@
 //! each code is known.
 
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
-use trognon_plan::{
+use trognon::runtime::plan::{
     kernels::Compiled,
     sequential::{Choice, Sequential, Ways},
 };

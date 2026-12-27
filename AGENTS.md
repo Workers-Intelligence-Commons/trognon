@@ -20,16 +20,17 @@ Use these words in the code and in the texts:
 
 ## Where things are
 
-A program goes through these folders in this order:
+The code in Rust is in `crates`, and the code that runs on the hardware is in `backends`. A program goes through these places in this order:
 
-1. `api` holds the C header and the functions behind it.
-2. `runtime/program` holds what the person wrote, as a tree.
-3. `runtime/ir` finds the parts that a kernel can do. It asks questions about kernels and never knows one by name.
-4. `runtime/assembler` answers these questions from the descriptions, and puts the pieces written by hand together.
-5. `runtime/plan` measures, chooses, checks and runs.
-6. `backends` holds, for each kind of hardware, the code of the base, the kernels, and what talks to the driver.
+1. `include` holds the C header, and `crates/trognon/src/api` the functions behind it.
+2. `crates/program` holds what the person wrote, as a tree.
+3. `crates/trognon/src/runtime/ir` finds the parts that a kernel can do. It asks questions about kernels and never knows one by name.
+4. `crates/trognon/src/runtime/assembler` answers these questions from the descriptions, and puts the pieces written by hand together.
+5. `crates/trognon/src/runtime/plan` measures, chooses, checks and runs.
+6. `crates/trognon/src/drivers` talks to the driver of each kind of hardware.
+7. `backends` holds, for each kind of hardware, the code of the base and the kernels.
 
-`reference` and `tests` judge the others. `reference` can use `runtime/program` and no other part of what it judges. The shortcuts are in a repository of their own, `trognon-helpers`, which uses only the C header.
+`crates/reference` and `tests` judge the others. `crates/reference` can use `crates/program` and no other part of what it judges. `crates/checks` is what `scripts/verify` and `scripts/test` run, and `crates/packaging` makes and signs the archives that people download. The shortcuts are in a repository of their own, `trognon-helpers`, which uses only the C header.
 
 ## Never change a kernel to suit the rest
 

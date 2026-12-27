@@ -10,7 +10,7 @@ use std::{
     fs,
     sync::Arc,
 };
-use trognon_plan::{
+use trognon::runtime::plan::{
     backend::Backend,
     cache::Cache,
     cases::ASKED,

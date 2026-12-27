@@ -11,7 +11,7 @@ use std::{
     },
     time::Duration,
 };
-use trognon_assembler::parts::{Store, store};
+use trognon::runtime::assembler::parts::{Store, store};
 use trognon_program::{Format, Id, One, Program, Set, Step, Two};
 use trognon_reference::run::{Failure, Reference};
 use trognon_tests::{
@@ -346,7 +346,7 @@ fn the_kernels_cache_serves_only_where_nothing_changed() {
     let entries = |text: &str| text.matches("[kernels]").count();
     // The same lines, with a last line that says that they are whole.
     let checked = |lines: &[String]| {
-        let check = trognon_plan::fingerprint::fingerprint(lines.iter().map(String::as_bytes));
+        let check = trognon::runtime::plan::fingerprint::fingerprint(lines.iter().map(String::as_bytes));
         format!("[kernels]\n{}\ncheck = {check}\n", lines.join("\n"))
     };
 
@@ -411,7 +411,7 @@ fn the_kernels_cache_serves_only_where_nothing_changed() {
 
 #[test]
 fn the_header_has_the_version_of_the_library() {
-    let header = include_str!("../../api/include/trognon.h");
+    let header = include_str!("../../include/trognon.h");
     let value = |name: &str| header.lines().find_map(|x| x.strip_prefix(&format!("#define {name} "))).unwrap_or_else(|| panic!("{name} is not there")).to_owned();
     let numbers = ["MAJOR", "MINOR", "PATCH"].map(|x| value(&format!("TROGNON_VERSION_{x}")));
     assert_eq!(value("TROGNON_VERSION"), format!("\"{}\"", env!("CARGO_PKG_VERSION")));
@@ -420,7 +420,7 @@ fn the_header_has_the_version_of_the_library() {
 
 #[test]
 fn every_function_and_value_of_the_header_is_held() {
-    let (header, held) = (include_str!("../../api/include/trognon.h"), include_str!("../c/interface.c"));
+    let (header, held) = (include_str!("../../include/trognon.h"), include_str!("../c/interface.c"));
     let code: String = header.lines().filter(|x| !x.starts_with("#define")).map(|x| x.split("//").next().unwrap().to_owned() + "\n").collect();
     let words = |text: &str| -> Vec<String> { text.split(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_owned).collect() };
     let held = words(held);

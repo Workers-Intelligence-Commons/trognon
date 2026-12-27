@@ -74,53 +74,21 @@ dependencies = [
 name = "trognon"
 version = "0.1.0"
 dependencies = [
- "trognon-assembler",
- "trognon-cuda",
- "trognon-plan",
  "trognon-program",
  "trognon-reference",
- "trognon-vulkan",
-]
-
-[[package]]
-name = "trognon-assembler"
-version = "0.1.0"
-dependencies = [
- "trognon-program",
+ "vstd",
 ]
 
 [[package]]
 name = "trognon-checks"
 version = "0.1.0"
 dependencies = [
- "trognon-release",
+ "trognon-packaging",
 ]
 
 [[package]]
-name = "trognon-cuda"
+name = "trognon-packaging"
 version = "0.1.0"
-dependencies = [
- "trognon-assembler",
- "trognon-plan",
- "trognon-program",
-]
-
-[[package]]
-name = "trognon-ir"
-version = "0.1.0"
-dependencies = [
- "trognon-program",
-]
-
-[[package]]
-name = "trognon-plan"
-version = "0.1.0"
-dependencies = [
- "trognon-assembler",
- "trognon-ir",
- "trognon-program",
- "vstd",
-]
 
 [[package]]
 name = "trognon-program"
@@ -135,30 +103,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "trognon-release"
-version = "0.1.0"
-
-[[package]]
 name = "trognon-tests"
 version = "0.1.0"
 dependencies = [
  "trognon",
- "trognon-assembler",
- "trognon-cuda",
- "trognon-ir",
- "trognon-plan",
  "trognon-program",
  "trognon-reference",
- "trognon-vulkan",
-]
-
-[[package]]
-name = "trognon-vulkan"
-version = "0.1.0"
-dependencies = [
- "trognon-assembler",
- "trognon-plan",
- "trognon-program",
 ]
 
 [[package]]

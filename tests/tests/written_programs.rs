@@ -2,7 +2,7 @@
 //! keep its meaning (ADR 0051).
 
 use std::{collections::HashMap, env, fs, path::Path};
-use trognon_plan::sequential::{Given, Sequential};
+use trognon::runtime::plan::sequential::{Given, Sequential};
 use trognon_program::{Id, Program, Step};
 use trognon_reference::{
     run::{Patience, Reference, Table},

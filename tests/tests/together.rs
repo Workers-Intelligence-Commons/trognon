@@ -1,7 +1,7 @@
 //! Parts that do not need each other are sent to the hardware together, and the others are not (ADR 0063).
 
 use std::collections::HashMap;
-use trognon_plan::sequential::{Given, Sequential};
+use trognon::runtime::plan::sequential::{Given, Sequential};
 use trognon_program::{Id, Program, Two, Writing};
 use trognon_tests::{author::numbers, machines};
 

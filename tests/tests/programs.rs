@@ -1,8 +1,8 @@
 //! Whole programs with the basic operations alone, compared with the reference (ADR 0058, ADR 0066).
 
 use std::collections::HashMap;
-use trognon_assembler::parts::{Store, store};
-use trognon_plan::{
+use trognon::runtime::assembler::parts::{Store, store};
+use trognon::runtime::plan::{
     backend::Backend,
     sequential::{Given, Sequential, Stop},
 };

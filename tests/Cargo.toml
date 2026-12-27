@@ -10,15 +10,10 @@ publish.workspace = true
 [features]
 default = ["vulkan"]
 # The kinds of hardware to test.
-cuda = ["dep:trognon-cuda", "trognon/cuda"]
-vulkan = ["dep:trognon-vulkan", "trognon/vulkan"]
+cuda = ["trognon/cuda"]
+vulkan = ["trognon/vulkan"]
 
 [dependencies]
-trognon = { path = "../api", default-features = false }
-trognon-assembler = { path = "../runtime/assembler" }
-trognon-ir = { path = "../runtime/ir" }
-trognon-plan = { path = "../runtime/plan" }
-trognon-program = { path = "../runtime/program" }
-trognon-reference = { path = "../reference" }
-trognon-cuda = { path = "../backends/cuda", optional = true }
-trognon-vulkan = { path = "../backends/vulkan", optional = true }
+trognon = { path = "../crates/trognon", default-features = false }
+trognon-program = { path = "../crates/program" }
+trognon-reference = { path = "../crates/reference" }

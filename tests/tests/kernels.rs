@@ -1,6 +1,6 @@
 //! A kernel gives the results that its description says, on the hardware (ADR 0066).
 
-use trognon_assembler::description::Description;
+use trognon::runtime::assembler::description::Description;
 use trognon_tests::{
     compiled,
     kernels::{Agreed, Case, Judged, Said, agree, all_tests, judge},

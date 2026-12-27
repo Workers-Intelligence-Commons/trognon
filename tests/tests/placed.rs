@@ -1,7 +1,7 @@
 //! A plan with a kernel gives the right results, wherever Trognon puts it and with each of its settings (ADR 0060, 0062).
 
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
-use trognon_plan::{
+use trognon::runtime::plan::{
     backend::Failure,
     kernels::Compiled,
     sequential::{Choice, Given, Sequential, Stop, Ways},

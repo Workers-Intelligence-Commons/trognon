@@ -1,15 +1,15 @@
 //! A kernel is found in the maths that a person wrote, whatever the way they wrote it (ADR 0060).
 
 use std::collections::HashMap;
-use trognon_assembler::{
+use trognon::runtime::assembler::{
     description::{self, Description, Values},
     parts,
 };
-use trognon_ir::{
+use trognon::runtime::ir::{
     place::{More, Placed, Search, Wanted},
     rules::rules,
 };
-use trognon_plan::kernels::{Known, MOST};
+use trognon::runtime::plan::kernels::{Known, MOST};
 use trognon_program::{Format, Id, One, Program, Set, Step, Two, Writing};
 use trognon_reference::run::{Given, Reference};
 use trognon_tests::{

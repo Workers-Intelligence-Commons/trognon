@@ -1,5 +1,5 @@
 [workspace]
-members = ["api", "backends/cuda", "backends/vulkan", "reference", "release", "runtime/assembler", "runtime/ir", "runtime/plan", "runtime/program", "tests", "tests/checks"]
+members = ["crates/*", "tests"]
 resolver = "3"
 
 [workspace.package]
@@ -17,9 +17,5 @@ vstd = "=0.0.0-2026-12-20-0236"
 # without this. Every check of the dev profile stays.
 [profile.dev.package.trognon-reference]
 opt-level = 2
-[profile.dev.package.trognon-ir]
-opt-level = 2
-[profile.dev.package.trognon-assembler]
-opt-level = 2
-[profile.dev.package.trognon-plan]
+[profile.dev.package.trognon]
 opt-level = 2

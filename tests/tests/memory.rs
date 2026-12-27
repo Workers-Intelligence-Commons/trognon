@@ -1,7 +1,7 @@
 //! What Trognon takes on the hardware stays under the limit, and the results do not depend on it (ADR 0054, ADR 0062).
 
 use std::{collections::HashMap, sync::Arc};
-use trognon_plan::{
+use trognon::runtime::plan::{
     room::{Counted, Share},
     sequential::{Given, Sequential, Stop},
 };

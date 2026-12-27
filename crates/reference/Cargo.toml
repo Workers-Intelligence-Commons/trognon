@@ -1,0 +1,18 @@
+[package]
+name = "trognon-reference"
+description = "Says what the right result of a program is, with proofs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.verus]
+verify = true
+
+[dependencies]
+vstd.workspace = true
+trognon-program = { path = "../program" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }

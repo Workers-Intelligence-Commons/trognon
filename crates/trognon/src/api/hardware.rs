@@ -1,0 +1,67 @@
+//! The kinds of hardware that this library was built for.
+
+use std::{io, path::Path};
+use crate::runtime::plan::backend::{Backend, Failure};
+use trognon_program::Format;
+use trognon_reference::limit::{Error, Hardware, What};
+
+/// A kernel of the project: its name, its description and its compiled code.
+type Own = (&'static str, &'static str, &'static [u8]);
+
+pub struct Kind {
+    pub name: &'static str,
+    pub open: fn(usize) -> Result<Box<dyn Backend>, Failure>,
+    /// The errors that the vendor announces.
+    pub errors: &'static (dyn Hardware + Sync),
+    pub kernels: &'static [Own],
+    /// The compiled code in the folder of a kernel. None when the kernel is not for this hardware.
+    pub code_in: fn(&Path) -> io::Result<Option<Vec<u8>>>,
+}
+
+macro_rules! kinds {
+    ($($feature:literal, $name:ident, $kind:ident;)*) => {
+        $(
+            #[cfg(feature = $feature)]
+            struct $name;
+            #[cfg(feature = $feature)]
+            impl Hardware for $name {
+                fn error(&self, what: What, format: Format, x: f64) -> Error {
+                    use crate::drivers::$kind::Operation;
+                    let what = match what {
+                        What::Round => Operation::Round,
+                        What::One(what) => Operation::One(what),
+                        What::Two(what) => Operation::Two(what),
+                    };
+                    let crate::drivers::$kind::Error { relative, absolute } = crate::drivers::$kind::error(what, format, x);
+                    Error { relative, absolute }
+                }
+            }
+        )*
+        /// The one to take first comes first.
+        pub const KINDS: &[Kind] = &[$(
+            #[cfg(feature = $feature)]
+            Kind {
+                name: $feature,
+                open: |number| Ok(Box::new(crate::drivers::$kind::Device::open(number)?)),
+                errors: &$name,
+                kernels: crate::drivers::$kind::KERNELS,
+                code_in: crate::drivers::$kind::code_in,
+            },
+        )*];
+    };
+}
+kinds! {
+    "cuda", Cuda, cuda;
+    "vulkan", Vulkan, vulkan;
+}
+
+/// Opens the first kind of hardware that this machine has.
+pub fn open() -> Result<(&'static Kind, Box<dyn Backend>), Failure> {
+    for kind in KINDS {
+        match (kind.open)(0) {
+            Err(Failure::NoDevice) => {}
+            found => return Ok((kind, found?)),
+        }
+    }
+    Err(Failure::NoDevice)
+}
