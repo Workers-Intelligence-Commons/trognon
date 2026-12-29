@@ -6,5 +6,6 @@
 pub mod graph;
 pub mod guide;
 pub mod maths;
+pub mod one_sum;
 pub mod place;
 pub mod rules;

@@ -70,6 +70,80 @@ fn the_fastest_plan_that_fits_is_taken() {
     assert!(count < 1000 || varied > 100, "the plans are not varied enough: {varied}");
 }
 
+/// Several results that share nothing. Each one has values that can have a table, of another size for each result, and that take
+/// more calculations without it.
+fn results_apart() -> (Program, Vec<Id>) {
+    let mut w = Writing::new();
+    let zero = w.number(0.0);
+    let results = [4.0, 8.0, 16.0, 32.0].map(|side| {
+        let (side, half) = (w.number(side), w.number(side / 2.0));
+        let i = w.within(side);
+        let mut value = i;
+        for _ in 0..3 {
+            let j = w.within(side);
+            let is_low = w.two(Two::Less, j, half);
+            let (more, times) = (w.two(Two::Add, value, j), w.two(Two::Multiply, value, j));
+            let term = w.choose(is_low, more, times);
+            let before = w.before(j, zero);
+            let next = w.two(Two::Add, before, term);
+            w.next(before, next);
+            value = w.last(before);
+        }
+        w.for_all(value, &[i])
+    });
+    (w.end().unwrap(), results.to_vec())
+}
+
+/// A program with too many values to try every plan is searched part by part. When its fastest plan does not fit, what is taken
+/// is still the fastest one that does, with the ways in between of each part.
+#[test]
+fn the_parts_of_a_large_program_share_the_memory() {
+    let (p, wanted) = results_apart();
+    let all = shared_out(0..12, |seed| {
+        let ready = |limit: u64| {
+            let share = Arc::new(Share::default());
+            share.set_limit(limit);
+            let on = Invented::new(seed);
+            let spent = on.spent.clone();
+            (Sequential::new(p.clone(), Box::new(Counted::new(Box::new(on), share)), LONGEST, &HashMap::new()).unwrap(), spent)
+        };
+        let given = largest(&p);
+        let ways: Vec<Choice> = ready(u64::MAX).0.choices(&wanted).unwrap().into_iter().map(|x| x.0).collect();
+        let mut found = vec![];
+        for limit in [u64::MAX, 4000, 2500, 2000, 1800, 1700, 1600] {
+            let (mut machine, spent) = ready(limit);
+            let mut best: Option<Duration> = None;
+            for x in 0..1u32 << ways.len() {
+                let ways: Ways = ways.iter().enumerate().map(|(k, &id)| (id, x >> k & 1)).collect();
+                *spent.lock().unwrap() = Duration::ZERO;
+                match machine.run_with(&given, &wanted, &ways) {
+                    Ok(_) => {
+                        let time = *spent.lock().unwrap();
+                        best = Some(best.map_or(time, |x| x.min(time)));
+                    }
+                    Err(Stop::NoRoom) => {}
+                    Err(stop) => panic!("{stop:?}"),
+                }
+            }
+            let (mut machine, spent) = ready(limit);
+            let mut mine = None;
+            for _ in 0..2 {
+                *spent.lock().unwrap() = Duration::ZERO;
+                mine = machine.run(&given, &wanted).ok().map(|_| *spent.lock().unwrap());
+            }
+            found.push((seed, limit, ways.len(), best, mine));
+        }
+        found
+    });
+    let all: Vec<_> = all.into_iter().flatten().collect();
+    let wrong: Vec<_> = all.iter().filter(|x| x.3.is_some_and(|best| x.4.is_none_or(|mine| mine > best))).collect();
+    let changed = all.iter().filter(|x| x.3 != all.iter().find(|y| y.0 == x.0 && y.1 == u64::MAX).unwrap().3).count();
+    // Where no plan fits, there is nothing to compare.
+    assert!(changed * 2 > all.len() && all.iter().all(|x| x.3.is_some()), "the memory is never short, or nothing fits");
+    println!("{} choices, {changed} where the memory changes the fastest plan", all.len());
+    assert!(wrong.is_empty(), "{} are not the fastest (program, limit, values, best, taken):\n{}", wrong.len(), wrong.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>().join("\n"));
+}
+
 /// A search prepares many more codes than the plan that it takes, and the memory of a machine cannot keep them all. So
 /// a machine that searched keeps no more of them than one that finds the plan in a file.
 #[test]

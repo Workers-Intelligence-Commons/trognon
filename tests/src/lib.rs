@@ -6,6 +6,7 @@ pub mod invented;
 pub mod kernels;
 mod lent;
 pub mod machine;
+pub mod processor;
 pub mod products;
 pub mod solver;
 pub mod timed;

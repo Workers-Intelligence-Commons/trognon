@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
-use trognon_program::{Format, Id, Kind, Program, Set, Size, Step, Two};
+use trognon_program::{Format, Id, Kind, One, Program, Set, Size, Step, Two};
 
 /// A table that a part makes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -16,9 +16,25 @@ pub enum Made {
     /// A value for all of its free indices, calculated once instead of each time it is needed. Where one of the
     /// conditions is not as said, nobody reads it and it is 0.
     /// The indices in `fixed` are those of the recursions around, at their current step.
-    Once { value: Id, conditions: Vec<(Id, bool)>, fixed: Vec<Id> },
+    /// Nobody outside of a plan reads it, so a kernel can write it in its own order, and `order` has its indices then. It is
+    /// empty when they are in the order of the program.
+    Once { value: Id, conditions: Vec<(Id, bool)>, fixed: Vec<Id>, order: Vec<Id> },
     /// A recursion before each of its steps, then after the last one. The steps are the first direction.
     Steps { before: Id, fixed: Vec<Id> },
+}
+
+impl Made {
+    /// The same table, whatever its order is. The kernels that can make it are known by this name.
+    pub fn in_any_order(&self) -> Made {
+        self.in_order(vec![])
+    }
+    pub fn in_order(&self, by: Vec<Id>) -> Made {
+        let mut made = self.clone();
+        if let Made::Once { order, .. } = &mut made {
+            *order = by;
+        }
+        made
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -84,7 +100,7 @@ impl Store {
 #[derive(Debug, Clone)]
 pub enum Does {
     /// Pieces of the base.
-    Code(Code),
+    Code(Arc<Code>),
     /// The kernel with this rank in [`Kernels`], with this choice of its settings.
     Kernel { rank: usize, setting: u32 },
 }
@@ -92,6 +108,8 @@ pub enum Does {
 /// A kernel that can make a table of the program.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placed {
+    /// The indices of what it gives, in the order in which it writes them. Empty when this is the order of the program.
+    pub order: Vec<Id>,
     pub gives: Made,
     /// Its tables in the order of its description. What it gives is one of them.
     pub tables: Vec<Table>,
@@ -103,22 +121,19 @@ pub struct Placed {
 #[derive(Clone, Copy)]
 pub struct Kernels<'a> {
     pub all: &'a [Placed],
-    /// The settings with which this one is used, when it is.
-    pub is_used: &'a dyn Fn(usize) -> Option<u32>,
+    /// The kernel that makes this table, and its settings.
+    pub of: &'a dyn Fn(&Made) -> Option<(usize, u32)>,
 }
 
 impl Kernels<'_> {
-    pub const NONE: Kernels<'static> = Kernels { all: &[], is_used: &|_| None };
-
-    /// The kernel that makes this table, and its settings.
-    fn of(&self, made: &Made) -> Option<(usize, u32)> {
-        self.all.iter().enumerate().filter(|x| x.1.gives == *made).find_map(|(rank, _)| Some((rank, (self.is_used)(rank)?)))
-    }
+    pub const NONE: Kernels<'static> = Kernels { all: &[], of: &|_| None };
 }
 
 impl Placed {
     pub fn part(&self, rank: usize, setting: u32) -> Part {
-        Part { makes: self.gives.clone(), does: Does::Kernel { rank, setting }, tables: self.tables.clone(), sizes: self.sizes.clone(), threads: vec![] }
+        let made = self.gives.in_order(self.order.clone());
+        let tables = self.tables.iter().map(|x| if matches!(x, Table::Made(x) if *x == self.gives) { Table::Made(made.clone()) } else { x.clone() }).collect();
+        Part { makes: made, does: Does::Kernel { rank, setting }, tables, sizes: self.sizes.clone(), threads: vec![] }
     }
 }
 
@@ -163,34 +178,59 @@ impl Item {
 #[derive(Default)]
 pub struct Written {
     can_fail: Option<Arc<Vec<bool>>>,
+    is_inside_when: Option<Arc<Vec<Option<Vec<(Id, bool)>>>>>,
+    nexts: Option<Arc<HashMap<Id, Id>>>,
     all: HashMap<Made, Vec<Arc<Piece>>>,
     /// The values that have a table of their own only because a code would be too long without it.
     pub cuts: HashSet<Id>,
     /// The most values that the threads of a code can hold. A longer one is not written. None when all are.
     pub longest: Option<usize>,
+    pub elsewhere: Elsewhere,
+    /// Each code once, because the layers of a model have the same ones.
+    codes: HashSet<Arc<Code>>,
+}
+
+/// The tables that a part of a plan finds already made, and whether each one can have faults.
+#[derive(Default, Clone)]
+pub struct Elsewhere {
+    pub all: Arc<HashMap<Made, bool>>,
+    /// Those of them that this part makes itself.
+    pub but: HashSet<Made>,
+}
+
+impl Elsewhere {
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+    fn get(&self, made: &Made) -> Option<bool> {
+        self.all.get(made).filter(|_| !self.but.contains(made)).copied()
+    }
 }
 
 impl Written {
     pub fn forget(&mut self) {
         self.all.clear();
+        self.codes.clear();
     }
 }
 
 /// An item outside of every recursion made step by step, and what it depends on.
 #[derive(Default)]
-struct Piece {
+pub struct Piece {
     /// The tables that were there, or not, before it.
-    seen: Vec<(Made, bool)>,
+    pub seen: Vec<(Made, bool)>,
     /// The values that could have a table, and the answer where it was asked for.
-    choices: Vec<(Id, Counts, Option<bool>)>,
+    pub choices: Vec<(Id, Counts, Option<bool>)>,
     /// The tables that it needs outside, in order, and whether each one can have faults.
-    needs: Vec<(Made, bool)>,
+    pub needs: Vec<(Made, bool)>,
     /// The tables that it makes.
-    makes: Vec<(Made, bool)>,
+    pub makes: Vec<(Made, bool)>,
     item: Option<Item>,
     can_fail: bool,
     /// The kernel that makes it.
     kernel: Option<(usize, u32)>,
+    /// The tables that it reads without their conditions, because a kernel makes them.
+    bare: Vec<Made>,
 }
 
 /// What the base cannot run yet, and the step that needs it.
@@ -219,10 +259,16 @@ pub struct Parts<'a> {
     /// The values that could have one.
     pub choices: BTreeMap<Id, Counts>,
     pub(crate) levels: Vec<Level>,
-    can_fail: Arc<Vec<bool>>,
+    pub(crate) can_fail: Arc<Vec<bool>>,
+    /// The conditions that each step needs around it for its own places to be inside of what it reads. None when they can be outside.
+    pub(crate) is_inside_when: Arc<Vec<Option<Vec<(Id, bool)>>>>,
+    /// The recursion that each of these values is the next one of.
+    pub(crate) nexts: Arc<HashMap<Id, Id>>,
     written: &'a mut Written,
     /// What is being written outside of every recursion made step by step, the innermost one last.
     pieces: Vec<Piece>,
+    /// What this plan is made of, outside of every recursion made step by step.
+    pub used: Vec<Arc<Piece>>,
 }
 
 impl<'a> Parts<'a> {
@@ -230,7 +276,9 @@ impl<'a> Parts<'a> {
     pub fn new(program: &'a Program, wanted: &[Made], is_stored: &'a dyn Fn(Id, Counts) -> bool, kernels: Kernels<'a>, written: &'a mut Written) -> Result<Parts<'a>, NotYet> {
         let outside = Level { parent: None, along: None, group: HashSet::new(), items: vec![] };
         let can_fail = written.can_fail.get_or_insert_with(|| Arc::new(can_fail(program))).clone();
-        let mut parts = Parts { program, items: vec![], made: HashMap::new(), is_stored, kernels, choices: BTreeMap::new(), levels: vec![outside], can_fail, written, pieces: vec![] };
+        let is_inside_when = written.is_inside_when.get_or_insert_with(|| Arc::new(program.is_inside_when())).clone();
+        let nexts = written.nexts.get_or_insert_with(|| Arc::new(nexts(program))).clone();
+        let mut parts = Parts { program, items: vec![], made: HashMap::new(), is_stored, kernels, choices: BTreeMap::new(), levels: vec![outside], can_fail, is_inside_when, nexts, written, pieces: vec![], used: vec![] };
         for made in wanted {
             parts.need(made, 0)?;
         }
@@ -238,9 +286,27 @@ impl<'a> Parts<'a> {
         Ok(parts)
     }
 
+    pub(crate) fn shared(&mut self, code: Code) -> Arc<Code> {
+        if let Some(known) = self.written.codes.get(&code) {
+            return known.clone();
+        }
+        let code = Arc::new(code);
+        self.written.codes.insert(code.clone());
+        code
+    }
+
+    /// Whether this table can have faults, when it is there.
+    pub(crate) fn known(&self, made: &Made) -> Option<bool> {
+        self.made.get(made).copied().or_else(|| self.written.elsewhere.get(made))
+    }
+
     /// Whether a value that is needed `times` times gets a table of its own. `is_asked` is not true inside of the part that
     /// makes this table.
     pub(crate) fn has_table(&mut self, id: Id, cells: f64, times: f64, is_asked: bool) -> bool {
+        // Where each number is its own place, there is nothing to read.
+        if matches!(self.program.step(id), Step::ForAll { value, indices } if indices[..] == [*value]) {
+            return false;
+        }
         let is_written = matches!(self.program.step(id), Step::ForAll { .. }) || self.is_cut(id);
         let counts = self.choices.entry(id).or_insert(Counts { cells, times: 0.0, is_written });
         counts.times = counts.times.max(times);
@@ -279,8 +345,8 @@ impl<'a> Parts<'a> {
         if level > 0 {
             return self.write(made, level);
         }
-        let can_fail = match self.made.get(made) {
-            Some(&can_fail) => can_fail,
+        let can_fail = match self.known(made) {
+            Some(can_fail) => can_fail,
             None => match self.again(made)? {
                 Some(can_fail) => can_fail,
                 None => {
@@ -289,7 +355,9 @@ impl<'a> Parts<'a> {
                     let can_fail = self.write(made, 0)?;
                     let piece = self.pieces.pop().expect("it was just put there");
                     let item = self.levels[0].items.last().cloned();
-                    self.written.all.entry(made.clone()).or_default().push(Arc::new(Piece { item, can_fail, kernel: self.kernels.of(made), ..piece }));
+                    let piece = Arc::new(Piece { item, can_fail, kernel: self.kernel_of(made), ..piece });
+                    self.used.push(piece.clone());
+                    self.written.all.entry(made.clone()).or_default().push(piece);
                     can_fail
                 }
             },
@@ -309,7 +377,7 @@ impl<'a> Parts<'a> {
                 let cells = self.choices.get(&id).map_or(counts.cells, |x| x.cells);
                 answer.is_none_or(|answer| (self.is_stored)(id, Counts { cells, ..counts }) == answer)
             };
-            if piece.kernel != self.kernels.of(made) || !piece.seen.iter().all(|(made, is_there)| self.made.contains_key(made) == *is_there) || !piece.choices.iter().all(is_same) {
+            if piece.kernel != self.kernel_of(made) || !piece.seen.iter().all(|(made, is_there)| self.known(made).is_some() == *is_there) || !piece.choices.iter().all(is_same) || piece.needs.iter().any(|(need, _)| self.asked(need.in_any_order(), 0) != *need) || piece.bare.iter().any(|x| (self.kernels.of)(x).is_none()) {
                 continue;
             }
             let mut is_right = true;
@@ -332,6 +400,7 @@ impl<'a> Parts<'a> {
                 all.times = all.times.max(counts.times);
             }
             self.levels[0].items.extend(piece.item.clone());
+            self.used.push(piece.clone());
             let all = self.written.all.get_mut(made).expect("it was just found there");
             let last = all.len() - 1;
             all.swap(k, last);
@@ -340,8 +409,44 @@ impl<'a> Parts<'a> {
         Ok(None)
     }
 
+    /// The kernel that makes this table, when it writes it in this order.
+    fn kernel_of(&self, made: &Made) -> Option<(usize, u32)> {
+        let found = (self.kernels.of)(&made.in_any_order())?;
+        let order: &[Id] = if let Made::Once { order, .. } = made { order } else { &[] };
+        (self.kernels.all[found.0].order == order).then_some(found)
+    }
+    /// This table in the order in which this plan makes it. Whoever writes it and whoever reads it ask here for its name.
+    pub fn named(&self, made: Made) -> Made {
+        match (self.kernels.of)(&made) {
+            Some((rank, _)) => made.in_order(self.kernels.all[rank].order.clone()),
+            None => made,
+        }
+    }
+
+    /// The name of the table that serves for this one. A kernel gives a value whatever the conditions around it are, so its
+    /// table serves for all of them.
+    fn asked(&self, made: Made, level: usize) -> Made {
+        self.named(self.bare(&made, level).unwrap_or(made))
+    }
+    fn bare(&self, made: &Made, level: usize) -> Option<Made> {
+        let Made::Once { value, conditions, fixed, .. } = made else { return None };
+        if level > 0 || conditions.is_empty() {
+            return None;
+        }
+        let bare = Made::Once { value: *value, conditions: vec![], fixed: fixed.clone(), order: vec![] };
+        (self.kernels.of)(&bare).is_some().then_some(bare)
+    }
+    /// The same name, for the part that is being written. The base must not make this table without its conditions, because
+    /// it could then read outside where they are not as said, so this part serves again only while a kernel makes it.
+    pub fn ask(&mut self, made: Made, level: usize) -> Made {
+        if let (Some(bare), Some(piece)) = (self.bare(&made, level), self.pieces.last_mut()) {
+            piece.bare.push(bare);
+        }
+        self.asked(made, level)
+    }
+
     fn write(&mut self, made: &Made, level: usize) -> Result<bool, NotYet> {
-        let known = self.made.get(made).copied();
+        let known = self.known(made);
         if let Some(piece) = self.pieces.last_mut().filter(|x| level > 0 && x.makes.iter().all(|x| x.0 != *made)) {
             piece.seen.push((made.clone(), known.is_some()));
         }
@@ -352,14 +457,17 @@ impl<'a> Parts<'a> {
             return self.steps(*before, level);
         }
         if level == 0
-            && let Some((rank, setting)) = self.kernels.of(made)
+            && let Some((rank, setting)) = self.kernel_of(made)
         {
-            let part = self.kernels.all[rank].part(rank, setting);
-            for table in &part.tables {
+            let mut part = self.kernels.all[rank].part(rank, setting);
+            for table in part.tables.clone() {
                 if let Table::Made(need) = table
-                    && need != made
+                    && need != *made
+                    && self.need(&need, 0)?
                 {
-                    self.need(need, 0)?;
+                    // The kernel does not look at them. They have to be empty before it runs.
+                    let faults = [0, 1, 2].map(|k| Table::Faults(need.clone(), k));
+                    part.tables.extend(faults.into_iter().filter(|x| !part.tables.contains(x)).collect::<Vec<_>>());
                 }
             }
             self.levels[0].items.push(Item::Part(Arc::new(part)));
@@ -382,10 +490,11 @@ impl<'a> Parts<'a> {
         let (along, fixed) = (index(p, id), self.fixed(level));
         let made = |before: Id| Made::Steps { before, fixed: fixed.clone() };
         let mut group = group(p, id).0;
+        let seen: Vec<(Made, bool)> = group.iter().map(|&x| (made(x), self.known(&made(x)).is_some())).collect();
         if let Some(piece) = self.pieces.last_mut().filter(|_| level == 0) {
-            piece.seen.extend(group.iter().map(|&x| (made(x), self.made.contains_key(&made(x)))));
+            piece.seen.extend(seen);
         }
-        group.retain(|&x| !self.made.contains_key(&made(x)));
+        group.retain(|&x| self.known(&made(x)).is_none());
         let can_fail = group.iter().any(|x| self.can_fail[x.at()]);
         for &x in &group {
             self.makes(made(x), can_fail);
@@ -442,11 +551,17 @@ pub fn room(p: &Program, size: Id) -> Extent {
     if p.known(size).free.is_empty() { Extent::Of(size) } else { Extent::Largest(size) }
 }
 
-/// Whether the processor can calculate this size from the sizes that the run gives.
+/// Whether the processor can calculate this size from the sizes that the run gives. It does not round a real number like the
+/// hardware does, so then only the hardware says what the size is.
 pub fn is_given(p: &Program, size: Id) -> bool {
+    let is_whole = |id: &Id| p.known(*id).kind == Kind::Whole;
     match p.step(size) {
-        Step::Number(_) | Step::AtMost(_) => true,
+        Step::AtMost(_) => true,
+        Step::Number(_) => is_whole(&size),
         Step::SizeOf { index } => is_given(p, limit(p, *index)),
+        // The whole part of such a quotient is the same everywhere, as long as nothing has to be rounded before.
+        Step::One(One::Floor, a) if let Step::Two(Two::Divide, x, y) = p.step(*a) => [x, y].into_iter().all(|x| is_whole(x) && p.known(*x).range.is_exact() && is_given(p, *x)),
+        _ if !is_whole(&size) => false,
         Step::One(..) | Step::Two(..) | Step::If { .. } => p.step(size).uses().into_iter().all(|x| is_given(p, x)),
         _ => false,
     }
@@ -495,6 +610,7 @@ pub fn firsts(p: &Program, table: Id) -> Option<usize> {
 pub fn indices(p: &Program, made: &Made) -> Vec<Id> {
     let (value, but, fixed) = match made {
         Made::Whole(_) => return vec![],
+        Made::Once { order, .. } if !order.is_empty() => return order.clone(),
         Made::Once { value, fixed, .. } => (*value, None, fixed),
         Made::Steps { before, fixed } => (*before, Some(index(p, *before)), fixed),
     };
@@ -584,6 +700,21 @@ pub(crate) fn reaches(p: &Program, id: Id, all: &HashSet<Id>) -> bool {
     false
 }
 
+/// The values that the table of a recursion made step by step holds, one step later, exactly as a table of their own would.
+/// Those that do not need the value before them have nothing to gain from it.
+fn nexts(p: &Program) -> HashMap<Id, Id> {
+    let is_held = |before: Id, index: Id, next: Id| {
+        let free = &p.known(before).free;
+        p.known(next).free.iter().all(|x| *x == index || free.contains(x)) && store(p, before) == store(p, next) && reaches(p, next, &HashSet::from([before]))
+    };
+    p.ids()
+        .filter_map(|id| match p.step(id) {
+            Step::Before { index, next: Some(next), .. } if !p.is_along_runs(id) && is_held(id, *index, *next) => Some((*next, id)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The recursions along the same index that this one needs, and whether one thread can do them all alone. It
 /// cannot when a step needs the value before it for another place than its own.
 pub(crate) fn group(p: &Program, id: Id) -> (Vec<Id>, bool) {
@@ -643,37 +774,51 @@ fn mixed(p: &Program, id: Id) -> (Vec<Id>, bool, Vec<Id>) {
 
 /// Whether two sizes are written the same way.
 pub(crate) fn is_same(p: &Program, a: Id, b: Id) -> bool {
-    a == b
-        || match (p.step(a), p.step(b)) {
-            (Step::Number(x), Step::Number(y)) => x == y,
-            (Step::SizeOf { index }, _) => is_same(p, limit(p, *index), b),
-            (_, Step::SizeOf { index }) => is_same(p, a, limit(p, *index)),
-            (Step::One(f, x), Step::One(g, y)) => f == g && is_same(p, *x, *y),
-            (Step::Two(f, x, y), Step::Two(g, z, w)) => f == g && is_same(p, *x, *z) && is_same(p, *y, *w),
-            _ => false,
-        }
+    p.is_same(a, b)
 }
 
 /// Whether this place is inside of a table of this size, for every run.
 pub(crate) fn is_inside(p: &Program, place: Id, size: Id) -> bool {
-    let (place_range, size_range) = (p.known(place).range, p.known(size).range);
-    if place_range.low >= 0.0 && place_range.high < size_range.low {
-        return true;
+    p.is_inside(place, size, &[])
+}
+
+/// The number nearest to 0 among those that this step can be. Where a number is not known, it stands for it, because a place that
+/// follows from it is then inside of its table too.
+pub fn nearest(p: &Program, id: Id) -> f64 {
+    let range = p.known(id).range;
+    0f64.max(range.low).min(range.high)
+}
+
+/// The step whose numbers a table holds.
+pub fn held(table: &Table) -> Option<Id> {
+    match table {
+        Table::Made(Made::Whole(id) | Made::Once { value: id, .. } | Made::Steps { before: id, .. }) | Table::Numbers(id) => Some(*id),
+        _ => None,
     }
-    // When the limit changes with an index, the place can come from another value of this index than the size.
-    matches!(p.step(place), Step::Index { limit } if p.known(*limit).free.is_empty() && is_same(p, *limit, size))
+}
+
+/// Whether a trial calculates the same size as a run, because it follows only from what the run gives and from
+/// what earlier runs kept. An index goes as far as its limit, so its limit counts too.
+pub fn is_real(p: &Program, size: Id) -> bool {
+    let (mut seen, mut left) = (HashSet::new(), vec![size]);
+    while let Some(x) = left.pop() {
+        if !seen.insert(x) {
+            continue;
+        }
+        match p.step(x) {
+            Step::Number(_) | Step::AtMost(_) | Step::Runs => {}
+            Step::Index { limit } => left.push(*limit),
+            Step::Before { start, .. } if p.is_along_runs(x) => left.push(*start),
+            Step::SizeOf { .. } | Step::One(One::Floor, _) | Step::Two(..) => left.extend(p.step(x).uses()),
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// For each step, whether calculating it can read outside of a table.
 pub fn can_fail(p: &Program) -> Vec<bool> {
-    let is_risky = |id: Id| match p.step(id) {
-        Step::At { table, places } if !p.is_along_runs(*table) => places.iter().zip(&p.known(*table).sizes).any(|(&place, size)| match size {
-            Size::Of(size) => !is_inside(p, place, *size),
-            Size::Endless => true,
-        }),
-        _ => false,
-    };
-    let mut all: Vec<bool> = p.ids().map(is_risky).collect();
+    let mut all: Vec<bool> = p.is_always_inside().into_iter().map(|x| !x).collect();
     // The next value of a recursion comes after it, so once is not always enough.
     loop {
         let mut is_changed = false;
@@ -691,7 +836,6 @@ pub fn can_fail(p: &Program) -> Vec<bool> {
 
 /// The value of a size, where `given` says those of the run.
 pub fn size(p: &Program, id: Id, given: &HashMap<Id, u32>) -> Option<f64> {
-    use trognon_program::One;
     let of = |id: &Id| size(p, *id, given);
     Some(match p.step(id) {
         Step::Number(x) => *x,

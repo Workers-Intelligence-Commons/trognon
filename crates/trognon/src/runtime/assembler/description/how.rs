@@ -246,7 +246,7 @@ impl Description {
         }
         r.are_used(r.names.values())?;
         let memories = r.how.own.iter().chain(&r.how.shared).map(|x| &x.name).chain(r.how.team.iter().map(|x| &x.name));
-        if let Some(name) = memories.chain(self.tables.keys()).find(|x| !r.touched.contains(*x)) {
+        if let Some(name) = memories.chain(self.tables.iter().filter(|x| x.1.numbers.is_none()).map(|x| x.0)).find(|x| !r.touched.contains(*x)) {
             return Err(Refused { line: end, why: format!("no step uses {name}") });
         }
         if let Some((name, table)) = self.tables.iter().find(|(name, x)| x.way != Way::Take && !r.written.contains(*name)) {
@@ -341,6 +341,7 @@ impl Reader<'_> {
 
     fn value(&mut self, item: &Item, word: &Word, kind: Kind) -> Result<Value, Refused> {
         match word {
+            Word::Real(_) => refuse(item, "a number with a point stands only in a known table"),
             Word::Whole(x) if kind == Kind::Whole => match u32::try_from(*x) {
                 Ok(x) => Ok(Value::Whole(x)),
                 Err(_) => refuse(item, format!("{x} does not fit in 32 bits")),

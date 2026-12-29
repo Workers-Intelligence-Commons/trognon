@@ -1,14 +1,28 @@
 //! Writes the lines of a part from the maths of the program.
 
 use crate::runtime::assembler::{Code, Given, Line, Type, Var, base, parts::*};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use trognon_program::{Format, Id, Kind, One, Program, Size, Step, Two};
 
 type Result<T> = std::result::Result<T, NotYet>;
 
+/// How far a code was written at some moment.
+struct SoFar {
+    types: usize,
+    head: usize,
+    lines: usize,
+    tables: usize,
+    sizes: usize,
+    fault: Option<[Var; 3]>,
+    uncertain: HashMap<Var, bool>,
+    known: Known,
+}
+
 /// A condition around what is written, and where its indices were.
 #[derive(Clone)]
 struct Around {
+    /// What says whether it holds.
+    truth: Given,
     condition: Id,
     is: bool,
     places: Vec<Option<Given>>,
@@ -63,6 +77,8 @@ pub(crate) struct Writer<'w, 'a> {
     now: HashMap<Id, Given>,
     known: Known,
     around: Vec<Around>,
+    /// The same for the conditions of the table that this part makes.
+    of_table: Vec<Around>,
     /// The table that this part makes whole.
     whole: Option<Id>,
     /// The value whose table this part makes.
@@ -71,6 +87,12 @@ pub(crate) struct Writer<'w, 'a> {
     times: f64,
     /// The step that read outside plus 1, the place and the size.
     fault: Option<[Var; 3]>,
+    /// What follows from a table that Trognon makes. In a trial nobody calculated this table, while the launch has its real sizes, so
+    /// what the maths say of both together is not true. Says whether something was calculated from the number of the table: before
+    /// that, it is at most the right one, and not under 0 when a place cannot be.
+    uncertain: HashMap<Var, bool>,
+    /// The recursions whose next value was found to follow from such a table, while their body was written.
+    doubtful: HashSet<Id>,
 }
 
 impl<'w, 'a> Writer<'w, 'a> {
@@ -80,10 +102,10 @@ impl<'w, 'a> Writer<'w, 'a> {
         let p = parts.program;
         let threads = directions(p, made);
         let fixed = parts.fixed(level);
-        let can_fail = parts.made.get(made).copied();
+        let can_fail = parts.known(made);
         let mut w = Writer {
             p, parts, code: Code::default(), head: vec![], lines: vec![], tables: vec![], addresses: vec![], sizes: vec![],
-            extents: vec![], places: HashMap::new(), held: HashMap::new(), level, now: HashMap::new(), known: Known::default(), around: vec![], times: 1.0, fault: None,
+            extents: vec![], places: HashMap::new(), held: HashMap::new(), level, now: HashMap::new(), known: Known::default(), around: vec![], of_table: vec![], times: 1.0, fault: None, uncertain: HashMap::new(), doubtful: HashSet::new(),
             whole: if let Made::Whole(id) = made { Some(*id) } else { None },
             makes: if let Made::Once { value, .. } = made { Some(*value) } else { None },
         };
@@ -170,7 +192,8 @@ impl<'w, 'a> Writer<'w, 'a> {
         let Writer { mut code, head, lines, tables, sizes, .. } = w;
         code.lines = first;
         code.lines.push(Line::If { condition: is_inside, yes: head.into_iter().chain(lines).collect(), no: vec![] });
-        Ok((Part { makes: made.clone(), does: Does::Code(code), tables, sizes, threads }, can_fail))
+        let does = Does::Code(parts.shared(code));
+        Ok((Part { makes: made.clone(), does, tables, sizes, threads }, can_fail))
     }
 
     // ---- Lines
@@ -179,6 +202,9 @@ impl<'w, 'a> Writer<'w, 'a> {
         let piece = base::piece(piece).expect("the base has it");
         debug_assert!(piece.takes.iter().zip(given).all(|(&of, &x)| self.code.type_of(x) == of), "{} with {given:?}", piece.name);
         let to = piece.gives.map(|of| self.code.var(of));
+        if given.iter().any(|x| self.is_uncertain(*x)) {
+            self.uncertain.extend(to.map(|x| (x, true)));
+        }
         self.lines.push(Line::Call { piece: piece.name.into(), given: given.to_vec(), to });
         to.map_or(Given::Natural(0), Given::Var)
     }
@@ -189,7 +215,17 @@ impl<'w, 'a> Writer<'w, 'a> {
         self.lines = lines;
         x
     }
+    fn is_uncertain(&self, x: Given) -> bool {
+        matches!(x, Given::Var(x) if self.uncertain.contains_key(&x))
+    }
+    /// Whether it can be larger than the number that the maths say, or smaller than 0 where they say that it is not.
+    fn is_loose(&self, x: Given) -> bool {
+        matches!(x, Given::Var(x) if self.uncertain.get(&x) == Some(&true))
+    }
     fn set(&mut self, to: Var, from: Given) {
+        if self.is_uncertain(from) {
+            self.uncertain.insert(to, true);
+        }
         self.lines.push(Line::Set { to, from });
     }
     /// The lines that `write` adds. What they calculate is not known after them.
@@ -311,6 +347,11 @@ impl<'w, 'a> Writer<'w, 'a> {
                 self.known.values.insert(step, x);
                 continue;
             }
+            if let Some(x) = self.next_of(step)? {
+                waiting.pop();
+                self.known.values.insert(step, x);
+                continue;
+            }
             if let Some(first) = self.always_needed(step).into_iter().find(|x| !self.known.values.contains_key(x)) {
                 waiting.push(first);
                 continue;
@@ -403,7 +444,7 @@ impl<'w, 'a> Writer<'w, 'a> {
                 let to = self.code.var(of);
                 let places: Vec<_> = p.known(*condition).free.iter().map(|i| self.places.get(i).copied()).collect();
                 let mut sides = [(yes, true), (no, false)].into_iter().map(|(side, is)| {
-                    self.around.push(Around { condition: *condition, is, places: places.clone() });
+                    self.around.push(Around { truth: is_true, condition: *condition, is, places: places.clone() });
                     let lines = self.apart(|w| {
                         let x = w.valued(*side, of)?;
                         w.set(to, x);
@@ -415,6 +456,9 @@ impl<'w, 'a> Writer<'w, 'a> {
                 let (yes, no) = (sides.next().expect("two sides")?, sides.next().expect("two sides")?);
                 drop(sides);
                 self.lines.push(Line::If { condition: is_true, yes, no });
+                if self.is_uncertain(is_true) {
+                    self.uncertain.insert(to, true);
+                }
                 to.into()
             }
             Step::Before { .. } if p.is_along_runs(id) => self.element(id, id, &[])?,
@@ -474,17 +518,17 @@ impl<'w, 'a> Writer<'w, 'a> {
     fn make_below(&mut self, id: Id) -> Result<()> {
         let mut waiting = vec![(id, false)];
         while let Some((x, is_ready)) = waiting.pop() {
-            let made = |level| Made::Once { value: x, conditions: vec![], fixed: level };
+            let made = |level| Made::Once { value: x, conditions: vec![], fixed: level, order: vec![] };
             if is_ready {
                 if let Some(level) = self.has_table(x) {
-                    let made = made(self.parts.fixed(level));
+                    let made = self.parts.named(made(self.parts.fixed(level)));
                     self.parts.need(&made, level)?;
                 }
                 continue;
             }
             if x != id {
                 let Some(level) = self.level_of(x) else { continue };
-                if self.parts.made.contains_key(&made(self.parts.fixed(level))) {
+                if self.parts.known(&self.parts.named(made(self.parts.fixed(level)))).is_some() {
                     continue;
                 }
                 waiting.push((x, true));
@@ -508,16 +552,45 @@ impl<'w, 'a> Writer<'w, 'a> {
         if !is_alone {
             return self.step_of(before, count);
         }
+        let written = self.so_far();
+        let (held, body) = self.steps_here(&group, count)?;
+        // What a recursion holds is written before its next value, so only now is it known whether this one follows from a table.
+        // Real numbers are no places.
+        let is_found = held.iter().any(|&(x, is_uncertain, _)| is_uncertain && self.p.known(x).kind == Kind::Whole && !self.doubtful.contains(&x));
+        let (held, body) = if is_found {
+            self.doubtful.extend(&group);
+            self.back_to(written);
+            self.steps_here(&group, count)?
+        } else {
+            (held, body)
+        };
+        self.lines.push(body);
+        // A trial that does another number of steps ends with another number.
+        if self.is_uncertain(count) {
+            self.uncertain.extend(held.iter().map(|x| (x.2, true)));
+        }
+        self.known.lasts.extend(held.iter().map(|&(x, _, var)| (x, Given::Var(var))));
+        Ok(self.known.lasts[&before])
+    }
+
+    /// The steps of these recursions, one after the other in this thread. For each one, whether its next value follows from a table
+    /// that keeps a value, and where it holds its number.
+    fn steps_here(&mut self, group: &[Id], count: Given) -> Result<(Vec<(Id, bool, Var)>, Line)> {
+        let p = self.p;
+        let along = index(p, group[0]);
         let mut held = vec![];
-        for &x in &group {
+        for &x in group {
             let Step::Before { start, .. } = p.step(x) else { unreachable!("a group holds recursions") };
             let of = self.of(x);
             let start = self.valued(*start, of)?;
             let var = self.code.var(of);
             self.set(var, start);
+            if self.doubtful.contains(&x) || p.known(x).kind != Kind::Whole {
+                self.uncertain.insert(var, true);
+            }
             held.push((x, var));
         }
-        let step = self.code.var(Type::Natural);
+        let step = self.step(count);
         let (outer, times) = (self.held.clone(), self.times);
         self.held.extend(held.iter().map(|&(x, var)| (x, Given::Var(var))));
         self.times *= self.most(Extent::Of(limit(p, along))).max(1.0);
@@ -526,30 +599,56 @@ impl<'w, 'a> Writer<'w, 'a> {
                 let mut all = vec![];
                 for &(x, var) in &held {
                     // Each one is kept apart, because the next value of one can be the value before of another.
-                    let x = w.valued(next(w.p, x), w.code.types[var.0 as usize])?;
-                    let new = w.code.var(w.code.type_of(x));
-                    if held.len() > 1 { w.set(new, x); }
-                    all.push((var, if held.len() > 1 { new.into() } else { x }));
+                    let next = w.valued(next(w.p, x), w.code.types[var.0 as usize])?;
+                    let new = w.code.var(w.code.type_of(next));
+                    if held.len() > 1 { w.set(new, next); }
+                    all.push((x, var, if held.len() > 1 { new.into() } else { next }));
                 }
-                all.into_iter().for_each(|(var, x)| w.set(var, x));
-                Ok(())
+                Ok(all.into_iter().map(|(x, var, next)| {
+                    w.set(var, next);
+                    (x, w.is_uncertain(next), var)
+                }).collect())
             })
         });
         (self.held, self.times) = (outer, times);
-        self.lines.push(Line::Repeat { index: step, count, body: body?.0 });
-        self.known.lasts.extend(held.iter().map(|&(x, var)| (x, Given::Var(var))));
-        Ok(self.known.lasts[&before])
+        let (body, held) = body?;
+        Ok((held, Line::Repeat { index: step, count, body }))
+    }
+    /// What counts the steps of a loop. When a trial can do too many of them, each place that follows from it is looked at.
+    fn step(&mut self, count: Given) -> Var {
+        let step = self.code.var(Type::Natural);
+        if self.is_loose(count) {
+            self.uncertain.insert(step, true);
+        }
+        step
+    }
+    /// How far the code is written.
+    fn so_far(&self) -> SoFar {
+        SoFar { types: self.code.types.len(), head: self.head.len(), lines: self.lines.len(), tables: self.tables.len(), sizes: self.sizes.len(), fault: self.fault, uncertain: self.uncertain.clone(), known: self.known.clone() }
+    }
+    /// Forgets what was written since.
+    fn back_to(&mut self, there: SoFar) {
+        self.code.types.truncate(there.types);
+        self.head.truncate(there.head);
+        self.lines.truncate(there.lines);
+        self.tables.truncate(there.tables);
+        self.addresses.truncate(there.tables);
+        self.sizes.truncate(there.sizes);
+        self.extents.truncate(there.sizes);
+        (self.fault, self.uncertain, self.known) = (there.fault, there.uncertain, there.known);
     }
 
     /// How many steps a recursion has, or how large a table is. A limit that is not a size is a fault of the step `by`.
     fn count(&mut self, limit: Id, by: Id) -> Result<Given> {
         let x = self.value(limit)?;
         if self.code.type_of(x) == Type::Natural {
-            return Ok(x);
+            return Ok(self.held_back(limit, x));
         }
         let to = self.code.var(Type::Natural);
         self.set(to, Given::Natural(0));
-        let most = self.extent(Extent::Most);
+        let high = self.p.known(limit).range.high;
+        // A trial can go past all the numbers that the limit can be.
+        let most = if self.is_loose(x) && high < u32::MAX as f64 { Given::Natural(high.max(0.0) as u64 + 1) } else { self.extent(Extent::Most) };
         let condition = self.is_inside(x, most)?;
         let yes = self.apart(|w| {
             let x = w.turned(x, Type::Natural);
@@ -557,12 +656,28 @@ impl<'w, 'a> Writer<'w, 'a> {
             Ok(())
         })?.0;
         let no = self.apart(|w| {
+            let most = w.extent(Extent::Most);
             let most = w.turned(most, Type::Wide);
             w.fail([Given::Wide(by.0 as f64 + 1.0), x, most]);
             Ok(())
         })?.0;
         self.lines.push(Line::If { condition, yes, no });
         Ok(to.into())
+    }
+
+    /// The same number, or one that this step can be when a trial went past all of them. A trial that repeats something billions of
+    /// times, because it went under 0, says nothing of how long a run takes.
+    fn held_back(&mut self, id: Id, x: Given) -> Given {
+        let high = self.p.known(id).range.high;
+        if !self.is_loose(x) || high >= u32::MAX as f64 {
+            return x;
+        }
+        let to = self.code.var(Type::Natural);
+        self.set(to, x);
+        let condition = self.call("less_natural", &[Given::Natural(high as u64), x]);
+        let nearest = Given::Natural(nearest(self.p, id) as u64);
+        self.lines.push(Line::If { condition, yes: vec![Line::Set { to, from: nearest }], no: vec![] });
+        to.into()
     }
 
     /// Reads a value from the table where it is calculated once.
@@ -578,12 +693,13 @@ impl<'w, 'a> Writer<'w, 'a> {
             }
         }
         let fixed = self.parts.fixed(level);
-        let at: Vec<Given> = free.iter().filter(|i| !fixed.contains(i)).map(|i| self.places[i]).collect();
-        let made = Made::Once { value, conditions, fixed };
+        let made = self.parts.ask(Made::Once { value, conditions, fixed, order: vec![] }, level);
+        let at: Vec<Given> = indices(p, &made).iter().map(|i| self.places[i]).collect();
         let can_fail = self.parts.need(&made, level)?;
         let sizes = directions(p, &made);
+        let is_loose = at.iter().any(|x| self.is_loose(*x));
         let place = self.flat(&at, &sizes);
-        self.read(Table::Made(made.clone()), place, self.of(value), can_fail.then_some(made))
+        self.read_looked(Table::Made(made.clone()), place, self.of(value), can_fail.then_some(made), is_loose)
     }
 
     /// The value where all the conditions are as said, and 0 elsewhere.
@@ -593,6 +709,8 @@ impl<'w, 'a> Writer<'w, 'a> {
         let to = self.code.var(self.of(value));
         let zero = self.turned(Given::Natural(0), self.of(value));
         self.set(to, zero);
+        let places = self.p.known(condition).free.iter().map(|i| self.places.get(i).copied()).collect();
+        self.of_table.push(Around { truth: is_true, condition, is, places });
         let lines = self.apart(|w| {
             let x = w.when(rest, value)?;
             w.set(to, x);
@@ -601,6 +719,18 @@ impl<'w, 'a> Writer<'w, 'a> {
         let (yes, no) = if is { (lines, vec![]) } else { (vec![], lines) };
         self.lines.push(Line::If { condition: is_true, yes, no });
         Ok(to.into())
+    }
+
+    /// The next value of a recursion, from the table where the recursion made step by step already has it.
+    fn next_of(&mut self, id: Id) -> Result<Option<Given>> {
+        let Some(&before) = self.parts.nexts.get(&id) else { return Ok(None) };
+        let is_inside = self.parts.around(self.level).into_iter().any(|x| self.parts.levels[x].group.contains(&before));
+        if is_inside || self.is_made_here(id) || self.held.contains_key(&before) || self.level_of(before).is_none() {
+            return Ok(None);
+        }
+        let Some(&step) = self.places.get(&index(self.p, before)) else { return Ok(None) };
+        let after = self.call("add_natural", &[step, Given::Natural(1)]);
+        self.step_of(before, after).map(Some)
     }
 
     /// A recursion made step by step, before this step.
@@ -622,8 +752,9 @@ impl<'w, 'a> Writer<'w, 'a> {
         // The size of the first direction does not change where a number is.
         let mut sizes = vec![Extent::Step(along)];
         sizes.extend(directions(p, &made));
+        let is_loose = at.iter().any(|x| self.is_loose(*x));
         let place = self.flat(&at, &sizes);
-        self.read(Table::Made(made.clone()), place, self.of(id), can_fail.then_some(made))
+        self.read_looked(Table::Made(made.clone()), place, self.of(id), can_fail.then_some(made), is_loose)
     }
 
     // ---- Tables
@@ -638,7 +769,57 @@ impl<'w, 'a> Writer<'w, 'a> {
         place
     }
 
+    /// How many numbers a table has, when a thread can have another size for it: one that failed, or one that a trial calculates
+    /// from numbers that nobody calculated. Such a thread can have places outside of the table.
+    fn uncertain_room(&mut self, table: &Table, is_loose: bool) -> Option<Given> {
+        let (all, steps) = match table {
+            Table::Made(made @ Made::Steps { before, .. }) => (directions(self.p, made), Some(room(self.p, limit(self.p, index(self.p, *before))))),
+            Table::Made(made) => (directions(self.p, made), None),
+            _ => return None,
+        };
+        let is_uncertain = |x: &Extent| matches!(x, Extent::Of(id) | Extent::Largest(id) if !is_real(self.p, *id));
+        if !is_loose && !all.iter().chain(&steps).any(is_uncertain) {
+            return None;
+        }
+        let mut count = Given::Natural(1);
+        if let Some(steps) = steps {
+            let steps = self.extent(steps);
+            count = self.call("add_natural", &[steps, count]);
+        }
+        for size in all {
+            let size = self.extent(size);
+            count = self.call("multiply_natural", &[count, size]);
+        }
+        Some(count)
+    }
+
     fn read(&mut self, table: Table, place: Given, of: Type, faults: Option<Made>) -> Result<Given> {
+        self.read_looked(table, place, of, faults, false)
+    }
+    /// The same, where the place has to be looked at when it `is_loose`.
+    fn read_looked(&mut self, table: Table, place: Given, of: Type, faults: Option<Made>, is_loose: bool) -> Result<Given> {
+        let is_made = matches!(table, Table::Made(_));
+        let x = self.read_in_the_room(table, place, of, faults, is_loose)?;
+        if is_made && let Given::Var(x) = x {
+            self.uncertain.insert(x, false);
+        }
+        Ok(x)
+    }
+    fn read_in_the_room(&mut self, table: Table, place: Given, of: Type, faults: Option<Made>, is_loose: bool) -> Result<Given> {
+        let Some(count) = self.uncertain_room(&table, is_loose) else { return self.read_there(table, place, of, faults) };
+        let to = self.code.var(of);
+        let nearest = self.turned(Given::Wide(nearest(self.p, held(&table).expect("only these have such a room"))), of);
+        self.set(to, nearest);
+        let condition = self.call("less_natural", &[place, count]);
+        let yes = self.apart(|w| {
+            let x = w.read_there(table, place, of, faults)?;
+            w.set(to, x);
+            Ok(())
+        })?.0;
+        self.lines.push(Line::If { condition, yes, no: vec![] });
+        Ok(to.into())
+    }
+    fn read_there(&mut self, table: Table, place: Given, of: Type, faults: Option<Made>) -> Result<Given> {
         let piece = match store_of(self.p, &table) {
             Store::Real(Format::Real4) => "read_real_4",
             Store::Real(Format::Real8) => "read_real_8",
@@ -705,7 +886,7 @@ impl<'w, 'a> Writer<'w, 'a> {
                 let yes = self.apart(|w| {
                     // What was kept can be smaller than what this run asks.
                     let known: Vec<Dim> = sizes.iter().map(|&x| Dim::Is(x)).collect();
-                    let x = w.checked(by, at, &known, of, |w, places| {
+                    let x = w.checked(by, table, at, &known, |w, places| {
                         let place = w.flat(places, &sizes);
                         w.read(Table::Kept(table), place, of, None)
                     })?;
@@ -726,14 +907,14 @@ impl<'w, 'a> Writer<'w, 'a> {
                         return self.element_or(by, table, start, Given::Natural(1), at, &sizes, of, faults, Table::Made(made));
                     }
                     let known: Vec<Dim> = p.known(table).sizes.iter().zip(&sizes).map(|(x, &size)| if let Size::Of(x) = x { Dim::Of(*x) } else { Dim::Is(size) }).collect();
-                    return self.checked(by, at, &known, of, |w, places| {
+                    return self.checked(by, table, at, &known, |w, places| {
                         let place = w.flat(places, &sizes);
                         w.read(Table::Made(made), place, of, faults)
                     });
                 }
                 let all = &p.known(table).sizes;
                 let known: Vec<Dim> = all.iter().map(|&x| of_size(x).map_or(Dim::Any, Dim::Of)).collect();
-                self.checked(by, at, &known, of, |w, here| {
+                self.checked(by, table, at, &known, |w, here| {
                     let at: Vec<At> = here.iter().zip(at).zip(all).map(|((&place, x), &size)| At { place, id: x.id, under: of_size(size) }).collect();
                     w.written(by, table, [*old, *rows], places, &at, of)
                 })
@@ -741,7 +922,7 @@ impl<'w, 'a> Writer<'w, 'a> {
             Step::ForAll { value, indices } => {
                 let known: Vec<Dim> = indices.iter().map(|&i| Dim::Of(limit(p, i))).collect();
                 let cells = indices.iter().map(|&i| self.most(Extent::Of(limit(p, i)))).product();
-                self.checked(by, at, &known, of, |w, places| {
+                self.checked(by, table, at, &known, |w, places| {
                     if p.known(table).free.is_empty() && w.level_of(table) == Some(0) && w.parts.has_table(table, cells, w.times, true) {
                         let made = Made::Whole(table);
                         let can_fail = w.parts.need(&made, 0)?;
@@ -754,7 +935,7 @@ impl<'w, 'a> Writer<'w, 'a> {
             }
             Step::Given { sizes, .. } | Step::Constant { sizes, .. } => {
                 let known: Vec<Dim> = sizes.iter().map(|&x| Dim::Of(x)).collect();
-                self.checked(by, at, &known, of, |w, places| {
+                self.checked(by, table, at, &known, |w, places| {
                     let extents: Vec<Extent> = sizes.iter().map(|&x| Extent::Of(x)).collect();
                     let place = w.flat(places, &extents);
                     w.read(Table::Numbers(table), place, of, None)
@@ -780,7 +961,7 @@ impl<'w, 'a> Writer<'w, 'a> {
         let count = self.rows(places[0])?;
         let sizes: Vec<Option<Given>> = p.known(table).sizes[..places.len()].iter().map(|&x| of_size(x).map(|x| self.count(x, table)).transpose()).collect::<Result<_>>()?;
         // The last row written there, plus 1.
-        let (found, row) = (self.code.var(Type::Natural), self.code.var(Type::Natural));
+        let (found, row) = (self.code.var(Type::Natural), self.step(count));
         self.set(found, Given::Natural(0));
         let body = self.apart(|w| {
             let mut is_here = Given::Natural(1);
@@ -847,7 +1028,8 @@ impl<'w, 'a> Writer<'w, 'a> {
             // The farthest row that is written, or what there was before.
             (Size::Endless, Step::Replace { table: old, places, .. }) => {
                 let to = self.code.var(Type::Natural);
-                let (before, count, row) = (self.rows(*old)?, self.rows(places[0])?, self.code.var(Type::Natural));
+                let (before, count) = (self.rows(*old)?, self.rows(places[0])?);
+                let row = self.step(count);
                 self.set(to, before);
                 let body = self.apart(|w| {
                     let place = w.element(table, places[0], &[At { place: row.into(), id: None, under: of_size(p.known(places[0]).sizes[0]) }])?;
@@ -913,7 +1095,7 @@ impl<'w, 'a> Writer<'w, 'a> {
     #[allow(clippy::too_many_arguments, reason = "each one is a different thing that the two callers know")]
     fn element_or(&mut self, by: Id, step: Id, start: Id, condition: Given, at: &[At], sizes: &[Extent], of: Type, faults: Option<Made>, table: Table) -> Result<Given> {
         let known: Vec<Dim> = self.p.known(step).sizes.iter().map(|x| if let Size::Of(x) = x { Dim::Of(*x) } else { Dim::Any }).collect();
-        self.checked(by, at, &known, of, |w, places| {
+        self.checked(by, step, at, &known, |w, places| {
             let start = w.valued(start, of)?;
             let to = w.code.var(of);
             w.set(to, start);
@@ -990,17 +1172,28 @@ impl<'w, 'a> Writer<'w, 'a> {
         Ok(to.into())
     }
 
-    /// Does `then` with the places, as naturals where the size is known. When one is outside, the fault is kept and the
-    /// value is 0.
-    fn checked(&mut self, by: Id, at: &[At], sizes: &[Dim], of: Type, then: impl FnOnce(&mut Self, &[Given]) -> Result<Given>) -> Result<Given> {
-        let p = self.p;
+    /// Does `then` with the places in this table, as naturals where the size is known. When one is outside, the fault is kept
+    /// and the value is one that the table can hold, because what follows can be a place that is inside for all of these.
+    fn checked(&mut self, by: Id, table: Id, at: &[At], sizes: &[Dim], then: impl FnOnce(&mut Self, &[Given]) -> Result<Given>) -> Result<Given> {
+        let (p, of) = (self.p, self.of(table));
         let types: Vec<Type> = at.iter().map(|x| self.code.type_of(x.place)).collect();
-        let is_sure = |k: usize| match sizes[k] {
+        let is_written_so = matches!(p.step(by), Step::At { places, .. } if places.len() == at.len() && places.iter().zip(at).all(|(x, y)| y.id == Some(*x)));
+        // The program can say it only thanks to conditions, and a table can be made without them.
+        let is_around = |x: &(Id, bool)| {
+            let is_here = |around: &Around| (around.condition, around.is) == *x && !self.is_uncertain(around.truth) && p.known(x.0).free.iter().zip(&around.places).all(|(i, place)| self.places.get(i).copied() == *place);
+            self.around.iter().chain(&self.of_table).any(is_here)
+        };
+        let is_always_inside = is_written_so && self.parts.is_inside_when[by.at()].as_ref().is_some_and(|all| all.iter().all(is_around));
+        // The number that a table keeps is at most the right one, so it is inside when the right one is. Nothing is known of what
+        // follows from it.
+        let is_sure: Vec<bool> = (0..at.len()).map(|k| match sizes[k] {
+            Dim::Of(_) if self.is_loose(at[k].place) => false,
+            _ if is_always_inside => true,
             Dim::Of(size) => at[k].id.is_some_and(|place| is_inside(p, place, size)) || at[k].under.is_some_and(|under| is_same(p, under, size)),
             Dim::Is(_) => false,
             Dim::Any => types[k] == Type::Natural,
-        };
-        if (0..at.len()).all(is_sure) {
+        }).collect();
+        if is_sure.iter().all(|x| *x) {
             let places: Vec<Given> = at.iter().map(|x| self.turned(x.place, Type::Natural)).collect();
             return then(self, &places);
         }
@@ -1008,7 +1201,7 @@ impl<'w, 'a> Writer<'w, 'a> {
         self.set(is_right, Given::Natural(1));
         let mut places = vec![];
         for (k, x) in at.iter().enumerate() {
-            if is_sure(k) {
+            if is_sure[k] {
                 places.push(self.turned(x.place, Type::Natural));
                 continue;
             }
@@ -1017,11 +1210,26 @@ impl<'w, 'a> Writer<'w, 'a> {
                 Dim::Is(size) => self.extent(size),
                 Dim::Any => Given::Natural(u32::MAX as u64),
             };
+            // The table has its own room, whatever this thread thinks that its size is.
+            let room = match sizes[k] {
+                Dim::Of(of) if self.is_loose(size) => Some(self.extent(room(p, of))),
+                _ => None,
+            };
             let to = self.code.var(if let Dim::Any = sizes[k] { Type::Wide } else { Type::Natural });
             let condition = match sizes[k] {
                 Dim::Any => self.call("less_wide", &[Given::Wide(-1.0), x.place]),
                 _ if types[k] == Type::Natural => self.call("less_natural", &[x.place, size]),
                 _ => self.is_inside(x.place, size)?,
+            };
+            let condition = match room {
+                Some(room) => {
+                    let is_there = match types[k] {
+                        Type::Natural => self.call("less_natural", &[x.place, room]),
+                        _ => self.is_inside(x.place, room)?,
+                    };
+                    self.call("multiply_natural", &[condition, is_there])
+                }
+                None => condition,
             };
             let zero = self.turned(Given::Natural(0), self.code.type_of(to.into()));
             self.set(to, zero);
@@ -1044,8 +1252,8 @@ impl<'w, 'a> Writer<'w, 'a> {
             places.push(to.into());
         }
         let to = self.code.var(of);
-        let zero = self.turned(Given::Natural(0), of);
-        self.set(to, zero);
+        let nearest = self.turned(Given::Wide(nearest(p, table)), of);
+        self.set(to, nearest);
         let yes = self.apart(|w| {
             let x = then(w, &places)?;
             let x = w.turned(x, of);

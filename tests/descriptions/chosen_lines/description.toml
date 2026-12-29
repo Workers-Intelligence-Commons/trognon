@@ -1,0 +1,25 @@
+kernel = "chosen_lines"
+before = [
+    ["size", "wanted"],
+    ["size", "width"],
+    ["size", "lines"],
+    ["take", "line", "natural", "wanted"],
+    ["take", "input", "real_32", "lines", "width"],
+    ["give", "result", "real_32", "wanted", "width"],
+    ["groups", "one", "wanted"],
+    ["threads", "thread", 64],
+]
+does = [
+    ["place", "read", "line", "one"],
+    ["repeat", "column", "thread", "width", 64],
+    ["x", "read", "input", "place", "column"],
+    ["write", "result", "one", "column", "x"],
+    ["end"],
+]
+what = [
+    ["each", "i", "wanted"],
+    ["each", "j", "width"],
+    ["at", "read", "line", "i"],
+    ["y", "read", "input", "at", "j"],
+    ["write", "result", "i", "j", "y"],
+]

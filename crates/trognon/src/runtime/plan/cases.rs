@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use crate::runtime::assembler::description::{Description, Values, What, value};
-use trognon_program::{Format, Id, One, Set, Step};
+use trognon_program::{Format, Id, One, Program, Set, Step};
 
 /// How long one case can be, in steps of the machine. It only sets how long the tests take.
 pub const LONG: u64 = 1 << 19;
@@ -100,8 +100,20 @@ impl Work {
     }
 }
 
+/// How the sizes and the numbers of a case are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Draw {
+    /// Every size and every number in the same way.
+    Usual,
+    /// The numbers that say a place stay near what a table can have, and the others have any bits.
+    Near,
+    /// One size is as large as a case can be, and the others leave it the room, because a step can need more than the other
+    /// cases have.
+    Far,
+}
+
 /// Sizes that this choice of the settings accepts. They can still ask for a place outside of a table.
-fn sizes(of: &Description, chosen: &Values, turns: &[u64], large: Option<(usize, u64)>, random: &mut Random) -> Option<Values> {
+fn sizes(of: &Description, chosen: &Values, turns: &[u64], large: Option<(usize, u64)>, draw: Draw, random: &mut Random) -> Option<Values> {
     let mut sizes = Values::new();
     let mut known = chosen.clone();
     // In any order, because each size can depend on any other one. The large one comes first, so that the others follow it,
@@ -114,12 +126,20 @@ fn sizes(of: &Description, chosen: &Values, turns: &[u64], large: Option<(usize,
         let mut pick = || match (only, large) {
             (Some(x), _) => *x,
             (None, Some((large, x))) if large == k && when < 2 => x,
+            // The smallest ones leave the most to the large one.
+            _ if draw == Draw::Far && when < 2 => turns[random.below(3.min(turns.len() as u32)) as usize],
             // Two sizes that are equal can also be a case of their own.
             _ if !there.is_empty() && random.below(6) == 0 => there[random.below(there.len() as u32) as usize],
             // The size of a table is often the product of two others.
             _ if !there.is_empty() && (when == 2 || random.below(3) == 0) => {
-                let mut one = || there[random.below(there.len() as u32) as usize];
-                one().saturating_mul(one())
+                let one = match (draw, large) {
+                    (Draw::Far, Some((_, x))) => x,
+                    _ => there[random.below(there.len() as u32) as usize],
+                };
+                // Or of one of them and a number that the kernel is written with.
+                let is_written = when == 2 && (draw == Draw::Far || draw == Draw::Near && random.below(2) == 0);
+                let all = if is_written { turns } else { &there };
+                one.saturating_mul(all[random.below(all.len() as u32) as usize])
             }
             // Small ones are more likely.
             _ => {
@@ -137,19 +157,23 @@ fn sizes(of: &Description, chosen: &Values, turns: &[u64], large: Option<(usize,
 }
 
 /// Sizes that this choice of the settings accepts, those to try first at the beginning. `rank` says which kind of case it is.
-pub fn candidates(of: &Description, what: &What, work: &Work, chosen: &Values, rank: u64, random: &mut Random) -> Vec<Values> {
+pub fn candidates(of: &Description, what: &What, work: &Work, chosen: &Values, rank: u64, draw: Draw, random: &mut Random) -> Vec<Values> {
+    let is_far = draw == Draw::Far;
     let turns = turns(of, chosen);
+    let most = if is_far { LONG } else { WORK };
     // In half of the cases one size is large, each one in its turn, because a kernel often does something else only there.
     // When a large one makes every case too long, another one takes its place.
     let mut all: Vec<(u64, Values)> = vec![];
     let mut larges: Vec<Option<(usize, u64)>> = match rank % 2 {
         0 => vec![None],
-        _ => turns[turns.len() / 2..].iter().map(|x| Some((rank as usize / 2 % of.sizes.len().max(1), *x))).collect(),
+        _ => turns[if is_far { 0 } else { turns.len() / 2 }..].iter().map(|x| Some((rank as usize / 2 % of.sizes.len().max(1), *x))).collect(),
     };
     while all.is_empty() && !larges.is_empty() {
-        let large = larges.swap_remove(random.below(larges.len() as u32) as usize);
-        let found = (0..TRIES).filter_map(|_| sizes(of, chosen, &turns, large, random)).map(|x| (work.of(of, what, &x), x));
-        all = found.filter(|x| x.0 <= WORK).collect();
+        // They go up, so the last one is the largest.
+        let next = if is_far { larges.len() - 1 } else { random.below(larges.len() as u32) as usize };
+        let large = larges.swap_remove(next);
+        let found = (0..TRIES).filter_map(|_| sizes(of, chosen, &turns, large, draw, random)).map(|x| (work.of(of, what, &x), x));
+        all = found.filter(|x| x.0 <= most).collect();
     }
     all.sort();
     all.dedup();
@@ -160,15 +184,48 @@ pub fn candidates(of: &Description, what: &What, work: &Work, chosen: &Values, r
     order.into_iter().map(|x| x.1.1).collect()
 }
 
+/// The tables whose numbers say a place in a table, or how far something goes.
+fn where_or_how_far(p: &Program) -> BTreeSet<Id> {
+    let mut left: Vec<Id> = p.ids().flat_map(|id| match p.step(id) {
+        Step::At { places, .. } => places.clone(),
+        Step::Index { limit } => vec![*limit],
+        _ => vec![],
+    }).collect();
+    let mut seen = BTreeSet::new();
+    while let Some(id) = left.pop() {
+        if seen.insert(id) {
+            left.extend(p.step(id).uses());
+        }
+    }
+    seen
+}
+
 /// Random numbers for these sizes. With `is_few` they are taken among a few, so that some are equal, and with both zeros.
-pub fn case(of: &Description, what: &What, values: &Values, is_few: bool, random: &mut Random) -> Option<Case> {
+pub fn case(of: &Description, what: &What, values: &Values, draw: Draw, is_few: bool, random: &mut Random) -> Option<Case> {
     let largest = of.sizes.iter().map(|x| values[&x.0]).max().unwrap_or(1) as u32;
+    // The length of a table can be far larger than the places that a kernel reads in it.
+    let shorter = of.sizes.iter().filter(|x| !of.is_only_a_length(&x.0)).map(|x| values[&x.0]).max().map_or(largest, |x| x as u32);
     let mut tables = Tables::new();
+    let say_where = where_or_how_far(&what.program);
     for (name, &id) in &what.tables {
+        if let Some(numbers) = &of.tables[name].numbers {
+            tables.insert(name.clone(), numbers.clone());
+            continue;
+        }
         let sizes: Vec<u64> = of.tables[name].sizes.iter().map(|x| value(x, values)).collect::<Option<_>>()?;
         let count = sizes.iter().try_fold(1u64, |all, x| all.checked_mul(*x)).filter(|x| *x <= TABLE)? as usize;
         let Step::Given { set, .. } = what.program.step(id) else { unreachable!("a table is given") };
+        // A place is under the size of one direction, which can be far smaller than the others.
+        let largest = match draw {
+            Draw::Usual => largest,
+            Draw::Far => of.sizes.iter().map(|x| values[&x.0]).min().unwrap_or(1) as u32,
+            Draw::Near if random.below(3) == 0 => largest,
+            Draw::Near if random.below(2) == 0 => shorter,
+            Draw::Near => of.sizes.get(random.below(of.sizes.len().max(1) as u32) as usize).map_or(largest, |x| values[&x.0] as u32),
+        };
         let numbers = match set {
+            // Its bits can hold anything.
+            Set::Natural if draw != Draw::Usual && !say_where.contains(&id) => (0..count).map(|_| random.bits() as u32 as f64).collect(),
             // It can be a place or a length, so it goes a little further than what there is, and is often near the end.
             Set::Natural => (0..count).map(|_| if random.below(2) == 0 { largest.saturating_sub(1) + random.below(3) } else { random.below(largest + 2) } as f64).collect(),
             _ if is_few => (0..count).map(|_| FEW[random.below(FEW.len() as u32) as usize]).collect(),

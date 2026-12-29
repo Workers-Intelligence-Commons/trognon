@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use trognon::runtime::assembler::description::{Description, Values, What, Way, how::How, value};
 use trognon::runtime::plan::{
     backend::{Backend, Failure as Refusal, Kernel, Launch, Prepared, Threads},
-    cases::{LONG, WHOLE, Work, candidates, case, encoded, limit, read_back, shown_values},
+    cases::{Draw, LONG, WHOLE, Work, candidates, case, encoded, limit, read_back, shown_values},
     kernels::settings,
 };
 pub use trognon::runtime::plan::cases::{Case, Tables};
@@ -99,8 +99,17 @@ pub struct Agreed {
     pub cases: Vec<Case>,
 }
 
+/// Which sizes have to reach every setting and every step of a description.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Reaching {
+    /// The usual ones alone.
+    Usual,
+    /// Those near and far from what the kernel accepts too, because some kernels accept few of the usual ones, or none.
+    Every,
+}
+
 /// Both parts of a description give the same results, for every setting.
-pub fn agree(of: &Description, seed: u64) -> Agreed {
+pub fn agree(of: &Description, seed: u64, reaching: Reaching) -> Agreed {
     let what = of.what(u32::MAX).expect("the description was read");
     let how = of.how().expect("the description was read");
     let work = Work::new(&what);
@@ -110,20 +119,32 @@ pub fn agree(of: &Description, seed: u64) -> Agreed {
     let mut cases = vec![];
     let mut is_found = vec![false; choices.len()];
     // More cases while a step was never done, because a case can be rare.
+    let mut usual = 0;
     for round in 0..ROUNDS {
-        let found = shared_out(0..choices.len() as u64 * CASES, |k| {
-            let chosen = &choices[(k / CASES) as usize];
-            one(of, &what, &how, &work, chosen, round * CASES + k % CASES, &mut Random((seed << 40 | round << 32 | k).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
-        });
-        for (k, one) in found.into_iter().enumerate() {
-            if let Some((case, lines, wrong)) = one {
-                is_found[k / CASES as usize] = true;
-                seen.extend(lines);
-                faults.extend(wrong);
-                cases.push(case);
+        // Every kind of case has its own numbers, so none takes the place of another.
+        for draw in [Draw::Usual, Draw::Near, Draw::Far] {
+            // It takes the longest, so it waits until the others have found enough cases or had the time to.
+            if draw == Draw::Far && (cases.len() as u64) < LEAST && round < LEAST / CASES {
+                continue;
+            }
+            let of_it = (draw as u64) << 24;
+            let found = shared_out(0..choices.len() as u64 * CASES, |k| {
+                let chosen = &choices[(k / CASES) as usize];
+                one(of, &what, &how, &work, chosen, round * CASES + k % CASES, draw, &mut Random((seed << 40 | round << 32 | of_it | k).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+            });
+            for (k, one) in found.into_iter().enumerate() {
+                if let Some((case, lines, wrong)) = one {
+                    faults.extend(wrong);
+                    cases.push(case);
+                    usual += u64::from(draw == Draw::Usual);
+                    if draw == Draw::Usual || reaching == Reaching::Every {
+                        is_found[k / CASES as usize] = true;
+                        seen.extend(lines);
+                    }
+                }
             }
         }
-        if !faults.is_empty() || cases.len() as u64 >= LEAST && is_found.iter().all(|x| *x) && machine::all(&how).is_subset(&seen) {
+        if !faults.is_empty() || usual >= LEAST && is_found.iter().all(|x| *x) && machine::all(&how).is_subset(&seen) {
             break;
         }
     }
@@ -148,9 +169,10 @@ pub fn agree(of: &Description, seed: u64) -> Agreed {
 type Faults = Vec<(usize, String)>;
 
 /// Finds a case and compares both parts. `rank` says which kind of case it is.
-fn one(of: &Description, what: &What, how: &How, work: &Work, chosen: &Values, rank: u64, random: &mut Random) -> Option<(Case, BTreeSet<Reached>, Faults)> {
-    for values in candidates(of, what, work, chosen, rank, random) {
-        let Some(case) = case(of, what, &values, rank % CASES == 2, random) else { continue };
+#[allow(clippy::too_many_arguments)]
+fn one(of: &Description, what: &What, how: &How, work: &Work, chosen: &Values, rank: u64, draw: Draw, random: &mut Random) -> Option<(Case, BTreeSet<Reached>, Faults)> {
+    for values in candidates(of, what, work, chosen, rank, draw, random) {
+        let Some(case) = case(of, what, &values, draw, rank % CASES == 2, random) else { continue };
         let mut lines = BTreeSet::new();
         let right = Right { of, what, case: &case };
         let nothing = || of.tables.iter().filter(|x| x.1.way != Way::Take).map(|(name, x)| (name.clone(), vec![f64::NAN; x.sizes.iter().map(|x| value(x, &case.values).unwrap() as usize).product()])).collect();
@@ -179,11 +201,12 @@ fn one(of: &Description, what: &What, how: &How, work: &Work, chosen: &Values, r
 /// Every table of this case still and small, but one number, which moves alone and far. Each number has its turn.
 fn frozen(of: &Description, case: &Case) -> Vec<(String, Case)> {
     let stay = |name: &str, x: f64| match of.tables[name].set {
+        _ if of.tables[name].numbers.is_some() => x,
         Set::Natural => x,
         Set::Real(format) => machine::rounded(format, x / 128.0),
     };
     let still: Tables = case.tables.iter().map(|(name, all)| (name.clone(), all.iter().map(|x| stay(name, *x)).collect())).collect();
-    let places: Vec<(&String, usize)> = still.iter().flat_map(|(name, all)| (0..all.len()).map(move |k| (name, k))).collect();
+    let places: Vec<(&String, usize)> = still.iter().filter(|x| of.tables[x.0].numbers.is_none()).flat_map(|(name, all)| (0..all.len()).map(move |k| (name, k))).collect();
     let move_one = |(name, k): (&String, usize)| {
         let mut tables = still.clone();
         let x = &mut tables.get_mut(name).expect("it was just there")[k];
@@ -336,7 +359,7 @@ pub fn all_tests(name: &str, text: &str, code: &[u8], on: &mut dyn Backend, hard
             return said;
         }
     };
-    let Agreed { faults, cases } = agree(&of, 0);
+    let Agreed { faults, cases } = agree(&of, 0, Reaching::Every);
     said.faults.extend(faults.into_iter().chain(solve(&of)));
     said.cases = cases.len();
     // A kernel whose description is wrong could write anywhere.

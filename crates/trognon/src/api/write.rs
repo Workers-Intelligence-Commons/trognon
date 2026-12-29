@@ -16,7 +16,7 @@ use std::{
         atomic::{AtomicU32, Ordering},
     },
 };
-use trognon_program::{Format, Id, One, Place, Set, Two, Writing, Wrong};
+use trognon_program::{Format, Id, One, Place, Range, Set, Two, Writing, Wrong};
 
 /// A step as C holds it. It is never a true address: the high half says which program it belongs to, so
 /// that a step of another program is seen, and the low half says which step it is, from 1.
@@ -136,6 +136,15 @@ pub unsafe extern "C" fn trognon_end(program: *mut Program) -> Error {
         return Error::NONE;
     };
     if let State::Written(writing) = &mut program.state {
+        for (id, count) in writing.divisors() {
+            let from = program.constants.get(&id).copied().unwrap_or(std::ptr::null()).cast::<u32>();
+            if !from.is_null() && count > 0 {
+                // SAFETY: a constant has as many numbers as its sizes say, until this function returns.
+                let numbers = (0..count as usize).map(|k| unsafe { from.add(k).read_unaligned() } as f64);
+                let range = numbers.map(Range::only).reduce(Range::with).expect("it has a number");
+                writing.holds(id, range);
+            }
+        }
         program.state = match take(writing).end() {
             Ok(done) => State::Done(Arc::new(unsafe { Ready::new(program.number, done, &program.constants) })),
             Err(mistake) => State::Wrong(mistake.into()),
@@ -291,7 +300,10 @@ pub unsafe extern "C" fn trognon_constant_(
             w.refuse(Wrong::UnknownSet);
             Set::Natural
         });
-        w.constant(set, &p.ids_of(count, all))
+        let sizes = p.ids_of(count, all);
+        // The numbers do not change before the program ends, so the same ones at the same address are one table.
+        let known = p.constants.iter().find(|x| *x.1 == numbers && w.is_constant(*x.0, set, &sizes)).map(|x| *x.0);
+        known.unwrap_or_else(|| w.constant(set, &sizes))
     });
     if let Some(program) = unsafe { OPEN.get().as_mut() } {
         program.constants.insert(program.id_of(x), numbers);

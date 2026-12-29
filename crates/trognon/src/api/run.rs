@@ -13,11 +13,13 @@ use crate::api::{
 use std::{
     collections::HashMap,
     ffi::c_void,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, MutexGuard,
-        mpsc::{Sender, channel},
+        mpsc::{RecvTimeoutError, Sender, channel},
     },
     thread,
+    time::Duration,
 };
 use crate::runtime::assembler::parts::{Store, store};
 use crate::runtime::plan::{
@@ -80,7 +82,7 @@ pub struct Run {
 }
 
 fn locked<T>(x: &Mutex<T>) -> MutexGuard<'_, T> {
-    // Nothing panics while it holds one of these, so what is inside is always whole.
+    // Only the work of a program can panic while it holds one of these, and [`Ready::guarded`] replaces what it leaves.
     x.lock().unwrap_or_else(|x| x.into_inner())
 }
 
@@ -100,7 +102,7 @@ impl Ready {
     pub unsafe fn new(number: u32, program: Done, constants: &HashMap<Id, *const c_void>) -> Ready {
         let mut all = HashMap::new();
         for id in program.ids() {
-            let Step::Constant { set, sizes } = program.step(id) else { continue };
+            let Step::Constant { set, sizes, .. } = program.step(id) else { continue };
             let count = sizes.iter().map(|&x| program.known(x).range.high as u64).product();
             let from = constants.get(&id).copied().unwrap_or(std::ptr::null());
             if from.is_null() {
@@ -135,19 +137,31 @@ impl Ready {
             Stop::TooLarge(id) => (Code::Outside, format!("{}: the size that the run gives is larger than its maximum", self.at(*id))),
             Stop::Outside(x) => (Code::Outside, format!("{}: the place {} is outside of the table, whose size is {}", self.at(Id(x.step)), x.place, x.size)),
             Stop::NoRoom => (Code::NoRoom, "the memory of the hardware is too small for this run".into()),
-            Stop::WrongPlan | Stop::Unfit(_) => (Code::WrongProgram, "Trognon has a mistake: the plan that it made for this program is wrong, so nothing ran".into()),
+            Stop::WrongPlan | Stop::Unfit(_) | Stop::Faulty | Stop::Unfinished => (Code::WrongProgram, "Trognon has a mistake: the plan that it made for this program is wrong, so nothing ran".into()),
+            Stop::Broken => (Code::WrongProgram, "Trognon has a mistake and stopped in the middle of its work, so this program cannot run any more".into()),
             Stop::NotYet(x) => (Code::WrongProgram, format!("{}: Trognon cannot calculate this yet: {}", self.at(x.0), x.1)),
             Stop::Hardware(Failure::NoDevice) => (Code::WrongProgram, "there is no hardware that Trognon can use".into()),
             Stop::Hardware(Failure::NoFunction(name)) => (Code::WrongProgram, format!("a kernel cannot run: {}", no_function(name))),
             Stop::Hardware(failure) => (Code::WrongProgram, format!("the hardware failed: {failure:?}")),
         }
     }
+    /// Does this work of the machine. When Trognon itself fails in the middle of it, the runs still have to end with an error,
+    /// because the software waits for them (ADR 0053).
+    fn guarded<T>(&self, work: impl FnOnce(&mut Sequential) -> Result<T, Stop>) -> Result<T, Stop> {
+        let found = catch_unwind(AssertUnwindSafe(|| match &mut *locked(&self.machine) {
+            Ok(machine) => work(machine),
+            Err(stop) => Err(stop.clone()),
+        }));
+        found.unwrap_or_else(|_| {
+            // Nobody knows what it holds now. Giving its memory back can fail too.
+            let old = std::mem::replace(&mut *locked(&self.machine), Err(Stop::Broken));
+            let _ = catch_unwind(AssertUnwindSafe(|| drop(old)));
+            Err(Stop::Broken)
+        })
+    }
     fn run(&self, given: &Given, writes: &[(Id, Set, Lent)]) -> Result<(), (Code, String)> {
         let wanted: Vec<Id> = writes.iter().map(|x| x.0).collect();
-        let found = match &mut *locked(&self.machine) {
-            Ok(machine) => machine.run(given, &wanted),
-            Err(stop) => Err(stop.clone()),
-        };
+        let found = self.guarded(|machine| machine.run(given, &wanted));
         for (&(id, set, to), bytes) in writes.iter().zip(&found.map_err(|x| self.held(&x))?) {
             let bytes = turned(bytes, store(&self.program, id), set).ok_or_else(|| (Code::Outside, format!("{}: a result does not fit in 32 bits", self.at(id))))?;
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), to.0.cast(), bytes.len()) };
@@ -233,7 +247,8 @@ fn send(ready: &Arc<Ready>, given: Given, writes: Vec<(Id, Set, Lent)>, outcome:
         line.to = Some(to);
         // The thread ends when the program goes away, because the other end goes with it.
         thread::spawn(move || {
-            for Job { ready, number, given, writes, outcome } in from {
+            let mut next = from.recv();
+            while let Ok(Job { ready, number, given, writes, outcome }) = next {
                 let broken = locked(&ready.line).broken.clone().filter(|x| number <= x.0);
                 let found = match broken {
                     Some((_, code, message)) => Err((code, message)),
@@ -245,10 +260,25 @@ fn send(ready: &Arc<Ready>, given: Given, writes: Vec<(Id, Set, Lent)>, outcome:
                     let mut line = locked(&ready.line);
                     line.broken = Some((line.started, *code, message.clone()));
                 }
+                let wait = ready.guarded(|machine| Ok(machine.rests_after())).unwrap_or(Duration::MAX);
+                // Waiting for a run does not keep the program.
+                let program = Arc::downgrade(&ready);
                 drop(ready);
                 outcome.end(match found {
                     Ok(()) => Held::nothing(),
                     Err((code, message)) => Held::new(code, message),
+                });
+                next = from.recv_timeout(wait).or_else(|x| {
+                    if x == RecvTimeoutError::Timeout
+                        && let Some(ready) = program.upgrade()
+                    {
+                        // When this fails, the next run says it.
+                        let _ = ready.guarded(|machine| {
+                            machine.rest();
+                            Ok(())
+                        });
+                    }
+                    from.recv()
                 });
             }
         });
@@ -374,5 +404,44 @@ pub unsafe extern "C" fn trognon_callback_when_done(run: *mut Run, callback: Cal
 pub unsafe extern "C" fn trognon_free_run(run: *mut Run) {
     if !run.is_null() {
         drop(unsafe { Box::from_raw(run) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::plan::room::tests::Takes;
+    use std::{ffi::CStr, sync::mpsc};
+    use trognon_program::Writing;
+
+    extern "C" fn ended(error: Error, to: *mut c_void) {
+        let message = if error.message.is_null() { String::new() } else { unsafe { CStr::from_ptr(error.message) }.to_string_lossy().into_owned() };
+        unsafe { &*to.cast::<mpsc::Sender<String>>() }.send(message).unwrap();
+    }
+
+    /// The software waits for the end of its runs, so they end even when Trognon has a mistake (ADR 0053).
+    #[test]
+    fn a_failure_inside_of_trognon_ends_every_run_with_an_error() {
+        let mut w = Writing::new();
+        let n = w.number(4.0);
+        let i = w.within(n);
+        let result = w.for_all(i, &[i]);
+        let program = w.end().unwrap();
+        let mut on = Takes::default();
+        on.panics = true;
+        let on = Counted::new(Box::new(on), Arc::default());
+        let machine = Sequential::new(program.clone(), Box::new(on), Duration::MAX, &HashMap::new());
+        let ready = Arc::new(Ready { number: 0, program, machine: Mutex::new(machine), line: Mutex::default() });
+        let mut numbers = [0u32; 4];
+        let (mut to, from) = channel::<String>();
+        for _ in 0..3 {
+            let outcome = Arc::<Outcome>::default();
+            locked(&outcome.0).waiting.push((ended, Lent((&raw mut to).cast())));
+            send(&ready, Given::default(), vec![(result, Set::Natural, Lent(numbers.as_mut_ptr().cast()))], outcome);
+        }
+        for _ in 0..3 {
+            let message = from.recv_timeout(Duration::from_secs(20)).expect("a run never ends");
+            assert!(message.contains("Trognon has a mistake"), "{message}");
+        }
     }
 }

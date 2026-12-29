@@ -12,7 +12,7 @@ fn faults(name: &str, text: &str) -> Vec<String> {
 
 #[test]
 fn right_descriptions_are_shown_right_for_every_size() {
-    for name in ["matrix_product", "matrix_product_when_cooperative_instructions_are_available", "rms_norm", "mix", "short_convolution", "linear_attention", "attention"] {
+    for name in ["matrix_product", "matrix_product_when_cooperative_instructions_are_available", "rms_norm", "mix", "short_convolution", "linear_attention", "attention", "chosen_lines", "packed_digits", "stretched"] {
         let start = std::time::Instant::now();
         let found = faults(name, &text(name));
         println!("{name}: {:.1} s", start.elapsed().as_secs_f64());
@@ -21,7 +21,7 @@ fn right_descriptions_are_shown_right_for_every_size() {
 }
 
 /// Each of them is wrong only for some sizes: what is right, what takes its place, and what the solver has to say.
-const MISTAKES: [(&str, &str, &str, &str); 12] = [
+const MISTAKES: [(&str, &str, &str, &str); 22] = [
     ("matrix_product", r#"["must", "left_over", 0],"#, r#"["must", "left_over", "left_over"],"#, "never be written"),
     ("matrix_product", r#"["x6", "less", "x5", "columns"],"#, r#"["x6", "less", "x5", "right_rows"],"#, "outside of right"),
     ("matrix_product", r#"["x8", "less", "term", "terms"],"#, r#"["x8", "less", "term", "right_rows"],"#, "outside of left"),
@@ -34,6 +34,19 @@ const MISTAKES: [(&str, &str, &str, &str); 12] = [
     ("attention", r#"["x10", "less", "i", "key"],"#, r#"["x10", "less", "i", "value"],"#, "outside of queries"),
     ("attention", r#"["x103", "less", "n", "value"],"#, r#"["x103", "less", "n", "key"],"#, "never be written"),
     ("attention", r#"["x101", "same", "crew", 0],"#, r#"["x101", "less", "crew", 2],"#, "written twice"),
+    // The place is a number that a table holds.
+    ("chosen_lines", r#"["x", "read", "input", "place", "column"],"#, r#"["x", "read", "input", "column", "place"],"#, "outside of input"),
+    ("chosen_lines", r#"["repeat", "column", "thread", "width", 64],"#, r#"["repeat", "column", "thread", "lines", 64],"#, "outside of input"),
+    ("chosen_lines", r#"["place", "read", "line", "one"],"#, r#"["place", "read", "line", "thread"],"#, "outside of line"),
+    ("chosen_lines", r#"["groups", "one", "wanted"],"#, r#"["groups", "one", "lines"],"#, "outside of line"),
+    // The maths say the place by a quotient and a remainder.
+    ("packed_digits", r#"["second", "add", "start", 1],"#, r#"["second", "add", "start", 2],"#, "outside of packed"),
+    ("packed_digits", r#"["start", "multiply", "group", 2],"#, r#"["start", "multiply", "group", 3],"#, "outside of packed"),
+    ("packed_digits", r#"["x3", "multiply", "group", 8],"#, r#"["x3", "multiply", "group", 4],"#, "written twice"),
+    ("packed_digits", r#"["threads", "thread", 8],"#, r#"["threads", "thread", 4],"#, "never be written"),
+    // A condition leaves out the first turns that read the place.
+    ("stretched", r#"["is_read", "less", 5, "count"],"#, r#"["is_read", "less", 4, "count"],"#, "outside of input"),
+    ("stretched", r#"["is_late", "less", 4, "at"],"#, r#"["is_late", "less", 5, "at"],"#, "never be written"),
 ];
 
 #[test]

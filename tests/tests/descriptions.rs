@@ -11,7 +11,7 @@ use trognon_reference::{
 use trognon_tests::{
     Random,
     author::{PATIENCE, given, shown},
-    kernels::{Agreed, agree},
+    kernels::{Agreed, Reaching, agree},
     shared_out,
 };
 
@@ -123,7 +123,7 @@ fn both_parts_of_a_description_agree() {
                 continue;
             }
         };
-        let Agreed { faults, cases } = agree(&read, 0);
+        let Agreed { faults, cases } = agree(&read, 0, Reaching::Usual);
         println!("{kernel}: {} cases, {:.1} s", cases.len(), start.elapsed().as_secs_f64());
         wrong.extend(faults.into_iter().map(|x| format!("{kernel}: {x}")));
     }
@@ -143,7 +143,7 @@ const NOT_SEEN: [&str; 3] = [
 fn a_mistake_in_how_a_kernel_calculates_is_seen() {
     let mut random = Random(3);
     let (mut refused, mut seen, mut left) = (0, 0, vec![]);
-    for kernel in ["matrix_product", "short_convolution", "linear_attention", "choose", "mix", "attention"] {
+    for kernel in ["matrix_product", "short_convolution", "linear_attention", "choose", "mix", "attention", "chosen_lines", "packed_digits", "stretched"] {
         let text = text(kernel);
         let lines: Vec<&str> = text.lines().collect();
         let first = lines.iter().position(|x| *x == "does = [").unwrap() + 1;
@@ -163,7 +163,7 @@ fn a_mistake_in_how_a_kernel_calculates_is_seen() {
             let text = [&lines[..k], &[&new], &lines[k + 1..]].concat().join("\n");
             match Description::read(&text, kernel) {
                 Err(_) => refused += 1,
-                Ok(read) if { tried += 1; agree(&read, 0).faults.is_empty() } => if !NOT_SEEN.contains(&new.trim()) { left.push(format!("{kernel}:{}: {} -> {}", k + 1, lines[k].trim(), new.trim())) },
+                Ok(read) if { tried += 1; agree(&read, 0, Reaching::Usual).faults.is_empty() } => if !NOT_SEEN.contains(&new.trim()) { left.push(format!("{kernel}:{}: {} -> {}", k + 1, lines[k].trim(), new.trim())) },
                 Ok(_) => seen += 1,
             }
         }

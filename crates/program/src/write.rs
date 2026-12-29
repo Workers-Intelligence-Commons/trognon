@@ -211,7 +211,16 @@ impl Writing {
             }
         }
         let rank = sizes.len();
-        self.add(Step::Constant { set, sizes }, Some(rank))
+        self.add(Step::Constant { set, sizes, range: None }, Some(rank))
+    }
+    /// Whether this step is a constant with this set and these sizes.
+    pub fn is_constant(&self, id: Id, set: Set, sizes: &[Id]) -> bool {
+        let number = |x: &Id| match self.steps.get(x.at()) {
+            Some(Step::Number(x)) => Some(x.to_bits()),
+            _ => None,
+        };
+        matches!(self.steps.get(id.at()), Some(Step::Constant { set: of, sizes: mine, .. })
+            if *of == set && mine.len() == sizes.len() && mine.iter().zip(sizes).all(|(a, b)| number(a).is_some() && number(a) == number(b)))
     }
     pub fn replace(&mut self, table: Id, by: Id, places: &[Id]) -> Id {
         let (table, by) = (self.of(table), self.of(by));
@@ -239,6 +248,28 @@ impl Writing {
         )
     }
 
+    /// The constants of whole numbers that something is divided by, with how many numbers each one has. To know that none is 0
+    /// says how large the quotient can be.
+    pub fn divisors(&self) -> Vec<(Id, u64)> {
+        let mut all: Vec<(Id, u64)> = vec![];
+        for step in &self.steps {
+            if let Step::Two(crate::Two::Divide, _, by) = step
+                && let Some(Step::At { table, .. }) = self.steps.get(by.at())
+                && let Some(Step::Constant { set: Set::Natural, sizes, range: None }) = self.steps.get(table.at())
+                && !all.iter().any(|x| x.0 == *table)
+            {
+                let size = |x: &Id| if let Some(Step::Number(x)) = self.steps.get(x.at()) { *x as u64 } else { 0 };
+                all.push((*table, sizes.iter().map(size).product()));
+            }
+        }
+        all
+    }
+    /// Says that every number of this constant is in this range.
+    pub fn holds(&mut self, constant: Id, of: crate::Range) {
+        if let Some(Step::Constant { range, .. }) = self.steps.get_mut(constant.at()) {
+            *range = Some(of);
+        }
+    }
     /// Looks at the whole program, and refuses it when something is wrong.
     pub fn end(self) -> Result<Program, Mistake> {
         end::end(self)

@@ -43,6 +43,8 @@ pub struct Table {
     pub way: Way,
     pub set: Set,
     pub sizes: Vec<Word>,
+    /// What it holds, when it is always the same. The code can then know these numbers without reading them.
+    pub numbers: Option<Vec<f64>>,
 }
 
 /// How a size is calculated from others.
@@ -89,7 +91,7 @@ pub struct Description {
 
 const PARTS: [&str; 3] = ["before", "does", "what"];
 /// In the order in which `before` has them.
-const DECLARES: [&str; 12] = ["setting", "size", "count", "must", "take", "change", "give", "shared", "own", "team", "groups", "threads"];
+const DECLARES: [&str; 13] = ["setting", "size", "count", "must", "take", "known", "change", "give", "shared", "own", "team", "groups", "threads"];
 
 fn whole(word: &str) -> Option<Whole> {
     Some(match word {
@@ -140,10 +142,14 @@ pub fn value(word: &Word, values: &Values) -> Option<u64> {
     match word {
         Word::Whole(x) => Some(*x),
         Word::Name(x) => values.get(x).copied(),
+        Word::Real(_) => None,
     }
 }
 
 impl Description {
+    pub fn every_count(&self) -> impl Iterator<Item = &Count> {
+        self.counts.iter().chain(&self.what_counts)
+    }
     /// The ways to run the kernel with these sizes: every choice of its settings that it accepts, with the counts that
     /// follow. There is none when the kernel cannot do these sizes.
     pub fn accepted(&self, sizes: &Values) -> Vec<Values> {
@@ -162,7 +168,7 @@ impl Description {
             }
             values.insert(name.clone(), size);
         }
-        for count in self.counts.iter().chain(&self.what_counts) {
+        for count in self.every_count() {
             let [a, b] = [0, 1].map(|k| value(&count.of[k], &values));
             values.insert(count.name.clone(), count.how.of(a?, b?)?);
         }
@@ -171,7 +177,7 @@ impl Description {
     /// Whether these values, where some sizes can be missing, already show that the kernel refuses them.
     pub fn refuses(&self, some: &Values) -> bool {
         let mut values = some.clone();
-        for count in self.counts.iter().chain(&self.what_counts) {
+        for count in self.every_count() {
             if let [Some(a), Some(b)] = [0, 1].map(|k| value(&count.of[k], &values)) {
                 let Some(x) = count.how.of(a, b) else { return true };
                 values.insert(count.name.clone(), x);
@@ -179,10 +185,11 @@ impl Description {
         }
         self.musts.iter().any(|[a, b]| value(a, &values).zip(value(b, &values)).is_some_and(|(a, b)| a != b))
     }
-    /// Whether this size only says how long tables are. How the kernel calculates does not depend on it.
+    /// Whether this size only says how long tables are. What the kernel calculates does not depend on it, but its steps can look at
+    /// it so that they do not read too far.
     pub fn is_only_a_length(&self, name: &str) -> bool {
-        let counts = self.counts.iter().chain(&self.what_counts).flat_map(|x| &x.of).chain(self.musts.iter().flatten());
-        let mut words = counts.chain(self.machine.iter().chain(&self.does).chain(&self.what).flat_map(|x| &x.words));
+        let counts = self.every_count().flat_map(|x| &x.of).chain(self.musts.iter().flatten());
+        let mut words = counts.chain(self.machine.iter().chain(&self.what).flat_map(|x| &x.words));
         !words.any(|x| matches!(x, Word::Name(x) if x == name))
     }
     /// The whole numbers with which the kernel is written.
@@ -225,7 +232,7 @@ impl Description {
         for item in before {
             let here = match &item.words[0] {
                 Word::Name(x) => DECLARES.iter().position(|y| x == y),
-                Word::Whole(_) => None,
+                _ => None,
             };
             let Some(here) = here else { return refuse(&item, "this declares nothing that a description has") };
             if here < stage {
@@ -246,7 +253,7 @@ impl Description {
             }
         }
         // It is read once now, so that a mistake is seen before anybody asks.
-        new.what(1)?;
+        new.what(u32::MAX)?;
         new.how()?;
         Ok(new)
     }
@@ -256,7 +263,7 @@ impl Description {
         self.is_number(name) || self.tables.contains_key(name)
     }
     fn is_number(&self, name: &str) -> bool {
-        self.settings.contains_key(name) || self.sizes.iter().any(|x| x.0 == name) || self.counts.iter().chain(&self.what_counts).any(|x| x.name == name)
+        self.settings.contains_key(name) || self.sizes.iter().any(|x| x.0 == name) || self.every_count().any(|x| x.name == name)
     }
 
     fn declare(&mut self, item: Item) -> Result<(), Refused> {
@@ -304,7 +311,24 @@ impl Description {
                     _ => Way::Give,
                 };
                 self.order.push(name.clone());
-                self.tables.insert(name, Table { line: item.line, way, set, sizes: rest[1..].to_vec() });
+                self.tables.insert(name, Table { line: item.line, way, set, sizes: rest[1..].to_vec(), numbers: None });
+            }
+            "known" => {
+                let Some(set) = word(2).and_then(set) else { return refuse(&item, "the set of the numbers of this table is not known") };
+                let number = |x: &Word| match x {
+                    Word::Whole(x) => Some(*x as f64),
+                    Word::Real(x) if set != Set::Natural => Some(f64::from_bits(*x)),
+                    _ => None,
+                };
+                let numbers = rest[1..].iter().map(number).collect::<Option<Vec<f64>>>();
+                let is_exact = |x: &f64| match set {
+                    Set::Natural => *x <= u32::MAX as f64,
+                    _ => *x as f32 as f64 == *x,
+                };
+                let numbers = numbers.filter(|x| !x.is_empty() && matches!(set, Set::Natural | Set::Real(Format::Real32)) && x.iter().all(is_exact));
+                let Some(numbers) = numbers else { return refuse(&item, "a known table takes the numbers that it holds, each one exact in 32 bits") };
+                self.order.push(name.clone());
+                self.tables.insert(name, Table { line: item.line, way: Way::Take, set, sizes: vec![Word::Whole(numbers.len() as u64)], numbers: Some(numbers) });
             }
             _ => self.machine.push(item),
         }
@@ -322,7 +346,7 @@ impl Description {
     fn depends_on_a_setting(&self, count: &Count) -> bool {
         count.of.iter().any(|x| {
             let Word::Name(x) = x else { return false };
-            self.settings.contains_key(x) || self.counts.iter().chain(&self.what_counts).any(|y| y.name == *x && self.depends_on_a_setting(y))
+            self.settings.contains_key(x) || self.every_count().any(|y| y.name == *x && self.depends_on_a_setting(y))
         })
     }
     fn numbers(&self, item: &Item, words: &[Word]) -> Result<(), Refused> {

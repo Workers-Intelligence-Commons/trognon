@@ -63,7 +63,7 @@ impl Reader {
             if let Ok(number) = word.parse::<f64>() {
                 return node(number.into(), vec![]);
             }
-            return Shape::Node { op: Op::Index, bound: vec![], args: vec![Inside::Name(self.name(word))] };
+            return Shape::Node { op: Op::Index, bound: vec![], args: [Inside::Name(self.name(word))].into() };
         }
         let head = words.next().expect("the writing is whole");
         if head == "sum" {
@@ -71,14 +71,14 @@ impl Reader {
             let before = self.name(&format!("before {step}"));
             let (count, term) = (self.next(words), self.next(words));
             assert_eq!(words.next(), Some(")"));
-            let before_step = Shape::Node { op: Op::Before, bound: vec![], args: vec![Inside::Name(before)] };
+            let before_step = Shape::Node { op: Op::Before, bound: vec![], args: [Inside::Name(before)].into() };
             let args = [count, node(0.0.into(), vec![]), node(Two::Add.into(), vec![before_step, term])];
-            return Shape::Node { op: Op::Recursion, bound: vec![step, before], args: args.map(Inside::Shape).to_vec() };
+            return Shape::Node { op: Op::Recursion, bound: vec![step, before], args: args.map(Inside::Shape).into() };
         }
         if head == "so-far" {
             let step = self.name(words.next().expect("it names the index of a sum"));
             assert_eq!(words.next(), Some(")"));
-            return Shape::Node { op: Op::Before, bound: vec![], args: vec![Inside::Name(self.name(&format!("before {step}")))] };
+            return Shape::Node { op: Op::Before, bound: vec![], args: [Inside::Name(self.name(&format!("before {step}")))].into() };
         }
         let op = match head {
             "+" => Two::Add.into(),

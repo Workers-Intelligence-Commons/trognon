@@ -109,6 +109,7 @@ impl Walk<'_> {
     }
     fn word(&self, x: &Word) -> Rcx {
         match x {
+            Word::Real(_) => unreachable!("only a known table has such a number"),
             Word::Whole(x) => number(*x),
             Word::Name(x) => self.known[x].clone(),
         }
@@ -296,7 +297,7 @@ impl Maths<'_> {
                 match what {
                     _ if p.known(id).kind == Kinds::Real(Format::Real32) => self.any(),
                     Two::Add => of("+", &[&a, &b]),
-                    Two::Subtract => of("-", &[&a, &b]),
+                    Two::Subtract => rest_of(&a, &b).unwrap_or_else(|| of("-", &[&a, &b])),
                     Two::Multiply => of("*", &[&a, &b]),
                     Two::Less => truth(of("<", &[&a, &b])),
                     Two::Equal => truth(of("=", &[&a, &b])),
@@ -411,14 +412,58 @@ fn always_true() -> Rcx {
 }
 /// The most directions of a table whose places are asked for.
 const MOST_PLACES: usize = 8;
-/// Finds the turns for which the first expression becomes the second one, part by part.
+/// Whether this is a quotient or a remainder of a turn by a number, or one of those of such an expression.
+fn is_part(x: &Rcx, turns: &BTreeSet<usize>) -> bool {
+    match &**x {
+        X::Of("div" | "mod", all) => matches!(*all[1], X::Number(x) if x > 0) && (is_part(&all[0], turns) || matches!(*all[0], X::Name(k) if turns.contains(&k))),
+        _ => false,
+    }
+}
+/// The turns with these quotients and these remainders: a = d (a div d) + a mod d. What nothing says is 0.
+fn from_parts(mut parts: Vec<(Rcx, Rcx)>, found: &mut BTreeMap<usize, Rcx>) {
+    let depth = |x: &Rcx| std::iter::successors(Some(x.clone()), |x| if let X::Of("div" | "mod", all) = &**x { Some(all[0].clone()) } else { None }).count();
+    while let Some(k) = (0..parts.len()).max_by_key(|k| depth(&parts[*k].0)) {
+        let (x, value) = parts.swap_remove(k);
+        match &*x {
+            X::Name(k) => drop(found.entry(*k).or_insert(value)),
+            X::Of(_, all) => {
+                // The quotient by the largest number and the remainder by the largest one, whatever these numbers are: what
+                // stands between them is not said.
+                let by = |x: &Rcx| if let X::Of(what, y) = &**x { (y[0] == all[0]).then(|| (*what == "div", if let X::Number(x) = *y[1] { x } else { 0 })) } else { None };
+                let mut best = [None::<(u64, Rcx)>, None];
+                let mine: Vec<(Rcx, Rcx)> = parts.extract_if(.., |x| by(&x.0).is_some()).chain([(x.clone(), value)]).collect();
+                for (x, value) in mine {
+                    let Some((is_quotient, by)) = by(&x) else { continue };
+                    let best = &mut best[!is_quotient as usize];
+                    if best.as_ref().is_none_or(|x| x.0 < by) {
+                        *best = Some((by, value));
+                    }
+                }
+                let [quotient, rest] = best;
+                let quotient = quotient.map_or(number(0), |(by, x)| of("*", &[&x, &number(by)]));
+                let whole = of("+", &[&quotient, &rest.map_or(number(0), |x| x.1)]);
+                if !parts.iter().any(|x| x.0 == all[0]) {
+                    parts.push((all[0].clone(), whole));
+                }
+            }
+            _ => unreachable!("only turns and their parts are there"),
+        }
+    }
+}
+/// Finds the turns for which the first expression becomes the second one, part by part. `parts` takes the values of what
+/// [`is_part`] when they are given.
 fn is_like(x: &Rcx, other: &Rcx, turns: &BTreeSet<usize>, found: &mut BTreeMap<usize, Rcx>) -> bool {
+    is_like_with(x, other, turns, found, &mut None)
+}
+type Parts = Option<Vec<(Rcx, Rcx)>>;
+fn is_like_with(x: &Rcx, other: &Rcx, turns: &BTreeSet<usize>, found: &mut BTreeMap<usize, Rcx>, parts: &mut Parts) -> bool {
     fn added(x: &Rcx, all: &mut Vec<Rcx>) {
         match &**x {
             X::Of("+", parts) => parts.iter().for_each(|x| added(x, all)),
             _ => all.push(x.clone()),
         }
     }
+    let x_whole = x;
     let is_turn = |x: &Rcx| matches!(&**x, X::Name(k) if turns.contains(k));
     match (&**x, &**other) {
         (X::Name(k), _) if turns.contains(k) => *found.entry(*k).or_insert(other.clone()) == *other,
@@ -427,39 +472,102 @@ fn is_like(x: &Rcx, other: &Rcx, turns: &BTreeSet<usize>, found: &mut BTreeMap<u
             let (mut mine, mut theirs) = (vec![], vec![]);
             added(x, &mut mine);
             added(other, &mut theirs);
-            // An index alone takes what the others leave.
-            mine.sort_by_key(|x| is_turn(x));
+            // An index alone takes what the others leave. A part of one comes just before, because it can have any value.
+            mine.sort_by_key(|x| (is_turn(x), parts.is_some() && is_part(x, turns)));
             for x in mine {
-                if is_turn(&x) {
+                if is_turn(&x) || (parts.is_some() && is_part(&x, turns)) {
                     let rest = std::mem::take(&mut theirs).into_iter().reduce(|a, b| of("+", &[&a, &b])).unwrap_or(number(0));
-                    if !is_like(&x, &rest, turns, found) {
+                    if !is_like_with(&x, &rest, turns, found, parts) {
                         return false;
                     }
                     continue;
                 }
                 let place = theirs.iter().position(|y| {
-                    let mut new = found.clone();
-                    let is_right = is_like(&x, y, turns, &mut new);
+                    let (mut new, mut new_parts) = (found.clone(), parts.clone());
+                    let is_right = is_like_with(&x, y, turns, &mut new, &mut new_parts);
                     if is_right {
-                        *found = new;
+                        (*found, *parts) = (new, new_parts);
                     }
                     is_right
                 });
-                let Some(place) = place else { return false };
-                theirs.remove(place);
+                // A place some numbers away can show the same, because several places share a word.
+                let is_number = |x: &Rcx| matches!(**x, X::Number(_));
+                match place {
+                    Some(place) => drop(theirs.remove(place)),
+                    None if parts.is_some() && is_number(&x) => {}
+                    None => return false,
+                }
             }
-            theirs.is_empty()
+            theirs.iter().all(|x| parts.is_some() && matches!(**x, X::Number(_)))
+        }
+        (X::At(a, x), X::At(b, y)) if a == b => {
+            let before = (found.clone(), parts.clone());
+            let is_right = x.iter().zip(y).all(|(x, y)| is_like_with(x, y, turns, found, parts));
+            if !is_right {
+                (*found, *parts) = before;
+            }
+            is_right
         }
         (X::Of(a, x), X::Of(b, y)) if a == b && x.len() == y.len() => {
-            let before = found.clone();
-            if x.iter().zip(y).all(|(x, y)| is_like(x, y, turns, found)) {
+            let before = (found.clone(), parts.clone());
+            if x.iter().zip(y).all(|(x, y)| is_like_with(x, y, turns, found, parts)) {
                 return true;
             }
-            *found = before;
-            *a == "*" && is_like(&x[0], &y[1], turns, found) && is_like(&x[1], &y[0], turns, found)
+            (*found, *parts) = before;
+            if *a == "*" {
+                return is_like_with(&x[0], &y[1], turns, found, parts) && is_like_with(&x[1], &y[0], turns, found, parts);
+            }
+            is_value(x_whole, other, turns, parts)
         }
-        _ => false,
+        _ => is_value(x_whole, other, turns, parts),
     }
+}
+/// Keeps this as the value of a part of a turn.
+fn is_value(x: &Rcx, value: &Rcx, turns: &BTreeSet<usize>, parts: &mut Parts) -> bool {
+    let Some(parts) = parts.as_mut().filter(|_| is_part(x, turns)) else { return false };
+    match parts.iter().find(|y| y.0 == *x) {
+        Some(there) => there.1 == *value,
+        None => {
+            parts.push((x.clone(), value.clone()));
+            true
+        }
+    }
+}
+/// The remainder that a - b is, when b is d (a div d) for a number d that is not 0.
+fn rest_of(a: &Rcx, b: &Rcx) -> Option<Rcx> {
+    let X::Of("*", parts) = &**b else { return None };
+    [(0, 1), (1, 0)].into_iter().find_map(|(d, quotient)| {
+        let X::Of("div", of_it) = &*parts[quotient] else { return None };
+        let is_right = of_it[0] == *a && of_it[1] == parts[d] && matches!(*parts[d], X::Number(x) if x > 0);
+        is_right.then(|| of("mod", &[a, &parts[d]]))
+    })
+}
+/// What has to be at least what, when this condition asks for it.
+fn at_least(x: &X) -> Option<(&Rcx, &Rcx)> {
+    let X::Of("not", all) = x else { return None };
+    let X::Of("not", all) = &*all[0] else { return None };
+    let X::Of("=", all) = &*all[0] else { return None };
+    let X::Of("ite", all) = &*all[0] else { return None };
+    let X::Of("<", all) = &*all[0] else { return None };
+    Some((&all[0], &all[1]))
+}
+/// The numbers of tables that this expression reads.
+fn numbers_read(x: &Rcx, all: &mut Vec<Rcx>) {
+    if let X::Of(_, parts) | X::At(_, parts) = &**x {
+        parts.iter().for_each(|x| numbers_read(x, all));
+    }
+    if let X::At(..) = &**x {
+        all.push(x.clone());
+    }
+}
+/// Which turn is tried when a condition leaves out the first ones.
+#[derive(Clone, Copy, PartialEq)]
+enum Later {
+    No,
+    /// As many turns after the first one that is left.
+    After,
+    /// The first one that is left, when the turn comes before it.
+    AtLeast,
 }
 /// How many orders are tried for the terms of a sum: all of them for four terms.
 const ORDERS: usize = 24;
@@ -470,6 +578,9 @@ struct Question {
     wrong: String,
     names: usize,
     all: Vec<Rcx>,
+    /// Parts of `all`. One that answers is enough, and the solver judges it faster. The first one is
+    /// tried last, because it is the longest.
+    short: Vec<Vec<Rcx>>,
     /// The result whose numbers are looked for. One answer is enough among those of a result.
     of: Option<String>,
 }
@@ -477,9 +588,10 @@ struct Question {
 /// The faults that the solver finds in a description, and what it cannot show. One line for each step.
 pub fn solve(of: &Description) -> Vec<String> {
     let all = settings(of);
-    let found = crate::shared_out(0..all.len() as u64, |k| solve_one(of, &all[k as usize]));
+    // One after the other, because the questions of each one already share the cores.
+    let found = all.iter().map(|x| solve_one(of, x));
     let mut faults = BTreeMap::new();
-    for (line, kind, why) in found.into_iter().flatten() {
+    for (line, kind, why) in found.flatten() {
         faults.entry((line, kind)).or_insert(why);
     }
     faults.into_iter().map(|((line, _), why)| format!("description.toml:{line}: {why}")).collect()
@@ -546,13 +658,32 @@ fn solve_one(from: &Description, chosen: &Values) -> Vec<(usize, String, String)
         (maths.known, maths.when, maths.turns) = (known, vec![], BTreeSet::new());
     }
     let reads = maths.found;
-    // The maths read inside of this table for every turn, so also for those where they read this place.
-    let inside = |table: &str, places: &[Rcx], sizes: &[Rcx]| -> Vec<Rcx> {
+    // The maths read inside of this table for every turn, so also for those where they read this place. Says of each fact
+    // whether it holds whatever the tables hold.
+    let inside = |table: &str, places: &[Rcx], sizes: &[Rcx]| -> Vec<(bool, Rcx)> {
         let Some(id) = what.tables.get(table) else { return vec![] };
         let mut all = vec![];
         for x in reads.iter().filter(|x| x.table == *id) {
             let turns = &x.turns;
-            for order in 0..=ORDERS {
+            let mut depends = vec![];
+            x.when.iter().for_each(|x| numbers_read(x, &mut depends));
+            // The same number of a table on both sides says some of the turns.
+            let (mut mine, mut theirs, mut read) = (vec![], vec![], BTreeMap::new());
+            x.places.iter().for_each(|x| numbers_read(x, &mut mine));
+            places.iter().for_each(|x| numbers_read(x, &mut theirs));
+            for x in &mine {
+                theirs.iter().any(|y| is_like(x, y, turns, &mut read));
+            }
+            let left: BTreeSet<usize> = turns.iter().filter(|x| !read.contains_key(x)).copied().collect();
+            // The maths can say a place by the quotient and the remainder of a turn, where the kernel has one loop for each.
+            let (mut turn, mut parts) = (BTreeMap::new(), Some(vec![]));
+            let is_in_parts = x.places.iter().zip(places).all(|(x, place)| is_like_with(x, place, turns, &mut turn, &mut parts));
+            let mut guesses = vec![];
+            if let Some(parts) = parts.filter(|x| is_in_parts && !x.is_empty()) {
+                from_parts(parts, &mut turn);
+                guesses.push(turn);
+            }
+            for (order, later) in (0..=ORDERS).flat_map(|x| [Later::No, Later::After, Later::AtLeast].map(|y| (x, y))) {
                 let mut turn = BTreeMap::new();
                 // First as the maths and the kernel write it, because this keeps more than the value of the place.
                 let is_written_alike = order == 0 && x.places.iter().zip(places).all(|(x, place)| is_like(x, place, turns, &mut turn));
@@ -560,18 +691,39 @@ fn solve_one(from: &Description, chosen: &Values) -> Vec<(usize, String, String)
                     turn.clear();
                 }
                 if !is_written_alike {
-                    x.places.iter().zip(places).for_each(|(x, value)| guess(x, value.clone(), turns, order, false, &mut turn));
+                    turn.extend(read.clone());
+                    x.places.iter().zip(places).for_each(|(x, value)| guess(&with(x, &read), value.clone(), &left, order, false, &mut turn));
+                    // The same place can be read by a later turn, when a condition leaves out the first ones.
+                    let first: Vec<_> = x.when.iter().filter_map(|x| at_least(x)).filter(|x| has(x.0, &left)).collect();
+                    if later != Later::No && first.is_empty() {
+                        continue;
+                    }
+                    for (x, from) in first {
+                        let from = with(from, &read);
+                        match (later, &**x) {
+                            (Later::After, _) => guess(&with(x, &read), from, &left, order, true, &mut turn),
+                            (Later::AtLeast, X::Name(k)) => {
+                                let now = turn.get(k).cloned().unwrap_or(number(0));
+                                turn.insert(*k, of("ite", &[&of("<", &[&now, &from]), &from, &now]));
+                            }
+                            _ => {}
+                        }
+                    }
                 }
+                guesses.push(turn);
+                if is_written_alike {
+                    break;
+                }
+            }
+            for mut turn in guesses {
                 x.turns.iter().filter(|x| !turn.contains_key(x)).copied().collect::<Vec<_>>().into_iter().for_each(|x| drop(turn.insert(x, number(0))));
                 let when: Vec<Rcx> = x.when.iter().map(|x| with(x, &turn)).chain(turn.values().map(|x| of("<=", &[&number(0), x]))).collect();
                 let is_inside: Vec<Rcx> = x.places.iter().zip(sizes).flat_map(|(x, size)| [of("<=", &[&number(0), &with(x, &turn)]), of("<", &[&with(x, &turn), size])]).collect();
                 let divisors: Vec<Rcx> = x.places.iter().flat_map(|x| divisors(x)).map(|x| of("<", &[&number(0), &x])).collect();
                 let new = of("=>", &[&of("and", &when.iter().chain([&always_true()]).collect::<Vec<_>>()), &of("and", &is_inside.iter().chain(&divisors).chain([&always_true()]).collect::<Vec<_>>())]);
+                let new = (depends.is_empty(), new);
                 if !all.contains(&new) {
                     all.push(new);
-                }
-                if is_written_alike {
-                    break;
                 }
             }
         }
@@ -582,11 +734,18 @@ fn solve_one(from: &Description, chosen: &Values) -> Vec<(usize, String, String)
         always.extend(table.sizes.iter().map(|x| of("<", &[&number(0), &w.word(x)])));
     }
     let mut questions: Vec<Question> = vec![];
-    let mut ask = |of: Option<&String>, line, wrong: String, names, more: Vec<Rcx>| questions.push(Question { line, wrong, names, all: always.iter().cloned().chain(more).collect(), of: of.cloned() });
+    let mut ask = |of: Option<&String>, line, wrong: String, names, more: Vec<Rcx>, short: Vec<Vec<Rcx>>| {
+        let with_always = |more: Vec<Rcx>| always.iter().cloned().chain(more).collect();
+        questions.push(Question { line, wrong, names, all: with_always(more), short: short.into_iter().map(with_always).collect(), of: of.cloned() })
+    };
     for x in &accesses {
         for (k, (place, size)) in x.places.iter().zip(&x.sizes).enumerate() {
             let is_outside = of("or", &[&of("<", &[place, &number(0)]), &of("<=", &[size, place])]);
-            ask(None, x.line, format!("the place {k} is outside of {}", x.name), first, x.when.iter().cloned().chain(inside(&x.name, &x.places, &x.sizes)).chain([is_outside]).collect());
+            let facts = inside(&x.name, &x.places, &x.sizes);
+            let question = |facts: Vec<Rcx>| x.when.iter().cloned().chain(facts).chain([is_outside.clone()]).collect::<Vec<_>>();
+            let short: Vec<Rcx> = facts.iter().filter(|x| x.0).map(|x| x.1.clone()).collect();
+            let short = [short.clone()].into_iter().chain(short.into_iter().map(|x| vec![x])).map(question).collect();
+            ask(None, x.line, format!("the place {k} is outside of {}", x.name), first, question(facts.into_iter().map(|x| x.1).collect()), short);
         }
     }
     let writes: Vec<&Access> = accesses.iter().filter(|x| x.is_result).collect();
@@ -600,7 +759,7 @@ fn solve_one(from: &Description, chosen: &Values) -> Vec<(usize, String, String)
                 let same: Vec<Rcx> = a.turns.iter().filter(|x| a.any != Some(**x)).map(|x| of("=", &[&Rc::new(X::Name(*x)), &again[x]])).collect();
                 all.push(of("not", &[&of("and", &same.iter().collect::<Vec<_>>())]));
             }
-            ask(None, b.line, format!("a number of {} is written twice", a.name), 2 * first, all);
+            ask(None, b.line, format!("a number of {} is written twice", a.name), 2 * first, all, vec![]);
         }
     }
     for (name, table) in from.tables.iter().filter(|x| x.1.way == Way::Give) {
@@ -625,7 +784,7 @@ fn solve_one(from: &Description, chosen: &Values) -> Vec<(usize, String, String)
                     let right: Vec<Rcx> = x.when.iter().map(|x| with(x, &turn)).chain(is_there).chain(is_natural).collect();
                     let is_not = of("not", &[&of("and", &right.iter().collect::<Vec<_>>())]);
                     // Alone, a guess is easier to judge.
-                    ask(Some(name), line, missing(), first + places.len(), all[..places.len()].iter().cloned().chain([is_not.clone()]).collect());
+                    ask(Some(name), line, missing(), first + places.len(), all[..places.len()].iter().cloned().chain([is_not.clone()]).collect(), vec![]);
                     all.push(is_not);
                     tried.push(turn);
                 }
@@ -633,10 +792,17 @@ fn solve_one(from: &Description, chosen: &Values) -> Vec<(usize, String, String)
         }
         // Several steps can write a result together.
         if mine.len() != 1 {
-            ask(Some(name), line, missing(), first + places.len(), all);
+            ask(Some(name), line, missing(), first + places.len(), all, vec![]);
         }
     }
     let tables: Vec<(String, usize)> = from.tables.iter().map(|(name, x)| (name.clone(), x.sizes.len())).collect();
+    for tries in [1..usize::MAX, 0..1] {
+        let of_it = |x: &Question| tries.start.min(x.short.len())..tries.end.min(x.short.len());
+        let all: Vec<(usize, &[Rcx])> = questions.iter().flat_map(|x| x.short[of_it(x)].iter().map(|y| (x.names, &y[..]))).collect();
+        let mut found = ask_solver(&tables, &all, &w.names).into_iter();
+        // Every answer is taken, so that each question gets its own.
+        questions.retain(|x| found.by_ref().take(of_it(x).len()).filter(|x| x.lines().nth(1) == Some("unsat")).count() == 0);
+    }
     answers(&tables, &questions, &w.names, chosen)
 }
 
@@ -677,30 +843,42 @@ fn solver() -> PathBuf {
     verus.canonicalize().unwrap().with_file_name(format!("z3{}", std::env::consts::EXE_SUFFIX))
 }
 
-fn answers(tables: &[(String, usize)], all: &[Question], names: &[Option<String>], chosen: &Values) -> Vec<(usize, String, String)> {
-    let mut said = format!("(set-option :rlimit {MOST_WORK})\n");
+/// What the solver answers to each of these questions, which have this many names.
+fn ask_solver(tables: &[(String, usize)], all: &[(usize, &[Rcx])], names: &[Option<String>]) -> Vec<String> {
+    let mut first = format!("(set-option :rlimit {MOST_WORK})\n");
     for (name, sizes) in tables {
-        said += &format!("(declare-fun of_{name} ({}) Int)\n", vec!["Int"; *sizes].join(" "));
+        first += &format!("(declare-fun of_{name} ({}) Int)\n", vec!["Int"; *sizes].join(" "));
     }
-    for (k, x) in all.iter().enumerate() {
-        said += "(push)\n";
-        let mut there: BTreeSet<usize> = (0..x.names).collect();
-        x.all.iter().for_each(|x| names_in(x, &mut there));
+    let asked: Vec<String> = all.iter().map(|(count, given)| {
+        // Without this, the solver takes another way, which is slower for these questions.
+        let mut said = first.clone() + "(push)\n";
+        let mut there: BTreeSet<usize> = (0..*count).collect();
+        given.iter().for_each(|x| names_in(x, &mut there));
         there.iter().for_each(|k| said += &format!("(declare-const n{k} Int) (assert (<= 0 n{k}))\n"));
-        x.all.iter().chain(&facts(&x.all)).for_each(|x| said += &format!("(assert {})\n", text(x)));
-        let named: Vec<usize> = (0..names.len().min(x.names)).filter(|k| names[*k].is_some()).collect();
-        let named: String = named.iter().map(|k| format!(" n{k}")).collect();
-        said += &format!("(echo \"question {k}\")\n(check-sat)\n(get-value ({}))\n(pop)\n", named.trim());
-    }
-    let mut child = Command::new(solver()).args(["-in", "-smt2"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("the solver starts");
-    let mut to = child.stdin.take().unwrap();
-    let sent = std::thread::spawn(move || to.write_all(said.as_bytes()));
-    let found = child.wait_with_output().unwrap();
-    sent.join().unwrap().expect("the solver reads the questions");
-    let found = String::from_utf8_lossy(&found.stdout).into_owned();
+        given.iter().chain(&facts(given)).for_each(|x| said += &format!("(assert {})\n", text(x)));
+        let named: String = (0..names.len().min(*count)).filter(|k| names[*k].is_some()).map(|k| format!(" n{k}")).collect();
+        said + &format!("(echo \"question\")\n(check-sat)\n(get-value ({}))\n", named.trim())
+    }).collect();
+    // One for each question, because some of them take as much work as the solver is given.
+    crate::shared_out(0..asked.len() as u64, |k| {
+        let mut child = Command::new(solver()).args(["-in", "-smt2"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("the solver starts");
+        let mut to = child.stdin.take().unwrap();
+        let said = asked[k as usize].as_bytes();
+        let found = std::thread::scope(|scope| {
+            let sent = scope.spawn(move || to.write_all(said));
+            let found = child.wait_with_output().unwrap();
+            sent.join().unwrap().expect("the solver reads the question");
+            found
+        });
+        let found = String::from_utf8_lossy(&found.stdout).into_owned();
+        assert!(found.starts_with("question"), "the solver stopped:\n{found}");
+        found
+    })
+}
+
+fn answers(tables: &[(String, usize)], all: &[Question], names: &[Option<String>], chosen: &Values) -> Vec<(usize, String, String)> {
+    let answers = ask_solver(tables, &all.iter().map(|x| (x.names, &x.all[..])).collect::<Vec<_>>(), names);
     let (mut faults, mut shown, mut missing) = (vec![], BTreeSet::new(), vec![]);
-    let answers: Vec<&str> = found.split("question ").skip(1).collect();
-    assert_eq!(answers.len(), all.len(), "the solver stopped:\n{found}");
     for (x, answer) in all.iter().zip(answers) {
         let mut lines = answer.lines().skip(1);
         let end = lines.next().unwrap_or_default();

@@ -20,7 +20,7 @@ pub enum Code {
 #[derive(Clone, Copy)]
 pub struct Error {
     code: Code,
-    message: *const c_char,
+    pub(super) message: *const c_char,
 }
 
 impl Error {

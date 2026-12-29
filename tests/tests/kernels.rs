@@ -3,7 +3,7 @@
 use trognon::runtime::assembler::description::Description;
 use trognon_tests::{
     compiled,
-    kernels::{Agreed, Case, Judged, Said, agree, all_tests, judge},
+    kernels::{Agreed, Case, Judged, Reaching, Said, agree, all_tests, judge},
     kernels_of, machines, say,
 };
 
@@ -18,7 +18,7 @@ fn kernel(kind: &str) -> Option<(String, Description, Vec<Case>)> {
         return None;
     };
     let read = Description::read(&text, "matrix_product").unwrap_or_else(|x| panic!("{x}"));
-    let Agreed { faults, cases } = agree(&read, 0);
+    let Agreed { faults, cases } = agree(&read, 0, Reaching::Usual);
     assert!(faults.is_empty(), "{}", faults.join("\n"));
     Some((folder, read, cases))
 }

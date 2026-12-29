@@ -60,8 +60,10 @@ pub struct Outside {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Done {
-    /// How long each stage took.
+    /// How long each stage took, or all of them together when nobody needs more.
     pub times: Vec<Duration>,
+    /// When each launch of each stage was done, from the start of its stage. Empty when the hardware does not say it.
+    pub ends: Vec<Vec<Duration>>,
     pub outside: Option<Outside>,
     /// Whether every thread did all of its steps.
     pub is_finished: bool,
@@ -94,9 +96,41 @@ pub trait Backend: Send {
     /// The most bytes that one memory can have.
     fn largest_memory(&self) -> u64;
     fn new_memory(&mut self, bytes: u64) -> Result<Memory, Failure>;
+    /// Memory of the processor that the hardware reads by itself while it runs. It takes nothing of the bytes that are free on
+    /// the hardware, and it is slower to read. It fails with [`Failure::NoRoom`] where there is none.
+    fn new_memory_beside(&mut self, _bytes: u64) -> Result<Memory, Failure> {
+        Err(Failure::NoRoom)
+    }
+    /// Gives back a memory of either kind.
     fn free_memory(&mut self, memory: Memory);
     fn write(&mut self, to: Memory, start: u64, bytes: &[u8]) -> Result<(), Failure>;
     fn read(&mut self, from: Memory, start: u64, bytes: &mut [u8]) -> Result<(), Failure>;
+    /// A run of a program ended. What it did not use can leave.
+    fn run_ended(&mut self) {}
+    /// The bytes of the hardware that it took by itself to send faster, and how long this took. It can do without them.
+    fn extra(&self) -> (u64, std::time::Duration) {
+        (0, std::time::Duration::ZERO)
+    }
+    /// The most bytes that sending these can add to [`Backend::extra`].
+    fn more_extra(&self, _stages: &[Vec<Launch>], _needs_times: bool) -> u64 {
+        0
+    }
+    /// From now on, it takes no more than this in all.
+    fn limit_extra(&mut self, _most: u64) {}
+    /// Waits for what was sent, then gives all of it back.
+    fn free_extra(&mut self) {}
+    /// How long to wait for the next run before [`Backend::rest`].
+    fn rests_after(&self) -> std::time::Duration {
+        std::time::Duration::MAX
+    }
+    /// Gives back everything that nobody uses.
+    fn rest(&mut self) {}
+    /// Copies the first bytes of a memory to another one.
+    fn copy(&mut self, from: Memory, to: Memory, bytes: u64) -> Result<(), Failure> {
+        let mut all = vec![0; bytes as usize];
+        self.read(from, 0, &mut all)?;
+        self.write(to, 0, &all)
+    }
     fn prepare(&mut self, code: &Code) -> Result<Prepared, Failure>;
     /// It fails with [`Failure::Lacks`] when this hardware does not have what the kernel needs.
     fn prepare_kernel(&mut self, kernel: &Kernel) -> Result<Prepared, Failure>;
@@ -106,4 +140,14 @@ pub trait Backend: Send {
     /// Runs the stages one after the other, and returns when all are done. The launches of a stage can run at
     /// the same time.
     fn run(&mut self, stages: &[Vec<Launch>]) -> Result<Done, Failure>;
+    /// Runs them after those that were sent before, and can return while they run. Then it gives nothing, and
+    /// [`Backend::finish`] says later what became of them. At most two are sent and not finished. Without `needs_times`, the
+    /// hardware can give one time for all the stages, when it sends them faster this way.
+    fn send(&mut self, stages: &[Vec<Launch>], _needs_times: bool) -> Result<Option<Done>, Failure> {
+        self.run(stages).map(Some)
+    }
+    /// Waits for the oldest ones that were sent and not finished. Gives nothing when there are none.
+    fn finish(&mut self) -> Result<Option<Done>, Failure> {
+        Ok(None)
+    }
 }

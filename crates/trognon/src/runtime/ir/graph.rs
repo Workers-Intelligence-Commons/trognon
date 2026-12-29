@@ -3,11 +3,11 @@
 //! The slots of a class are the indices that its value depends on. A use of a class says which index stands in each of its
 //! slots, so f(i, j) and f(j, i) are two uses of one class.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, sync::Arc};
 use trognon_program::{One, Two};
 
 pub type Slot = u32;
-type Class = usize;
+pub type Class = usize;
 /// Pairs in the order of their first number.
 type Map = Vec<(Slot, Slot)>;
 
@@ -62,7 +62,7 @@ pub struct Use {
     slots: Map,
 }
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Arg {
+pub enum Arg {
     Slot(Slot),
     Use(Use),
 }
@@ -80,7 +80,8 @@ pub type Name = u32;
 pub enum Shape {
     /// Anything. With `on`, it depends on no other index than these. The same hole stands for the same thing everywhere.
     Hole { name: Name, on: Option<Vec<Name>> },
-    Node { op: Op, bound: Vec<Name>, args: Vec<Inside> },
+    /// Two writings can share their parts, so a copy costs nothing.
+    Node { op: Op, bound: Vec<Name>, args: Arc<[Inside]> },
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Inside {
@@ -107,7 +108,7 @@ pub struct Rule {
     pub without: Vec<(Name, Name)>,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Clone, Debug, Default)]
 struct Members {
     slots: BTreeSet<Slot>,
     nodes: BTreeSet<Node>,
@@ -115,7 +116,7 @@ struct Members {
     symmetries: BTreeSet<Map>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Graph {
     classes: Vec<Members>,
     /// The class that took the place of this one, and for each of its slots, the one here.
@@ -375,20 +376,46 @@ impl Graph {
         match shape {
             Shape::Hole { name, .. } => found.holes[name].1.clone(),
             Shape::Node { op, bound, args } => {
-                let mut inside = found.clone();
+                let mut own = None;
                 for &b in bound {
                     // What the holes hold already uses the index that this name was found to be.
                     let slot = found.names.get(&b).copied().unwrap_or_else(|| self.slot());
-                    inside.names.insert(b, slot);
+                    own.get_or_insert_with(|| found.clone()).names.insert(b, slot);
                 }
+                let inside = own.as_ref().unwrap_or(found);
                 let args = args.iter().map(|x| match x {
                     Inside::Name(name) => Arg::Slot(inside.names[name]),
-                    Inside::Shape(shape) => Arg::Use(self.build(shape, &inside)),
+                    Inside::Shape(shape) => Arg::Use(self.build(shape, inside)),
                 });
                 let args = args.collect();
                 self.add(&Node { op: *op, bound: bound.iter().map(|b| inside.names[b]).collect(), args })
             }
         }
+    }
+
+    /// Adds one operation on what is there.
+    pub fn put(&mut self, op: Op, bound: Vec<Slot>, args: Vec<Arg>) -> Use {
+        self.add(&Node { op, bound, args })
+    }
+    /// One operation on what is there, or None when nobody put it there.
+    pub fn there(&self, op: Op, bound: Vec<Slot>, args: Vec<Arg>) -> Option<Use> {
+        let (key, backs) = self.shape(&Node { op, bound, args });
+        let (class, map) = self.known.get(&key)?;
+        let slots = map.iter().filter_map(|&(s, n)| Some((s, get(&backs[0], n)?))).collect();
+        Some(self.find(&Use { class: *class, slots }))
+    }
+    /// The last index that has a use.
+    pub fn last_slot(&self) -> Slot {
+        self.next
+    }
+
+    /// The class of a value. Two values that were found equal have the same one.
+    pub fn class(&self, x: &Use) -> Class {
+        let mut class = x.class;
+        while let Some((parent, _)) = &self.parents[class] {
+            class = *parent;
+        }
+        class
     }
 
     /// How the indices of one use of a class are those of another use of the same class. None when they are not of one class.
@@ -528,6 +555,13 @@ impl Graph {
         self.classes[self.find(x).class].nodes.iter().find_map(|x| if let Op::Number(bits) = x.op { Some(f64::from_bits(bits)) } else { None })
     }
 
+    /// Adds equal writings until there is nothing to add. Some have no end, so it also stops when there are as many new ones as
+    /// if each rule served once at each place that is written. Gives whether all were found.
+    pub fn grow_enough(&mut self, rules: &[Rule]) -> bool {
+        let size = self.size();
+        self.grow(rules, size.saturating_add(size.saturating_mul(rules.len())))
+    }
+
     /// Adds equal writings until there is nothing to add, or more than `most` writings. Gives whether all were found.
     ///
     /// Each rule has the same share of `most` in a round. One that finds more, for example that a product can be turned, waits
@@ -619,11 +653,30 @@ fn exact(op: Op, x: &[f64]) -> Option<f64> {
 }
 
 impl Shape {
-    pub fn has(&self, what: Op) -> bool {
+    /// How many operations are written.
+    pub fn length(&self) -> usize {
         match self {
-            Shape::Hole { .. } => false,
-            Shape::Node { op, args, .. } => *op == what || args.iter().any(|x| matches!(x, Inside::Shape(x) if x.has(what))),
+            Shape::Hole { .. } => 1,
+            Shape::Node { args, .. } => 1 + args.iter().map(|x| if let Inside::Shape(x) = x { x.length() } else { 0 }).sum::<usize>(),
         }
+    }
+    /// At how many places it has a hole or reads a table.
+    pub fn reads(&self) -> usize {
+        match self {
+            Shape::Hole { .. } => 1,
+            Shape::Node { op, args, .. } => {
+                let inside = args.iter().map(|x| if let Inside::Shape(x) = x { x.reads() } else { 0 }).sum::<usize>();
+                inside + matches!(op, Op::Unknown(_)) as usize
+            }
+        }
+    }
+    /// Whether it depends on this index: it names it elsewhere than inside of a recursion that goes over it.
+    pub fn depends_on(&self, name: Name) -> bool {
+        let Shape::Node { bound, args, .. } = self else { return false };
+        !bound.contains(&name) && args.iter().any(|x| match x {
+            Inside::Name(x) => *x == name,
+            Inside::Shape(x) => x.depends_on(name),
+        })
     }
     /// Whether this name is somewhere in the writing.
     pub fn names(&self, name: Name) -> bool {
@@ -651,7 +704,7 @@ impl std::fmt::Display for Shape {
         };
         write!(f, "({op:?}")?;
         bound.iter().try_for_each(|x| write!(f, " i{x}"))?;
-        for x in args {
+        for x in args.iter() {
             match x {
                 Inside::Name(x) => write!(f, " i{x}")?,
                 Inside::Shape(x) => write!(f, " {x}")?,

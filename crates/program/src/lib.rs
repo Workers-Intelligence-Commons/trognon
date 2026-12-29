@@ -5,6 +5,7 @@
 
 mod circles;
 mod end;
+mod inside;
 mod kind;
 mod mistake;
 mod write;
@@ -89,6 +90,8 @@ pub enum Step {
     Constant {
         set: Set,
         sizes: Vec<Id>,
+        /// Every number of it is in this range, when someone looked.
+        range: Option<Range>,
     },
     /// `table`, with the rows of `by` written at `places`. The last one written wins.
     Replace {

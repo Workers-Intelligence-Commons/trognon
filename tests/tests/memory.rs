@@ -77,7 +77,8 @@ fn a_program_larger_than_the_memory_gives_the_same_results() {
         let on = machines().into_iter().nth(k).unwrap().0;
         let mut machine = Sequential::new(p.clone(), Box::new(Counted::new(on, share.clone())), LONGEST, &constants).unwrap();
         assert!(machine.run(&given(0), &[result]).unwrap() == wanted[0]);
-        share.set_limit(one);
+        // What a run makes is always on the hardware, so one byte less than the result is not enough.
+        share.set_limit((N * 4) as u64 - 1);
         assert_eq!(machine.run(&given(1), &[result]).unwrap_err(), Stop::NoRoom);
         share.set_limit(3 * one);
         assert!(machine.run(&given(1), &[result]).unwrap() == wanted[1]);
@@ -85,6 +86,18 @@ fn a_program_larger_than_the_memory_gives_the_same_results() {
         share.set_limit(u64::MAX);
         assert!(machine.run(&given(2), &[result]).unwrap() == wanted[2]);
         assert!(share.used() >= LAYERS as u64 * one, "the matrices come back when there is room again");
+        drop(machine);
+
+        // With room for one matrix, the hardware can read the others from the memory of the processor, when the system gives it.
+        // Then the result is right, and otherwise the run has no room. A run that succeeds is counted, so this has its own program.
+        let share = Arc::new(Share::default());
+        let on = machines().into_iter().nth(k).unwrap().0;
+        let mut machine = Sequential::new(p.clone(), Box::new(Counted::new(on, share.clone())), LONGEST, &constants).unwrap();
+        assert!(machine.run(&given(0), &[result]).unwrap() == wanted[0]);
+        share.set_limit(one);
+        let found = machine.run(&given(1), &[result]);
+        assert!(found == Err(Stop::NoRoom) || found.as_ref() == Ok(&wanted[1]));
+        assert!(share.used() <= one || found.is_err());
     }
 }
 
@@ -225,5 +238,44 @@ fn runs_that_keep_nothing_leave_nothing() {
         // Another program can take memory at the same time, so a loss is looked at again. A real one comes back each time.
         let losses: Vec<u64> = (0..3).map(|_| (runs(3), runs(330))).map(|(before, after)| before.saturating_sub(after)).collect();
         assert!(losses.contains(&0), "each time, memory is lost: {losses:?} bytes");
+    }
+    // Between two runs that follow each other, empty memory can stay for the next one. It leaves when the program rests.
+    for (on, _) in machines() {
+        let share = Arc::new(Share::default());
+        let mut machine = Sequential::new(p.clone(), Box::new(Counted::new(on, share.clone())), LONGEST, &HashMap::new()).unwrap();
+        for _ in 0..3 {
+            assert!(machine.run(&given, &[result]).unwrap()[0] == bytes(&vec![2f32; COUNT]));
+        }
+        machine.rest();
+        assert_eq!(share.used(), 0, "a program that rests holds memory that it does not need");
+    }
+}
+
+/// What one program left empty does not take the room of another one (ADR 0054).
+#[test]
+fn a_program_that_rests_leaves_its_room_to_the_others() {
+    const COUNT: usize = 1 << 16;
+    let mut w = Writing::new();
+    let n = w.number(COUNT as f64);
+    let x = w.given(Set::Real(Format::Real32), &[n]);
+    let i = w.within(n);
+    let number = w.read(x, &[i]);
+    let twice = w.two(Two::Add, number, number);
+    let result = w.for_all(twice, &[i]);
+    let p = w.end().unwrap();
+    let given = Given { tables: HashMap::from([(x, bytes(&vec![1f32; COUNT]).to_vec())]), ..Given::default() };
+    for k in 0..machines().len() {
+        let share = Arc::new(Share::default());
+        let program = || Sequential::new(p.clone(), Box::new(Counted::new(machines().into_iter().nth(k).unwrap().0, share.clone())), LONGEST, &HashMap::new()).unwrap();
+        // Room for what goes in and what comes out of one run, and no more.
+        share.set_limit(2 * COUNT as u64 * 4);
+        let mut first = program();
+        assert!(first.run(&given, &[result]).is_ok());
+        first.rest();
+        let mut second = program();
+        for _ in 0..2 {
+            assert!(second.run(&given, &[result]).is_ok(), "the first program holds the room of the second one");
+            assert!(first.run(&given, &[result]).is_ok(), "the second program holds the room of the first one");
+        }
     }
 }

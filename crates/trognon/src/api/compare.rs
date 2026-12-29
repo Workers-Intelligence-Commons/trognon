@@ -4,7 +4,7 @@ use crate::api::{device::share, hardware::Kind};
 use std::{collections::HashMap, sync::Arc};
 use crate::runtime::plan::{
     backend::Failure,
-    cases::{ASKED, Case, Random, Work, candidates, case, encoded, limit, read_back, shown_values},
+    cases::{ASKED, Case, Draw, Random, Work, candidates, case, encoded, limit, read_back, shown_values},
     kernels::Compiled,
     room::Counted,
     sequential::{Choice, Given, Sequential, Stop, Ways},
@@ -62,10 +62,10 @@ fn try_all(kernel: &Arc<Compiled>, kind: &Kind) -> Result<Compared, Stop> {
     let set = of.tables[&result.table].set;
     let (mut compared, mut lacks) = (0, None);
     'settings: for (setting, chosen) in kernel.settings.iter().enumerate() {
-        for rank in 0..CASES {
-            let mut random = Random((setting as u64 * CASES + rank + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-            for values in candidates(of, what, &work, chosen, rank, &mut random) {
-                let Some(case) = case(of, what, &values, rank == 2, &mut random) else { continue };
+        for (draw, rank) in [Draw::Usual, Draw::Near].into_iter().flat_map(|x| (0..CASES).map(move |rank| (x, rank))) {
+            let mut random = Random(((draw as u64) << 32 | (setting as u64 * CASES + rank + 1)).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            for values in candidates(of, what, &work, chosen, rank, draw, &mut random) {
+                let Some(case) = case(of, what, &values, draw, rank == 2, &mut random) else { continue };
                 let given = given(kernel, &case);
                 // It comes first, because it says when these sizes ask for a place outside of a table.
                 let right = match base.run_with(&given, &wanted, &base_ways) {

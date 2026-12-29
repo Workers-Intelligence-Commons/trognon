@@ -97,6 +97,11 @@ impl Range {
             Range { low, high }
         }
     }
+    /// Whether hardware calculates with all these whole numbers without rounding them, which it does up to 2⁵³.
+    pub fn is_exact(self) -> bool {
+        const MOST: f64 = (1u64 << 53) as f64;
+        self.low >= -MOST && self.high <= MOST
+    }
     pub fn only(x: f64) -> Range {
         Range::new(x, x)
     }

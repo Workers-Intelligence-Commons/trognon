@@ -1,0 +1,43 @@
+kernel = "stretched"
+before = [
+    ["size", "count"],
+    ["size", "steps"],
+    ["count", "parts", "quotient_up", "count", 4],
+    ["take", "input", "real_32", "steps"],
+    ["give", "result", "real_32", "count"],
+    ["groups", "part", "parts"],
+    ["threads", "thread", 4],
+]
+does = [
+    ["first", "multiply", "part", 4],
+    ["at", "add", "first", "thread"],
+    ["is_read", "less", 5, "count"],
+    ["is_there", "less", "at", "count"],
+    ["is_late", "less", 4, "at"],
+    ["if", "is_read"],
+    ["x", "read", "input", "part"],
+    ["if", "is_there"],
+    ["if", "is_late"],
+    ["write", "result", "at", "x"],
+    ["end"],
+    ["end"],
+    ["end"],
+    ["is_early", "less", "at", 5],
+    ["both_hold", "both", "is_early", "is_there"],
+    ["if", "both_hold"],
+    ["zero", "number", 0],
+    ["write", "result", "at", "zero"],
+    ["end"],
+]
+what = [
+    ["each", "n", "count"],
+    ["five", "number", 5],
+    ["is_early", "less", "n", "five"],
+    ["zero", "number", 0],
+    ["four", "number", 4],
+    ["w1", "divide", "n", "four"],
+    ["step", "floor", "w1"],
+    ["x", "read", "input", "step"],
+    ["value", "choose", "is_early", "zero", "x"],
+    ["write", "result", "n", "value"],
+]

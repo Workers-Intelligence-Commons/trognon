@@ -324,6 +324,10 @@ pub fn a_new_folder_is_enough(project: &Project) -> Outcome {
     let kinds: BTreeSet<&str> = project.under(&["backends/"]).filter_map(|x| x.split('/').nth(1)).collect();
     let (mut faults, mut missing) = (vec![], vec![]);
     for kind in kinds {
+        // The kernels of the project leave the copy, so that only the new folders can serve.
+        for old in fs::read_dir(to.join("backends").join(kind).join("kernels")).unwrap().map(|x| x.unwrap().path()).filter(|x| x.is_dir()) {
+            fs::remove_dir_all(old).unwrap();
+        }
         match new_folders(project, &to, kind) {
             Outcome::Holds => (),
             Outcome::Fails(found) => faults.extend(found.into_iter().map(|x| format!("{kind}: {x}"))),
@@ -333,7 +337,7 @@ pub fn a_new_folder_is_enough(project: &Project) -> Outcome {
     if faults.is_empty() && !missing.is_empty() { Outcome::NotTested(missing.join("; ")) } else { Outcome::of(faults) }
 }
 
-/// Two kernels with the same code and two names join a copy of the project. Both are found and measured, and the results stay
+/// Two kernels with the same code and two names join a copy of the project that has no other kernel. Both are found and measured, and the results stay
 /// right.
 fn new_folders(project: &Project, to: &Path, kind: &str) -> Outcome {
     // One kernel of the tests is enough, because the names are what changes.

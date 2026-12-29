@@ -143,6 +143,7 @@ impl Reader<'_> {
     fn number(&mut self, word: &Word) -> Option<Id> {
         match word {
             Word::Whole(x) => Some(self.w.number(*x as f64)),
+            Word::Real(_) => None,
             Word::Name(x) => {
                 let Some(Known::Number(id)) = self.names.get(x) else { return None };
                 self.used.insert(x.clone());
@@ -350,5 +351,6 @@ fn said(word: &Word) -> String {
     match word {
         Word::Name(x) => x.clone(),
         Word::Whole(x) => x.to_string(),
+        Word::Real(x) => f64::from_bits(*x).to_string(),
     }
 }

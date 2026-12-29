@@ -1,4 +1,4 @@
-//! Reads the text of a description: a small part of TOML, where each item is a list of single words and whole numbers. A
+//! Reads the text of a description: a small part of TOML, where each item is a list of single words and numbers. A
 //! sentence is refused, because a mistake would hide in it.
 
 use super::Refused;
@@ -7,6 +7,8 @@ use super::Refused;
 pub enum Word {
     Name(String),
     Whole(u64),
+    /// A number with a point or a power of ten, by its bits. Only the numbers of a table can be written so.
+    Real(u64),
 }
 
 /// One list of words, and the line where it begins.
@@ -83,7 +85,15 @@ impl Reader<'_> {
         if self.rest.starts_with('"') {
             return Ok(Word::Name(self.quoted()?));
         }
-        let found = self.plain();
+        let end = self.rest.find(|c: char| !c.is_ascii_alphanumeric() && !"_.+-".contains(c)).unwrap_or(self.rest.len());
+        let (found, rest) = self.rest.split_at(end);
+        self.rest = rest;
+        if found.contains(['.', 'e', '-'])
+            && let Ok(x) = found.parse::<f64>()
+            && x.is_finite()
+        {
+            return Ok(Word::Real(x.to_bits()));
+        }
         // TOML has no whole number that begins with 0.
         match found.parse() {
             Ok(x) if found == "0" || !found.starts_with('0') => Ok(Word::Whole(x)),

@@ -6,10 +6,19 @@ use trognon_program::{Id, Program, Step};
 
 /// Writes a value with the tables that the program is given. Each of its free indices has the number of its step as name.
 ///
-/// A table that the program calculates is replaced by what it calculates. After `most` steps, what is left is read as a
-/// table with the number of its step, which is also true and says less.
+/// A table that the program calculates is replaced by what it calculates, as many tables back as `most` steps allow. What is
+/// left is read as a table with the number of its step, which is also true and says less.
 pub fn maths(program: &Program, value: Id, most: usize) -> Shape {
-    maths_and_pieces(program, value, most, program.steps().len() as Name).0
+    maths_and_pieces(program, value, Reach { itself: most, tables: most }, program.steps().len() as Name).0
+}
+
+/// How many steps of a program are followed.
+#[derive(Debug, Clone, Copy)]
+pub struct Reach {
+    /// For what is written in the value itself.
+    pub itself: usize,
+    /// For the value with the tables that are replaced by what they calculate.
+    pub tables: usize,
 }
 
 /// A part of the maths, and the step of the program that it comes from.
@@ -22,10 +31,23 @@ pub struct Piece {
 }
 /// The same, with every part of it that stands alone, and the index of the program behind each name of a recursion. These
 /// names begin at `next`.
-pub fn maths_and_pieces(program: &Program, value: Id, most: usize, next: Name) -> (Shape, Vec<Piece>, BTreeMap<Name, Id>) {
-    let mut maths = Maths { program, next, left: most, open: vec![], around: BTreeMap::new(), across: BTreeMap::new(), pieces: vec![], names: BTreeMap::new() };
-    let shape = maths.of(value, &BTreeMap::new());
-    (shape, maths.pieces, maths.names)
+pub fn maths_and_pieces(program: &Program, value: Id, most: Reach, next: Name) -> (Shape, Vec<Piece>, BTreeMap<Name, Id>) {
+    // Every table goes back one more table each time, so that a long one does not keep the others from being written.
+    let mut found = None;
+    for depth in 0.. {
+        let left = if depth == 0 { most.itself } else { most.tables };
+        let mut maths = Maths { program, next, left, depth, is_cut: false, open: vec![], around: BTreeMap::new(), across: BTreeMap::new(), pieces: vec![], names: BTreeMap::new() };
+        let shape = maths.of(value, &BTreeMap::new());
+        let (is_whole, is_too_long) = (!maths.is_cut, maths.left == 0);
+        if is_too_long && found.is_some() {
+            break;
+        }
+        found = Some((shape, maths.pieces, maths.names));
+        if is_whole || is_too_long {
+            break;
+        }
+    }
+    found.expect("the first one is always kept")
 }
 
 /// What stands for an index, or for the value of a recursion before a step.
@@ -35,6 +57,10 @@ struct Maths<'a> {
     program: &'a Program,
     next: Name,
     left: usize,
+    /// How many tables can still be replaced by what they calculate, one inside the other.
+    depth: usize,
+    /// Whether a table was not, because of `depth`.
+    is_cut: bool,
     /// The recursions being written.
     open: Vec<Id>,
     /// For each of them, what its free indices were where it begins.
@@ -50,7 +76,7 @@ fn node(op: Op, args: Vec<Shape>) -> Shape {
     Shape::Node { op, bound: vec![], args: args.into_iter().map(Inside::Shape).collect() }
 }
 fn named(op: Op, name: Name) -> Shape {
-    Shape::Node { op, bound: vec![], args: vec![Inside::Name(name)] }
+    Shape::Node { op, bound: vec![], args: [Inside::Name(name)].into() }
 }
 
 impl Maths<'_> {
@@ -78,11 +104,12 @@ impl Maths<'_> {
         let shape = self.written(id, scope);
         // The value of a recursion before a step exists only inside of this recursion.
         let (p, free) = (self.program, &self.program.known(id).free);
-        let is_inside = |x: &Id| match p.step(*x) {
-            Step::Before { index, .. } => free.contains(index) && shape.has(Op::Before),
+        // Another recursion can be inside of the shape, so its name says which one it is.
+        let is_inside = |(x, value): (&Id, &Shape)| match (p.step(*x), value) {
+            (Step::Before { index, .. }, Shape::Node { args, .. }) => free.contains(index) && matches!(args[0], Inside::Name(name) if shape.names(name)),
             _ => false,
         };
-        if !scope.keys().any(is_inside) {
+        if !scope.iter().any(is_inside) {
             let scope = scope.iter().filter(|x| free.contains(x.0)).map(|(id, x)| (*id, x.clone())).collect();
             self.pieces.push(Piece { shape: shape.clone(), step: id, scope });
         }
@@ -119,12 +146,19 @@ impl Maths<'_> {
             Step::At { table, places } => {
                 let places = self.all(places, scope);
                 match p.step(*table) {
+                    Step::ForAll { .. } if self.depth == 0 => {
+                        self.is_cut = true;
+                        node(Op::Table(table.0), places)
+                    }
                     Step::ForAll { value, indices } => {
                         let mut inside = scope.clone();
                         // A recursion along one of these indices is at another step there.
                         inside.retain(|x, _| !matches!(p.step(*x), Step::Before { index, .. } if indices.contains(index)));
                         inside.extend(indices.iter().copied().zip(places));
-                        self.of(*value, &inside)
+                        self.depth -= 1;
+                        let shape = self.of(*value, &inside);
+                        self.depth += 1;
+                        shape
                     }
                     _ => node(Op::Table(table.0), places),
                 }
@@ -225,7 +259,7 @@ mod tests {
                 if let Op::Table(name) = op {
                     *name = to[name];
                 }
-                args.iter_mut().for_each(|x| if let Inside::Shape(x) = x { change(x, to) });
+                std::sync::Arc::make_mut(args).iter_mut().for_each(|x| if let Inside::Shape(x) = x { change(x, to) });
             }
         }
         let (mut graph, mut reader) = (Graph::new(), Reader::default());

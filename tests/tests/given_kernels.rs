@@ -8,7 +8,8 @@ use std::{
     sync::{Mutex, mpsc::{Sender, channel}},
     time::Duration,
 };
-use trognon_tests::{Random, compiled, header::*, machines, say};
+use trognon::runtime::{assembler::description::Description, plan::kernels::settings};
+use trognon_tests::{Random, compiled, header::*, kernels_of, machines, say};
 
 static LOGS: Mutex<Vec<String>> = Mutex::new(vec![]);
 extern "C" fn log(_: c_int, message: *const c_char, _: *mut c_void) {
@@ -88,7 +89,11 @@ fn software_gives_its_own_kernels() {
     let top = std::env::temp_dir().join(format!("trognon-given-{}", std::process::id()));
     let name = kernel.file_name().unwrap();
     let file = top.join("fastest");
-    let uses_a_kernel = |text: &str| text.lines().any(|x| x.starts_with("plan.kernel.") && x.contains("settings"));
+    // The project can have kernels for the same product, so what the file says of the kernels has to stay the same when one is
+    // refused.
+    let known = |text: &str| text.lines().filter(|x| x.starts_with("kernels = ")).map(str::to_owned).chain([text.matches("plan.kernel.").count().to_string()]).collect::<Vec<_>>();
+    fs::create_dir_all(&top).unwrap();
+    let before = known(&product(&file));
 
     // Folders that are not whole: each one says what is missing, and nothing else changes.
     let empty = top.join("empty");
@@ -124,13 +129,20 @@ fn software_gives_its_own_kernels() {
         }
     }
     assert!(unseen.is_empty(), "these wrong kernels are accepted: {unseen:?}");
-    assert!(!uses_a_kernel(&product(&file)), "a refused kernel serves");
+    assert_eq!(known(&product(&file)), before, "a refused kernel can serve");
 
     // The right one serves in the same program, which does not change.
     assert_eq!(add(&folder(&kernel, &code, top.join("right").join(name))), (0, String::new()));
     let said = LOGS.lock().unwrap().join("\n");
     assert!(said.contains("gives the results of the basic operations"), "{said}");
     let text = product(&file);
-    assert!(uses_a_kernel(&text), "the kernel does not serve:\n{text}");
+    assert_ne!(known(&text), before, "the kernel is not known:\n{text}");
+    // The file names a kernel by its rank only, but no kernel of the project has as many settings as this one.
+    let count = |name: &str, text: &str| settings(&Description::read(text, name).unwrap_or_else(|x| panic!("{x}"))).len();
+    let others = kernels_of(&kind).into_iter().map(|(name, text, _)| count(name, text)).max().unwrap_or(0);
+    let own = count(name.to_str().unwrap(), &fs::read_to_string(kernel.join("description.toml")).unwrap());
+    assert!(others < own, "this test cannot tell its kernel from those of the project any more");
+    let chosen = text.lines().filter(|x| x.starts_with("plan.kernel.")).filter_map(|x| x.split("settings ").nth(1)?.split([' ', ',']).next()?.parse().ok());
+    assert!(chosen.max().is_some_and(|x: usize| x > others), "the kernel does not serve:\n{text}");
     fs::remove_dir_all(&top).unwrap();
 }

@@ -43,6 +43,24 @@ fn thousands_of_steps() {
     check(&w.end().unwrap(), result, |i| i as f64);
 }
 
+/// The same steps, for the place of a number in a table.
+#[test]
+fn a_place_that_needs_thousands_of_steps() {
+    let mut w = Writing::new();
+    let (four, one) = (w.number(4.0), w.number(1.0));
+    let (i, j) = (w.within(four), w.within(four));
+    let double = w.two(Two::Add, j, j);
+    let table = w.for_all(double, &[j]);
+    let mut place = i;
+    for _ in 0..10_000 {
+        let more = w.two(Two::Add, place, one);
+        place = w.two(Two::Subtract, more, one);
+    }
+    let read = w.read(table, &[place]);
+    let result = w.for_all(read, &[i]);
+    check(&w.end().unwrap(), result, |i| 2.0 * i as f64);
+}
+
 /// A few lines that turn ten million times.
 #[test]
 fn a_loop_that_turns_very_long() {

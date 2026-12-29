@@ -2,14 +2,14 @@
 
 use crate::runtime::plan::fingerprint::fingerprint;
 use std::borrow::Cow;
-use crate::runtime::assembler::description::{Description, Refused, Values, What, how::How, value, words::Word};
+use crate::runtime::assembler::description::{Description, Refused, Values, What, Whole, how::How, value, words::Word};
 use crate::runtime::ir::{
     guide::{Gives, Guide, Kernel, Length, Sizes},
     rules::rules,
 };
 
-/// The most equal writings that a search keeps, because some have no end. A kernel that needs more is not found, and the
-/// result stays right (ADR 0060).
+/// How many more operations than a kernel a person can use to write the same calculation. A kernel that needs more is not
+/// found, and the result stays right (ADR 0060).
 pub const MOST: usize = 1000;
 
 /// Every choice of the settings, whatever the sizes are.
@@ -66,7 +66,7 @@ impl Known {
     pub fn new(of: Description) -> Result<Known, Refused> {
         let what = of.what(u32::MAX)?;
         let mut known = Known { of, what, guides: vec![] };
-        known.guides = known.with(|x| Guide::all(x, &rules(), MOST));
+        known.guides = known.with(|x| Guide::all(x, &rules()));
         Ok(known)
     }
 
@@ -91,7 +91,15 @@ impl Known {
             places: x.places.clone(),
             sizes: of.tables[&x.table].sizes.iter().map(length).collect(),
         });
+        let times = of.every_count().filter_map(|x| {
+            let (size, by) = match (x.how, &x.of) {
+                (Whole::Multiply, [Word::Name(size), by] | [by, Word::Name(size)]) => (size, value(by, &only)?),
+                _ => return None,
+            };
+            Some((*what.sizes.get(size.as_str())?, *what.sizes.get(&x.name)?, by))
+        });
         call(&Kernel {
+            times: times.filter(|x| x.2 > 0).collect(),
             program: &what.program,
             results: results.collect(),
             sizes: of.sizes.iter().filter(|x| x.1.is_none()).map(|x| what.sizes[&x.0]).collect(),

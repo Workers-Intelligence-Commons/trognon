@@ -4,7 +4,7 @@
 
 use crate::runtime::ir::{
     graph::{Found, Graph, Inside, Name, Op, Rule, Shape, Slot, Use},
-    maths::maths,
+    maths::{Reach, maths},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use trognon_program::{Id, One, Program, Step, Two};
@@ -15,6 +15,8 @@ pub struct Kernel<'a> {
     pub results: Vec<Gives>,
     /// The sizes that somebody can choose.
     pub sizes: Vec<Id>,
+    /// The sizes that follow from a count: the size, then the count, which is this many times larger.
+    pub times: Vec<(Id, Id, u64)>,
     /// What the description answers to values for these sizes: every size and count, or None when it refuses them.
     pub accepts: &'a dyn Fn(&Sizes) -> Option<Sizes>,
 }
@@ -356,7 +358,7 @@ fn change(shape: &Shape, to: &mut dyn FnMut(Shape) -> Shape) -> Shape {
     to(Shape::Node { op: *op, bound: bound.clone(), args })
 }
 fn index(name: Name) -> Shape {
-    Shape::Node { op: Op::Index, bound: vec![], args: vec![Inside::Name(name)] }
+    Shape::Node { op: Op::Index, bound: vec![], args: [Inside::Name(name)].into() }
 }
 
 /// The indices of each table that is read, in the order of the reads. None when this table has to be read as it is.
@@ -469,8 +471,8 @@ impl Guide {
     ///
     /// A table that never gives one number to two choices of the indices can hold any function of them, so the kernel can
     /// calculate with any function there. The other tables have to be read as they are.
-    pub fn all(of: &Kernel, rules: &[Rule], most: usize) -> Vec<Guide> {
-        let shapes: Vec<Shape> = of.results.iter().map(|x| maths(of.program, x.value, most)).collect();
+    pub fn all(of: &Kernel, rules: &[Rule]) -> Vec<Guide> {
+        let shapes: Vec<Shape> = of.results.iter().map(|x| maths(of.program, x.value, usize::MAX)).collect();
         let around = |free: &[Id]| -> Vec<(Name, Limit)> {
             let limit = |id: &Id| match of.program.step(*id) {
                 Step::Index { limit } => (id.0, Limit::Of(*limit)),
@@ -492,7 +494,7 @@ impl Guide {
             }
             let kinds = of.kinds(&all, &examples);
             if !seen.contains(&kinds) {
-                let mut guide = Guide::new(of, &shapes, &kinds, layout, rules, most);
+                let mut guide = Guide::new(of, &shapes, &kinds, layout, rules);
                 for (read, kind) in all.iter().zip(&kinds) {
                     let Some(names) = kind else { continue };
                     let places: Vec<Shape> = read.places.iter().map(|x| (*x).clone()).collect();
@@ -506,7 +508,7 @@ impl Guide {
                     .results
                     .iter()
                     .map(|x| {
-                        let places: Vec<Shape> = x.places.iter().map(|x| maths(of.program, *x, most)).collect();
+                        let places: Vec<Shape> = x.places.iter().map(|x| maths(of.program, *x, usize::MAX)).collect();
                         of.order(&places, &x.sizes, &around(&x.along), layout, &examples)
                     })
                     .collect();
@@ -517,7 +519,7 @@ impl Guide {
         guides
     }
 
-    fn new(of: &Kernel, shapes: &[Shape], kinds: &Kinds, layout: Layout, rules: &[Rule], most: usize) -> Guide {
+    fn new(of: &Kernel, shapes: &[Shape], kinds: &Kinds, layout: Layout, rules: &[Rule]) -> Guide {
         let (mut results, mut at_least) = (vec![], BTreeSet::new());
         let mut kinds = kinds.iter();
         for (shape, Gives { along: free, .. }) in shapes.iter().zip(&of.results) {
@@ -541,7 +543,7 @@ impl Guide {
             }
             let root = graph.build(&shape, &names);
             graph.settle();
-            graph.grow(rules, most);
+            graph.grow_enough(rules);
             let back = names.names.iter().map(|(name, slot)| (*slot, *name)).collect();
             let shape = change(&graph.shortest(&root, &back), &mut |x| match x {
                 Shape::Node { op: Op::Unknown(name), args, .. } => {
@@ -561,6 +563,14 @@ impl Guide {
             results.push((shape, free.iter().map(|x| x.0).collect()));
         }
         Guide { results, at_least, layout, on: BTreeMap::new(), orders: BTreeMap::new(), goes: vec![] }
+    }
+
+    /// How far a search for these guides follows a program. A person can write the same thing in a longer way, by `most`
+    /// operations. What stands for a hole is written again at each place of this hole, so it can be longer at each of them.
+    pub fn reach<'a>(guides: impl IntoIterator<Item = &'a Guide>, most: usize) -> Reach {
+        let all = guides.into_iter().flat_map(|x| &x.results).map(|x| (x.0.length(), x.0.reads()));
+        let (length, reads) = all.fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+        Reach { itself: length.saturating_add(most.saturating_mul(reads.max(1))), tables: length.saturating_add(most) }
     }
 
     /// Where this kernel is equal to these values, each with its free indices. One index of the kernel can stand for several

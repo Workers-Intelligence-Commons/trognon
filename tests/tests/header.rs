@@ -71,7 +71,7 @@ fn steps(p: &Program, constants: &HashMap<Id, Vec<u8>>, random: &mut Random, cop
                 (s.what, s.a) = (20, value.0 as c_int);
                 all = indices;
             }
-            Step::Given { set, sizes } | Step::Constant { set, sizes } => {
+            Step::Given { set, sizes } | Step::Constant { set, sizes, .. } => {
                 (s.what, s.set) = (21, set_of(*set));
                 all = sizes;
                 if let Some(numbers) = constants.get(&id) {

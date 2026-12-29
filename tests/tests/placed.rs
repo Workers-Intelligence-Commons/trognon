@@ -150,3 +150,53 @@ fn invented(p: &Program) -> (Given, HashMap<Id, Vec<f64>>) {
     }
     (here, there)
 }
+
+/// y(i, j) = the sum over k of a(i + 3, k) b(j, k) where i + 3 is inside of a, and 0 elsewhere. A kernel has to know a(i + 3, k) for
+/// every i, so its table has faults that nobody else reads. This is no mistake, and only the first run can lose time with it.
+#[test]
+fn a_fault_that_nobody_reads_does_not_slow_down_each_run() {
+    const SIDE: usize = 256;
+    const RUNS: usize = 5;
+    let mut w = Writing::new();
+    let [side, three, zero] = [SIDE as f64, 3.0, 0.0].map(|x| w.number(x));
+    let real = Set::Real(Format::Real32);
+    let (a, b) = (w.given(real, &[side, side]), w.given(real, &[side, side]));
+    let (i, j, k) = (w.within(side), w.within(side), w.within(side));
+    let place = w.two(Two::Add, i, three);
+    let is_inside = w.two(Two::Less, place, side);
+    let (x, y) = (w.read(a, &[place, k]), w.read(b, &[j, k]));
+    let term = w.two(Two::Multiply, x, y);
+    let sum = w.before(k, zero);
+    let more = w.two(Two::Add, sum, term);
+    w.next(sum, more);
+    let sum = w.last(sum);
+    let value = w.choose(is_inside, sum, zero);
+    let result = w.for_all(value, &[i, j]);
+    let p = w.end().unwrap();
+    // a(i, k) = i, and b is 1 everywhere.
+    let table = |of: &dyn Fn(usize) -> f32| (0..SIDE * SIDE).flat_map(|at| of(at).to_le_bytes()).collect::<Vec<u8>>();
+    let given = Given { tables: [(a, table(&|at| (at / SIDE) as f32)), (b, table(&|_| 1.0))].into(), ..Given::default() };
+    for (on, _) in machines() {
+        let (longest, kind) = (on.longest(), on.facts().iter().find(|x| x.0 == "gpu.interface").unwrap().1.clone());
+        let kernels = kernels(&kind);
+        if kernels.is_empty() {
+            say(&format!("NOT TESTED: a fault that only a kernel reads on {kind}, because the tests have no kernel for it"));
+            continue;
+        }
+        let mut machine = Sequential::new(p.clone(), on, longest, &HashMap::new()).unwrap();
+        machine.use_kernels(&kernels);
+        let mut restarts = vec![];
+        for run in 0..RUNS {
+            let found = numbers(&p, result, &machine.run(&given, &[result]).unwrap()[0]);
+            for (at, x) in found.into_iter().enumerate() {
+                let row = at / SIDE + 3;
+                assert_eq!(x, if row < SIDE { (row * SIDE) as f64 } else { 0.0 }, "number {at}, run {run}");
+            }
+            restarts.push(machine.restarts());
+        }
+        say(&format!("the runs started again {restarts:?} times"));
+        // Without this, no kernel met the fault, and the test says nothing.
+        assert!(restarts[0] > 0, "no kernel was tried");
+        assert_eq!(restarts[0], restarts[RUNS - 1], "each run starts again: {restarts:?}");
+    }
+}

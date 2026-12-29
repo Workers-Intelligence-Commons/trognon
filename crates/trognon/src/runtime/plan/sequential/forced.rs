@@ -11,7 +11,7 @@ impl Sequential {
     /// The values that can have a table of their own or not, in the first plan.
     pub fn choices(&mut self, wanted: &[Id]) -> Result<Ways, Stop> {
         let all = self.results(wanted);
-        let found = self.write(&all, &[])?.2;
+        let found = self.write(&all, &[])?.choices;
         self.written.forget();
         Ok(found)
     }
@@ -45,6 +45,10 @@ impl Sequential {
     /// How many times several parts were sent at once.
     pub fn side_by_side(&self) -> usize {
         self.side_by_side
+    }
+    /// How many times a run had to start again.
+    pub fn restarts(&self) -> usize {
+        self.restarts
     }
     /// How many plans the check refused.
     pub fn refused(&self) -> usize {

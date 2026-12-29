@@ -6,7 +6,8 @@ use trognon::runtime::assembler::{
     parts,
 };
 use trognon::runtime::ir::{
-    place::{More, Placed, Search, Wanted},
+    guide::Guide,
+    place::{Asked, More, Placed, Search, Wanted},
     rules::rules,
 };
 use trognon::runtime::plan::kernels::{Known, MOST};
@@ -35,8 +36,8 @@ fn fits(kernel: &Known, program: &Program, value: Id, free: &[Id]) -> usize {
 /// In how many ways the kernel is equal to these values together, and how many of them have their tables. In each of those, the description of
 /// the kernel, calculated by the reference, gives the values of the program.
 fn fits_all(kernel: &Known, program: &Program, values: &[(Id, &[Id])]) -> (usize, usize) {
-    let wanted = || values.iter().map(|x| Wanted { value: x.0, along: x.1 }).collect();
-    let mut search = Search::new(program, wanted(), &rules(), MOST);
+    let wanted = || values.iter().map(|x| Wanted { value: x.0, along: x.1, has_any_order: false }).collect();
+    let mut search = Search::new(program, wanted(), &rules(), trognon::runtime::ir::guide::Guide::reach(&kernel.guides, MOST));
     let mut more = More::new(program);
     let (mut found, mut count) = (vec![], 0);
     for guide in &kernel.guides {
@@ -223,6 +224,282 @@ fn a_matrix_product_is_found_however_it_is_written() {
         // The kernel would need a table of 1 ÷ exp(b), and nobody wrote it (ADR 0060).
         assert_eq!(placed > 0, *name != "divided by an exponential", "{name}");
     }
+}
+
+/// y(i, j) = the sum over s, then over n, of a(i, s, n) b(s times something + n, j). With `is_triangle`, n goes up to s only.
+fn sum_of_sums(streams: f64, each: f64, turned: bool, is_triangle: bool) -> usize {
+    let mut w = Writing::new();
+    let [rows, columns, all, streams, each] = [3.0, 2.0, streams * each, streams, each].map(|x| w.number(x));
+    let (a, b) = (w.given(REAL, &[rows, streams, each]), w.given(REAL, &[all, columns]));
+    let (i, j, s) = (w.within(rows), w.within(columns), w.within(streams));
+    let n = w.within(if is_triangle { s } else { each });
+    let far = if turned { w.two(Two::Multiply, each, s) } else { w.two(Two::Multiply, s, each) };
+    let place = if turned { w.two(Two::Add, n, far) } else { w.two(Two::Add, far, n) };
+    let value = sum(&mut w, s, |w| {
+        sum(w, n, |w| {
+            let (x, y) = (w.read(a, &[i, s, n]), w.read(b, &[place, j]));
+            times(w, x, y)
+        })
+    });
+    let p = end(w, value, &[i, j]);
+    fits(&known("matrix_product"), &p, value, &[i, j])
+}
+
+#[test]
+fn a_matrix_product_is_found_when_its_sum_goes_over_two_indices() {
+    for (streams, each) in [(4.0, 5.0), (5.0, 4.0), (1.0, 6.0), (6.0, 1.0)] {
+        for turned in [false, true] {
+            assert!(sum_of_sums(streams, each, turned, false) > 0, "{streams} times {each}, turned: {turned}");
+        }
+    }
+    // It does not have as many terms each time, so no long sum is equal to it.
+    assert_eq!(sum_of_sums(4.0, 5.0, false, true), 0);
+}
+
+/// Layers that each add over two indices what the one before gave. Gives how many parts a search for the last one looks at.
+fn layers_of_sums(count: usize) -> usize {
+    let mut w = Writing::new();
+    let [rows, streams, each, all] = [3.0, 2.0, 2.0, 4.0].map(|x| w.number(x));
+    let mut table = w.given(REAL, &[rows, all]);
+    let mut last = None;
+    for _ in 0..count {
+        let b = w.given(REAL, &[all, all]);
+        let (i, j, s, n) = (w.within(rows), w.within(all), w.within(streams), w.within(each));
+        let far = w.two(Two::Multiply, s, each);
+        let place = w.two(Two::Add, far, n);
+        let value = sum(&mut w, s, |w| {
+            sum(w, n, |w| {
+                let (x, y) = (w.read(table, &[i, place]), w.read(b, &[j, place]));
+                times(w, x, y)
+            })
+        });
+        table = w.for_all(value, &[i, j]);
+        last = Some((value, [i, j]));
+    }
+    let program = w.end().unwrap();
+    let (value, along) = last.expect("there is a layer");
+    let kernel = known("matrix_product");
+    Search::new(&program, vec![Wanted { value, along: &along, has_any_order: false }], &rules(), Guide::reach(&kernel.guides, MOST)).parts()
+}
+
+/// A program with many sums of sums is prepared too, so what the search looks at does not double with each of them (ADR 0060).
+#[test]
+fn sums_of_sums_do_not_multiply_what_is_searched() {
+    let [few, many] = [6, 12].map(layers_of_sums);
+    println!("{few} parts for 6 layers, {many} for 12");
+    // The parts of a layer are written for each layer that follows, so twice as many layers are at most four times as many parts.
+    assert!(many <= 4 * few, "{few} parts for 6 layers and {many} for 12");
+}
+
+/// y(i, j) = the sum over s, then over n, of a table that the program calculates with an exponential times one that it is given.
+/// The kernel wants the first one with s and n as one index when there is more than one s. Gives how many ways were found,
+/// and how many of them calculate the exponential again.
+fn with_a_table_that_is_calculated(streams: f64) -> (usize, usize) {
+    let mut w = Writing::new();
+    let [rows, columns, all, streams, each] = [3.0, 2.0, streams * 5.0, streams, 5.0].map(|x| w.number(x));
+    let (a, b) = (w.given(REAL, &[rows, streams, each]), w.given(REAL, &[all, columns]));
+    let (i, j, s, n) = (w.within(rows), w.within(columns), w.within(streams), w.within(each));
+    let x = w.read(a, &[i, s, n]);
+    // Like in a norm, its own sum goes over the same index as the one around it.
+    let all_of_row = sum(&mut w, n, |_| x);
+    let size = w.one(One::Exp, all_of_row);
+    let x = w.two(Two::Divide, x, size);
+    let x = w.for_all(x, &[i, s, n]);
+    let (far, value) = (w.two(Two::Multiply, s, each), |w: &mut Writing, far: Id| {
+        sum(w, s, |w| {
+            sum(w, n, |w| {
+                let place = w.two(Two::Add, far, n);
+                let (x, y) = (w.read(x, &[i, s, n]), w.read(b, &[place, j]));
+                times(w, x, y)
+            })
+        })
+    });
+    let value = value(&mut w, far);
+    let program = end(w, value, &[i, j]);
+    let kernel = known("matrix_product");
+    let along = [i, j];
+    let mut search = Search::new(&program, vec![Wanted { value, along: &along, has_any_order: false }], &rules(), Guide::reach(&kernel.guides, MOST));
+    let mut more = More::new(&program);
+    let found: Vec<Placed> = kernel.guides.iter().flat_map(|guide| kernel.with(|of| search.places(of, guide, &mut more))).collect();
+    let after = more.writing.end().unwrap();
+    let is_again = |table: Id| {
+        let mut left = vec![table];
+        while let Some(id) = left.pop() {
+            // What the program calculates itself is calculated once.
+            if id == x || (id.at() < program.steps().len() && matches!(after.step(id), Step::Given { .. })) {
+                continue;
+            }
+            if matches!(after.step(id), Step::One(One::Exp, _)) {
+                return true;
+            }
+            left.extend(after.step(id).uses().into_iter().filter(|x| !matches!(after.step(*x), Step::Before { .. })));
+        }
+        false
+    };
+    (found.len(), found.iter().filter(|x| x.tables.values().any(|x| is_again(*x))).count())
+}
+
+#[test]
+fn what_the_program_puts_in_a_table_is_not_calculated_again_for_a_kernel() {
+    for streams in [1.0, 4.0] {
+        let (found, again) = with_a_table_that_is_calculated(streams);
+        assert!(found > 0, "{streams}");
+        assert_eq!(again, 0, "{streams}: out of {found}");
+    }
+}
+
+/// Each row of `left` with the rows of `right` that `row` chooses for it. Its two tables cannot be exchanged.
+const CHOSEN_ROWS: &str = r#"
+kernel = "chosen_rows"
+before = [
+    ["size", "tokens"],
+    ["size", "rows"],
+    ["size", "terms"],
+    ["size", "right_rows"],
+    ["take", "left", "real_32", "tokens", "terms"],
+    ["take", "row", "natural", "tokens", "rows"],
+    ["take", "right", "real_32", "right_rows", "terms"],
+    ["give", "result", "real_32", "tokens", "rows"],
+    ["own", "sum", "real"],
+    ["groups", "across", "rows"],
+    ["groups", "down", "tokens"],
+    ["threads", "thread", 1],
+]
+does = [
+    ["place", "read", "row", "down", "across"],
+    ["zero", "number", 0],
+    ["store", "sum", "zero"],
+    ["repeat", "n", 0, "terms", 1],
+    ["x", "read", "left", "down", "n"],
+    ["y", "read", "right", "place", "n"],
+    ["old", "load", "sum"],
+    ["new", "multiply_add", "x", "y", "old"],
+    ["store", "sum", "new"],
+    ["end"],
+    ["mine", "load", "sum"],
+    ["write", "result", "down", "across", "mine"],
+]
+what = [
+    ["each", "t", "tokens"],
+    ["each", "r", "rows"],
+    ["place", "read", "row", "t", "r"],
+    ["recursion", "all", "n", "terms"],
+    ["zero", "number", 0],
+    ["first", "all", "zero"],
+    ["so_far", "before", "all"],
+    ["x", "read", "left", "t", "n"],
+    ["y", "read", "right", "place", "n"],
+    ["xy", "multiply", "x", "y"],
+    ["sum", "add", "so_far", "xy"],
+    ["next", "all", "sum"],
+    ["end"],
+    ["total", "last", "all"],
+    ["write", "result", "t", "r", "total"],
+]
+"#;
+
+/// The tokens and the rows of each way to give the products of every token with every row of `right` with this kernel. The
+/// numbers follow each other by token, or by row. Only the ways that hold for these sizes count.
+fn chosen_rows(tokens: f64, is_by_row: bool) -> Vec<[f64; 2]> {
+    let kernel = Known::new(Description::read(CHOSEN_ROWS, "chosen_rows").unwrap_or_else(|x| panic!("{x}"))).unwrap_or_else(|x| panic!("{x}"));
+    let mut w = Writing::new();
+    let (tokens, rows, terms) = (w.number(tokens), w.number(24.0), w.number(20.0));
+    let (left, right) = (w.given(REAL, &[tokens, terms]), w.given(REAL, &[rows, terms]));
+    let (t, r, n) = (w.within(tokens), w.within(rows), w.within(terms));
+    let value = sum(&mut w, n, |w| {
+        let (x, y) = (w.read(left, &[t, n]), w.read(right, &[r, n]));
+        times(w, x, y)
+    });
+    let along = if is_by_row { [r, t] } else { [t, r] };
+    let p = end(w, value, &along);
+    let mut search = Search::new(&p, vec![Wanted { value, along: &along, has_any_order: false }], &rules(), trognon::runtime::ir::guide::Guide::reach(&kernel.guides, MOST));
+    let mut more = More::new(&p);
+    let found: Vec<Placed> = kernel.guides.iter().flat_map(|guide| kernel.with(|of| search.places(of, guide, &mut more))).collect();
+    let p = more.writing.end().unwrap_or_else(|x| panic!("{x:?}"));
+    let number = |id: Id| parts::size(&p, id, &Default::default()).expect("every size is a number");
+    let holds = |x: &&Placed| x.same.iter().all(|(a, b)| number(*a) == number(*b));
+    found
+        .iter()
+        .filter(holds)
+        .map(|x| {
+            judge(&kernel, &p, &[(value, &along)], x);
+            ["tokens", "rows"].map(|name| number(x.sizes[&kernel.what.sizes[name]]))
+        })
+        .collect()
+}
+
+/// The sum of each row of any table.
+const TOTAL_OF_LINES: &str = r#"
+kernel = "total_of_lines"
+before = [
+    ["size", "rows"],
+    ["size", "terms"],
+    ["take", "input", "real_32", "rows", "terms"],
+    ["give", "result", "real_32", "rows"],
+    ["own", "sum", "real"],
+    ["groups", "row", "rows"],
+    ["threads", "thread", 1],
+]
+does = [
+    ["zero", "number", 0],
+    ["store", "sum", "zero"],
+    ["repeat", "n", 0, "terms", 1],
+    ["x", "read", "input", "row", "n"],
+    ["old", "load", "sum"],
+    ["new", "add", "old", "x"],
+    ["store", "sum", "new"],
+    ["end"],
+    ["mine", "load", "sum"],
+    ["write", "result", "row", "mine"],
+]
+what = [
+    ["each", "r", "rows"],
+    ["recursion", "all", "n", "terms"],
+    ["zero", "number", 0],
+    ["first", "all", "zero"],
+    ["so_far", "before", "all"],
+    ["x", "read", "input", "r", "n"],
+    ["sum", "add", "so_far", "x"],
+    ["next", "all", "sum"],
+    ["end"],
+    ["total", "last", "all"],
+    ["write", "result", "r", "total"],
+]
+"#;
+
+/// The kernel reads its terms in a table, and the program calculates them: here they are the squares of a norm, for each t and
+/// s.
+#[test]
+fn a_kernel_can_add_what_the_program_calculates() {
+    let kernel = Known::new(Description::read(TOTAL_OF_LINES, "total_of_lines").unwrap_or_else(|x| panic!("{x}"))).unwrap_or_else(|x| panic!("{x}"));
+    let mut w = Writing::new();
+    let (tokens, streams, terms) = (w.number(3.0), w.number(4.0), w.number(20.0));
+    let x = w.given(REAL, &[tokens, streams, terms]);
+    let (t, s, n) = (w.within(tokens), w.within(streams), w.within(terms));
+    let x = w.read(x, &[t, s, n]);
+    let value = sum(&mut w, n, |w| times(w, x, x));
+    let p = end(w, value, &[t, s]);
+    let (equal, placed) = fits_all(&kernel, &p, &[(value, &[t, s])]);
+    assert!(placed > 0, "{equal} fits");
+}
+
+/// The kernel reads which row it takes, so Trognon makes this table. It has as many rows as `right`, and not as many as there
+/// are tokens.
+#[test]
+fn a_table_made_for_a_kernel_goes_as_far_as_its_own_indices() {
+    let found = chosen_rows(3.0, false);
+    assert!(found.contains(&[3.0, 24.0]), "{found:?}");
+}
+/// With one token, a table by row then by token is the one by token then by row, so the kernel does every row at once.
+#[test]
+fn an_index_with_a_single_place_does_not_change_the_order_of_a_table() {
+    let found = chosen_rows(1.0, true);
+    assert!(found.contains(&[1.0, 24.0]), "{found:?}");
+}
+#[test]
+fn an_index_with_more_places_changes_the_order_of_a_table() {
+    let found = chosen_rows(3.0, true);
+    assert!(!found.contains(&[3.0, 24.0]), "{found:?}");
 }
 
 /// Each of them turns over k with the same two tables, and is no sum of products, wherever the tables of the kernel sit.
@@ -455,4 +732,73 @@ fn a_linear_attention_is_found_with_its_state() {
     assert!(linear_attention(false, false) > 0);
     assert_eq!(linear_attention(true, false), 0, "late by one token");
     assert_eq!(linear_attention(false, true), 0, "each correction starts from the same state");
+}
+
+/// Two values that are written the same way with other tables get the same places from one search as from one search each. The
+/// reference judges those that hold.
+#[test]
+fn a_search_serves_for_every_value_that_is_written_alike() {
+    let kernels = [known("matrix_product"), Known::new(Description::read(CHOSEN_ROWS, "chosen_rows").unwrap_or_else(|x| panic!("{x}"))).unwrap_or_else(|x| panic!("{x}"))];
+    let mut carried = 0;
+    for (is_calculated, streams, is_apart) in [(false, 1.0, false), (true, 1.0, false), (false, 3.0, false), (true, 3.0, false), (true, 1.0, true), (true, 3.0, true)] {
+        let mut w = Writing::new();
+        let [tokens, rows, width, count, all] = [2.0, 6.0, 4.0, streams, streams * 4.0].map(|x| w.number(x));
+        let one = |w: &mut Writing, is_apart: bool| {
+            let (x, by) = (w.given(REAL, &[tokens, count, width]), w.given(REAL, &[rows, all]));
+            let (n, s, r, t) = (w.within(width), w.within(count), w.within(rows), w.within(tokens));
+            let far = times(w, s, width);
+            let place = w.two(Two::Add, far, n);
+            let y = w.read(by, &[r, place]);
+            let mut term = w.read(x, &[t, s, n]);
+            if is_calculated {
+                let more = times(w, term, term);
+                // The same maths, with a table in the middle or without it.
+                term = if is_apart {
+                    more
+                } else {
+                    let table = w.for_all(more, &[t, s, n]);
+                    w.read(table, &[t, s, n])
+                };
+            }
+            let term = times(w, term, y);
+            let inside = sum(w, n, |_| term);
+            (sum(w, s, |_| inside), [t, r])
+        };
+        // The indices of the second one have other numbers, and more steps come before them.
+        let first = one(&mut w, is_apart);
+        w.given(REAL, &[rows]);
+        let second = one(&mut w, false);
+        for (value, along) in [first, second] {
+            w.for_all(value, &along);
+        }
+        let p = w.end().unwrap_or_else(|x| panic!("{x:?}"));
+        let reach = Guide::reach(kernels.iter().flat_map(|x| &x.guides), MOST);
+        fn of(x: &(Id, [Id; 2])) -> Vec<Wanted<'_>> {
+            vec![Wanted { value: x.0, along: &x.1, has_any_order: false }]
+        }
+        let [mine, theirs] = [&first, &second].map(|x| Asked::new(&p, &of(x), reach).key(&p, &of(x)));
+        assert!(mine.said == theirs.said, "{is_calculated} {streams} {is_apart}: they are not written alike");
+        let mut search = Search::new(&p, of(&first), &rules(), reach);
+        let mut fresh = Search::new(&p, of(&second), &rules(), reach);
+        // Each one adds its tables to the same program, so the same tables get the same numbers.
+        let (mut more, mut other) = (More::new(&p), More::new(&p));
+        let guides = || kernels.iter().flat_map(|kernel| kernel.guides.iter().map(move |guide| (kernel, guide)));
+        let fits: Vec<_> = guides().map(|x| search.fits(x.1)).collect();
+        let search = search.alike(of(&second), Asked::new(&p, &of(&second), reach), &mine, &theirs).expect("the graph has a value that is written this way");
+        let mut found = vec![];
+        for ((kernel, guide), fits) in guides().zip(fits) {
+            let right = kernel.with(|of| fresh.places(of, guide, &mut other));
+            let there = kernel.with(|of| search.places_of(fits, of, guide, &mut more));
+            assert_eq!(there, right, "{} {is_calculated} {streams} {is_apart}", kernel.of.kernel);
+            found.extend(there.into_iter().map(|x| (kernel, x)));
+        }
+        let p = more.writing.end().unwrap_or_else(|x| panic!("{x:?}"));
+        let number = |id: Id| parts::size(&p, id, &Default::default()).expect("every size is a number");
+        for (kernel, x) in found.iter().filter(|x| x.1.same.iter().all(|(a, b)| number(*a) == number(*b))) {
+            judge(kernel, &p, &[(second.0, &second.1)], x);
+            carried += 1;
+        }
+    }
+    println!("{carried} places judged");
+    assert!(carried > 0);
 }

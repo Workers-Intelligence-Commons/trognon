@@ -45,7 +45,9 @@ pub fn end(writing: Writing) -> Result<Program, Mistake> {
         return refuse(id.at(), Wrong::NeverEnds);
     }
     let free = free(&steps);
-    let values = values(&steps);
+    // What the numbers of a constant and what a calculation is made of say changes no format and refuses no program: only what
+    // goes in does (ADR 0051, ADR 0057). It serves to know that a place is inside of a table.
+    let (values, close) = (values(&steps, false), values(&steps, true));
     for (i, step) in steps.iter().enumerate() {
         if let Some(wrong) = wrong_table(&steps, step, &free).or_else(|| wrong_value(&steps, step, &sizes, &values)) {
             return refuse(i, wrong);
@@ -57,10 +59,11 @@ pub fn end(writing: Writing) -> Result<Program, Mistake> {
         .zip(sizes)
         .zip(free)
         .zip(formats)
-        .map(|(((value, sizes), free), format)| Known {
+        .zip(close)
+        .map(|((((value, sizes), free), format), close)| Known {
             kind: value.kind,
             format,
-            range: value.range,
+            range: close.range,
             sizes,
             free,
         })
@@ -191,14 +194,18 @@ fn free(steps: &[Step]) -> Vec<Vec<Id>> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Value {
+pub(crate) struct Value {
     kind: Kind,
-    range: Range,
+    pub(crate) range: Range,
     /// It is calculated only from numbers written in the program, so nobody gave it a format.
     is_written: bool,
 }
 
 impl Value {
+    /// A step whose kind is known, in this range.
+    pub(crate) fn of(kind: Kind, range: Range) -> Value {
+        Value { kind, range, is_written: false }
+    }
     fn whole(range: Range) -> Value {
         Value {
             kind: Kind::Whole,
@@ -211,7 +218,8 @@ impl Value {
     }
 }
 
-fn values(steps: &[Step]) -> Vec<Value> {
+/// The value of each step. When `is_close`, their ranges also follow from what the steps are made of together.
+fn values(steps: &[Step], is_close: bool) -> Vec<Value> {
     // None until something is known, which happens only inside a recursion.
     let all = settle(
         steps,
@@ -244,8 +252,17 @@ fn values(steps: &[Step]) -> Vec<Value> {
                     }),
                     _ => unreachable!("the writing puts only indices here"),
                 },
-                Step::One(what, a) => Some(one(*what, of(*a)?)),
-                Step::Two(what, a, b) => Some(two(*what, of(*a)?, of(*b)?)),
+                Step::One(what, a) => {
+                    of(*a)?;
+                    Some(one_of(steps, *what, *a, &mut |x| of(x).expect("what it is made of is known")))
+                }
+                Step::Two(what, a, b) => {
+                    let (x, y) = (of(*a)?, of(*b)?);
+                    if !is_close {
+                        return Some(two(*what, x, y));
+                    }
+                    Some(two_of(steps, *what, (*a, *b), &mut |x| of(x).expect("what it is made of is known")))
+                }
                 Step::If { yes, no, .. } => match (of(*yes), of(*no)) {
                     (Some(a), Some(b)) => Some(either(a, b)),
                     (a, b) => a.or(b),
@@ -274,6 +291,7 @@ fn values(steps: &[Step]) -> Vec<Value> {
                 }
                 Step::Last { before: x } | Step::At { table: x, .. } => of(*x),
                 Step::ForAll { value: x, .. } | Step::Copy { of: x, .. } => of(*x),
+                Step::Constant { range: Some(range), .. } if is_close => Some(Value::whole(*range)),
                 Step::Given { set, .. } | Step::Constant { set, .. } => Some(match set {
                     Set::Natural => Value::whole(Range::new(0.0, u32::MAX as f64)),
                     Set::Real(format) => Value {
@@ -310,6 +328,58 @@ fn format(step: &Step, x: &Value, values: &[Value]) -> Format {
     }
 }
 
+/// The value of two steps together, by what they are made of when this says more than their ranges. Nothing is said of a quotient,
+/// because hardware rounds it.
+pub(crate) fn two_of(steps: &[Step], what: Two, (a, b): (Id, Id), of: &mut impl FnMut(Id) -> Value) -> Value {
+    let mut found = two(what, of(a), of(b));
+    if let (Two::Subtract, Some(by)) = (what, divided_by(steps, a, b)) {
+        found.range = remainder(of(a), of(by)).unwrap_or(found.range);
+    }
+    if what == Two::Divide {
+        found.range = Range::ALL;
+    }
+    found
+}
+
+/// The value of one of these on a step, by what this step is made of when this says more than its range. The whole part of a
+/// quotient is calculated without rounding the quotient first, so only here is something known of its range.
+pub(crate) fn one_of(steps: &[Step], what: One, a: Id, of: &mut impl FnMut(Id) -> Value) -> Value {
+    let mut found = one(what, of(a));
+    if let (One::Floor, Step::Two(Two::Divide, x, y)) = (what, &steps[a.at()]) {
+        let (x, y) = (of(*x), of(*y));
+        if x.kind == Kind::Whole && y.kind == Kind::Whole && y.range.low > 0.0 && x.range.is_exact() {
+            let all = corners(x.range, y.range, |x, y| x / y);
+            found.range = Range::new(all.low.floor(), all.high.floor());
+        }
+    }
+    found
+}
+
+/// The step d when b is d floor(a / d), so that a - b is what is left of a.
+fn divided_by(steps: &[Step], a: Id, b: Id) -> Option<Id> {
+    let is_same = |x: Id, y: Id| {
+        x == y || matches!((&steps[x.at()], &steps[y.at()]), (Step::Number(x), Step::Number(y)) if x == y)
+    };
+    let Step::Two(Two::Multiply, x, y) = steps[b.at()] else {
+        return None;
+    };
+    [(x, y), (y, x)].into_iter().find_map(|(by, quotient)| {
+        let Step::One(One::Floor, inside) = steps[quotient.at()] else {
+            return None;
+        };
+        let Step::Two(Two::Divide, of, d) = steps[inside.at()] else {
+            return None;
+        };
+        (is_same(of, a) && is_same(d, by)).then_some(by)
+    })
+}
+
+/// The range of a - d floor(a / d), for whole numbers and a d that is never 0. Rounding a larger one can move it out.
+fn remainder(a: Value, d: Value) -> Option<Range> {
+    let is_right = a.kind == Kind::Whole && d.kind == Kind::Whole && a.range.low >= 0.0 && d.range.low > 0.0 && a.range.is_exact();
+    is_right.then(|| Range::new(0.0, (d.range.high - 1.0).min(a.range.high)))
+}
+
 fn either(a: Value, b: Value) -> Value {
     Value {
         kind: kind::passing(a.parts(), b.parts()),
@@ -334,7 +404,7 @@ fn real(all: &[Value]) -> Value {
     }
 }
 
-fn one(what: One, a: Value) -> Value {
+pub(crate) fn one(what: One, a: Value) -> Value {
     match what {
         One::Floor => Value {
             kind: Kind::Whole,
@@ -345,30 +415,23 @@ fn one(what: One, a: Value) -> Value {
     }
 }
 
+/// The range of what goes only up or only down with each of the two.
+fn corners(x: Range, y: Range, f: fn(f64, f64) -> f64) -> Range {
+    let all = [f(x.low, y.low), f(x.low, y.high), f(x.high, y.low), f(x.high, y.high)];
+    if all.iter().any(|x| x.is_nan()) {
+        return Range::ALL;
+    }
+    all.iter().fold(Range::only(all[0]), |found, &x| found.with(Range::only(x)))
+}
+
 fn two(what: Two, a: Value, b: Value) -> Value {
-    let (x, y) = (a.range, b.range);
-    let corners = |f: fn(f64, f64) -> f64| {
-        let all = [
-            f(x.low, y.low),
-            f(x.low, y.high),
-            f(x.high, y.low),
-            f(x.high, y.high),
-        ];
-        if all.iter().any(|x| x.is_nan()) {
-            return Range::ALL;
-        }
-        all.iter()
-            .fold(Range::only(all[0]), |found, &x| found.with(Range::only(x)))
-    };
+    let corners = |f| corners(a.range, b.range, f);
     let is_whole = a.kind == Kind::Whole && b.kind == Kind::Whole;
     let range = match what {
         Two::Less | Two::Equal => return Value::whole(Range::new(0.0, 1.0)),
-        // The range serves the whole part of the quotient, which is exact.
-        Two::Divide if is_whole && y.low > 0.0 => {
-            return Value {
-                range: corners(|x, y| x / y),
-                ..real(&[a, b])
-            };
+        // By the maths. The format of what follows comes from it.
+        Two::Divide if is_whole && b.range.low > 0.0 => {
+            return Value { range: corners(|x, y| x / y), ..real(&[a, b]) };
         }
         _ if !is_whole => return real(&[a, b]),
         Two::Divide => return real(&[a, b]),
