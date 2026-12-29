@@ -121,6 +121,8 @@ pub fn agree(of: &Description, seed: u64, reaching: Reaching) -> Agreed {
     // More cases while a step was never done, because a case can be rare.
     let mut usual = 0;
     for round in 0..ROUNDS {
+        // A step that no short case reaches can need a longer one.
+        let long = LONG << (round * 4 / ROUNDS);
         // Every kind of case has its own numbers, so none takes the place of another.
         for draw in [Draw::Usual, Draw::Near, Draw::Far] {
             // It takes the longest, so it waits until the others have found enough cases or had the time to.
@@ -130,7 +132,7 @@ pub fn agree(of: &Description, seed: u64, reaching: Reaching) -> Agreed {
             let of_it = (draw as u64) << 24;
             let found = shared_out(0..choices.len() as u64 * CASES, |k| {
                 let chosen = &choices[(k / CASES) as usize];
-                one(of, &what, &how, &work, chosen, round * CASES + k % CASES, draw, &mut Random((seed << 40 | round << 32 | of_it | k).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+                one(of, &what, &how, &work, chosen, (round * CASES + k % CASES, long), draw, &mut Random((seed << 40 | round << 32 | of_it | k).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
             });
             for (k, one) in found.into_iter().enumerate() {
                 if let Some((case, lines, wrong)) = one {
@@ -168,15 +170,15 @@ pub fn agree(of: &Description, seed: u64, reaching: Reaching) -> Agreed {
 
 type Faults = Vec<(usize, String)>;
 
-/// Finds a case and compares both parts. `rank` says which kind of case it is.
+/// Finds a case that is not longer than `long` and compares both parts. `rank` says which kind of case it is.
 #[allow(clippy::too_many_arguments)]
-fn one(of: &Description, what: &What, how: &How, work: &Work, chosen: &Values, rank: u64, draw: Draw, random: &mut Random) -> Option<(Case, BTreeSet<Reached>, Faults)> {
+fn one(of: &Description, what: &What, how: &How, work: &Work, chosen: &Values, (rank, long): (u64, u64), draw: Draw, random: &mut Random) -> Option<(Case, BTreeSet<Reached>, Faults)> {
     for values in candidates(of, what, work, chosen, rank, draw, random) {
         let Some(case) = case(of, what, &values, draw, rank % CASES == 2, random) else { continue };
         let mut lines = BTreeSet::new();
         let right = Right { of, what, case: &case };
         let nothing = || of.tables.iter().filter(|x| x.1.way != Way::Take).map(|(name, x)| (name.clone(), vec![f64::NAN; x.sizes.iter().map(|x| value(x, &case.values).unwrap() as usize).product()])).collect();
-        match machine::run(of, how, &case.values, &case.tables, LONG, &mut lines) {
+        match machine::run(of, how, &case.values, &case.tables, long, &mut lines) {
             Err(Wrong { fault: Fault::TooLong, .. }) => continue,
             // It is a fault only when what the kernel calculates exists for these sizes.
             Err(wrong) => match right.compare(&Float, &nothing()) {

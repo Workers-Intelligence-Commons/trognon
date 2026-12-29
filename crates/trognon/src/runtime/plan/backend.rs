@@ -96,6 +96,20 @@ pub trait Backend: Send {
     /// The most bytes that one memory can have.
     fn largest_memory(&self) -> u64;
     fn new_memory(&mut self, bytes: u64) -> Result<Memory, Failure>;
+    /// A memory for each of these sizes, or none at all.
+    fn new_memories(&mut self, all: &[u64]) -> Result<Vec<Memory>, Failure> {
+        let mut found = vec![];
+        for &bytes in all {
+            match self.new_memory(bytes) {
+                Ok(memory) => found.push(memory),
+                Err(failure) => {
+                    found.into_iter().for_each(|x| self.free_memory(x));
+                    return Err(failure);
+                }
+            }
+        }
+        Ok(found)
+    }
     /// Memory of the processor that the hardware reads by itself while it runs. It takes nothing of the bytes that are free on
     /// the hardware, and it is slower to read. It fails with [`Failure::NoRoom`] where there is none.
     fn new_memory_beside(&mut self, _bytes: u64) -> Result<Memory, Failure> {

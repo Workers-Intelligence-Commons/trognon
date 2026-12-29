@@ -146,7 +146,9 @@ impl Maths<'_> {
             Step::At { table, places } => {
                 let places = self.all(places, scope);
                 match p.step(*table) {
-                    Step::ForAll { .. } if self.depth == 0 => {
+                    // A table that only reads another one calculates nothing, so it does not count. A number that is read as it is and
+                    // through such a table is then written the same way.
+                    Step::ForAll { value, .. } if self.depth == 0 && !matches!(p.step(*value), Step::At { .. }) => {
                         self.is_cut = true;
                         node(Op::Table(table.0), places)
                     }
@@ -155,9 +157,10 @@ impl Maths<'_> {
                         // A recursion along one of these indices is at another step there.
                         inside.retain(|x, _| !matches!(p.step(*x), Step::Before { index, .. } if indices.contains(index)));
                         inside.extend(indices.iter().copied().zip(places));
-                        self.depth -= 1;
+                        let counts = usize::from(!matches!(p.step(*value), Step::At { .. }));
+                        self.depth -= counts;
                         let shape = self.of(*value, &inside);
-                        self.depth += 1;
+                        self.depth += counts;
                         shape
                     }
                     _ => node(Op::Table(table.0), places),
@@ -314,6 +317,36 @@ mod tests {
         let p = end(w, value, &[]);
         assert!(is(&p, value, "(sum r 3 (sum c 3 (a r c)))", &[("a", a)]));
         assert!(!is(&p, value, "(sum r 3 (sum c 3 (a c c)))", &[("a", a)]));
+    }
+
+    /// Tables that each follow from the one before, more than can be followed. The last one is read as it is, and through a table
+    /// that only reads it again: both have to stop at the same table to be written the same way.
+    #[test]
+    fn a_table_that_only_reads_another_one_does_not_change_the_writing() {
+        let mut w = Writing::new();
+        let size = w.number(3.0);
+        let (i, k) = (w.within(size), w.within(size));
+        let mut table = w.given(REAL, &[size]);
+        for _ in 0..50 {
+            let read = w.read(table, &[k]);
+            let value = sum(&mut w, k, read);
+            let next = w.two(Two::Multiply, value, i);
+            table = w.for_all(next, &[i]);
+        }
+        let value = w.read(table, &[i]);
+        let again = w.for_all(value, &[i]);
+        let through = w.read(again, &[i]);
+        let both = w.two(Two::Less, value, through);
+        let p = end(w, both, &[i]);
+        for most in [40, 100, 100_000] {
+            let Shape::Node { args, .. } = maths(&p, both, most) else { unreachable!("it is a comparison") };
+            let (mut graph, mut names) = (Graph::new(), Found::default());
+            names.names.insert(i.0, graph.slot());
+            // The indices of the sums have other names in each of the two.
+            let sides: Vec<_> = args.iter().map(|x| if let Inside::Shape(x) = x { graph.build(x, &names) } else { unreachable!("it compares numbers") }).collect();
+            graph.settle();
+            assert!(graph.is_same(&sides[0], &sides[1]), "with {most} steps");
+        }
     }
 
     #[test]

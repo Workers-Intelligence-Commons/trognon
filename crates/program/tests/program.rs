@@ -715,3 +715,87 @@ fn is_alone(p: &Program, id: Id) -> bool {
     }
     true
 }
+
+/// The number of its turns gives a limit to what adds at most so much at each one, also inside of another one. What
+/// multiplies has none that is known.
+#[test]
+fn a_count_has_a_limit() {
+    let mut w = Writing::new();
+    let (i, j) = (index(&mut w, 256.0), index(&mut w, 10.0));
+    let is_before = w.two(Two::Less, j, i);
+    let inside = sum(&mut w, j, is_before);
+    let all = sum(&mut w, i, inside);
+    let (k, one) = (index(&mut w, 100.0), w.number(1.0));
+    let doubled = w.before(k, one);
+    let next = w.two(Two::Add, doubled, doubled);
+    w.next(doubled, next);
+    let doubled = w.last(doubled);
+    let table = w.for_all(inside, &[i]);
+    let _ = (w.read(table, &[k]), table);
+    let p = good(w);
+    assert_eq!(p.known(inside).range, Range::new(0.0, 10.0));
+    assert_eq!(p.known(table).range, Range::new(0.0, 10.0));
+    assert_eq!(p.known(all).range, Range::new(0.0, 2560.0));
+    assert_eq!(p.known(doubled).range.high, f64::INFINITY);
+}
+
+/// A recursion made at random of additions, subtractions and conditions, calculated here turn by turn: every value that it takes
+/// is in the range that Trognon gives.
+#[test]
+fn a_recursion_stays_in_its_range() {
+    let mut seed = 1u64;
+    let mut below = |n: u64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    let mut limited = 0;
+    for _ in 0..2000 {
+        let mut w = Writing::new();
+        let turns = below(6);
+        let (i, start) = (index(&mut w, turns as f64), below(9) as f64 - 4.0);
+        let first = w.number(start);
+        let before = w.before(i, first);
+        // Each step with what it is made of, which the test calculates by itself.
+        let mut steps = vec![(before, 0, 0, 0, 0.0), (i, 1, 0, 0, 0.0)];
+        for _ in 0..3 {
+            let x = below(9) as f64 - 4.0;
+            steps.push((w.number(x), 2, 0, 0, x));
+        }
+        for _ in 0..1 + below(6) {
+            let (what, a, b) = (3 + below(3), below(steps.len() as u64) as usize, below(steps.len() as u64) as usize);
+            let (x, y) = (steps[a].0, steps[b].0);
+            let id = match what {
+                3 => w.two(Two::Add, x, y),
+                4 => w.two(Two::Subtract, x, y),
+                _ => {
+                    let is_less = w.two(Two::Less, i, x);
+                    w.choose(is_less, x, y)
+                }
+            };
+            steps.push((id, what, a, b, 0.0));
+        }
+        let next = steps.last().expect("there are five or more").0;
+        w.next(before, next);
+        let last = w.last(before);
+        let range = good(w).known(last).range;
+        limited += range.is_exact() as u32;
+        let mut now = start;
+        for turn in 0..=turns {
+            assert!(range.low <= now && now <= range.high, "{now} is not in {range:?} at the turn {turn}: {steps:?}");
+            let mut all: Vec<f64> = vec![];
+            for &(_, what, a, b, x) in &steps {
+                all.push(match what {
+                    0 => now,
+                    1 => turn as f64,
+                    2 => x,
+                    3 => all[a] + all[b],
+                    4 => all[a] - all[b],
+                    _ => if (turn as f64) < all[a] { all[a] } else { all[b] },
+                });
+            }
+            now = all[all.len() - 1];
+        }
+    }
+    println!("{limited} of 2000 have a limit");
+    assert!(limited > 0);
+}

@@ -59,6 +59,11 @@ impl Counted {
     fn empty_bytes(&self) -> u64 {
         self.empty.iter().map(|x| self.bytes[&x.0]).sum()
     }
+    /// One that is empty and has exactly this size.
+    fn empty_of(&mut self, bytes: u64) -> Option<Memory> {
+        let k = self.empty.iter().rposition(|x| self.bytes[&x.0] == bytes)?;
+        Some(self.empty.remove(k).0)
+    }
     fn give_back(&mut self, memory: Memory) {
         self.on.free_memory(memory);
         self.times.remove(&memory);
@@ -87,6 +92,10 @@ impl Counted {
         if bytes > self.on.free_bytes() {
             return Err(Failure::NoRoom);
         }
+        self.take_free(bytes)
+    }
+    /// The same, when the hardware has these bytes.
+    fn take_free(&mut self, bytes: u64) -> Result<Memory, Failure> {
         // Another program can take memory at the same time.
         let limit = self.share.limit.load(Relaxed);
         let more = |used: u64| used.checked_add(bytes).filter(|&x| x <= limit);
@@ -117,10 +126,31 @@ impl Backend for Counted {
     fn largest_memory(&self) -> u64 {
         self.on.largest_memory()
     }
+    fn new_memories(&mut self, all: &[u64]) -> Result<Vec<Memory>, Failure> {
+        self.respect_limit();
+        let mut found: Vec<Option<Memory>> = all.iter().map(|&x| self.empty_of(x)).collect();
+        let missing = all.iter().zip(&found).filter(|x| x.1.is_none()).fold(0u64, |sum, x| sum.saturating_add(*x.0));
+        // The driver takes long to say how much is free, so it is asked once for all of them.
+        let mut failure = (missing > 0 && missing > self.on.free_bytes()).then_some(Failure::NoRoom);
+        for (memory, &bytes) in found.iter_mut().zip(all).filter(|x| x.0.is_none()) {
+            if failure.is_none() {
+                match self.take_free(bytes) {
+                    Ok(new) => *memory = Some(new),
+                    Err(x) => failure = Some(x),
+                }
+            }
+        }
+        let found = found.into_iter().flatten();
+        if let Some(failure) = failure {
+            found.for_each(|x| self.free_memory(x));
+            return Err(failure);
+        }
+        Ok(found.collect())
+    }
     fn new_memory(&mut self, bytes: u64) -> Result<Memory, Failure> {
         self.respect_limit();
-        if let Some(k) = self.empty.iter().rposition(|x| self.bytes[&x.0] == bytes) {
-            return Ok(self.empty.remove(k).0);
+        if let Some(memory) = self.empty_of(bytes) {
+            return Ok(memory);
         }
         loop {
             match self.take(bytes) {
@@ -231,6 +261,8 @@ pub(crate) mod tests {
     pub(crate) struct Takes {
         /// Whether it fails as a mistake of Trognon would.
         pub(crate) panics: bool,
+        /// How many memories it gives before it has no room, when there is a limit.
+        pub(crate) gives: Option<u64>,
         next: u64,
         extra: u64,
         most: u64,
@@ -250,6 +282,9 @@ pub(crate) mod tests {
             u64::MAX
         }
         fn new_memory(&mut self, _: u64) -> Result<Memory, Failure> {
+            if self.gives.is_some_and(|x| self.next >= x) {
+                return Err(Failure::NoRoom);
+            }
             self.next += 1;
             Ok(Memory(self.next))
         }
@@ -332,5 +367,24 @@ pub(crate) mod tests {
         drop(other);
         drop(one);
         assert_eq!(share.used(), 0);
+    }
+
+    /// Several memories are taken together or not at all, and those that were taken before the failure serve again.
+    #[test]
+    fn memories_that_do_not_all_fit_are_given_back() {
+        for (limit, gives) in [(1000, None), (u64::MAX, Some(2))] {
+            let share = Arc::new(Share::default());
+            let mut on = Counted::new(Box::new(Takes { gives, ..Takes::default() }), share.clone());
+            share.set_limit(limit);
+            assert_eq!(on.new_memories(&[]).unwrap(), []);
+            let first = on.new_memory(400).unwrap();
+            on.free_memory(first);
+            assert!(matches!(on.new_memories(&[400, 300, 301]), Err(Failure::NoRoom)));
+            let there = on.new_memories(&[400]).expect("what was given back serves again");
+            assert!(share.used() <= 700, "{} bytes are still counted", share.used());
+            there.into_iter().for_each(|x| on.free_memory(x));
+            on.rest();
+            assert_eq!(share.used(), 0, "a memory is lost");
+        }
     }
 }

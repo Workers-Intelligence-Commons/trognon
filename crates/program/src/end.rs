@@ -1,5 +1,7 @@
 //! Looks at a whole program, and finds what is known of each step before any run.
 
+use std::collections::{BTreeSet, HashMap};
+
 use crate::{
     Format, Id, Kind, Known, Mistake, One, Program, Range, Set, Size, Step, Two, Writing, Wrong, circles,
     kind,
@@ -220,93 +222,93 @@ impl Value {
 
 /// The value of each step. When `is_close`, their ranges also follow from what the steps are made of together.
 fn values(steps: &[Step], is_close: bool) -> Vec<Value> {
-    // None until something is known, which happens only inside a recursion.
-    let all = settle(
-        steps,
-        vec![None; steps.len()],
-        |all: &[Option<Value>], i| {
-            let of = |x: Id| all[x.at()];
-            match &steps[i] {
-                Step::Number(x) if x.is_finite() && *x == x.floor() => Some(Value {
-                    is_written: true,
-                    ..Value::whole(Range::only(*x))
-                }),
-                Step::Number(x) => Some(Value {
-                    kind: Kind::Written,
-                    range: Range::only(*x),
-                    is_written: true,
-                }),
-                Step::AtMost(most) => Some(Value::whole(Range::new(0.0, *most as f64))),
-                Step::Runs => Some(Value::whole(Range::new(0.0, f64::INFINITY))),
-                Step::Index { limit } => {
-                    let limit = of(*limit)?;
-                    Some(Value::whole(Range::new(
-                        0.0,
-                        (limit.range.high - 1.0).max(0.0),
-                    )))
-                }
-                Step::SizeOf { index } => match steps[index.at()] {
-                    Step::Index { limit } => Some(Value {
-                        is_written: false,
-                        ..of(limit)?
-                    }),
-                    _ => unreachable!("the writing puts only indices here"),
-                },
-                Step::One(what, a) => {
-                    of(*a)?;
-                    Some(one_of(steps, *what, *a, &mut |x| of(x).expect("what it is made of is known")))
-                }
-                Step::Two(what, a, b) => {
-                    let (x, y) = (of(*a)?, of(*b)?);
-                    if !is_close {
-                        return Some(two(*what, x, y));
-                    }
-                    Some(two_of(steps, *what, (*a, *b), &mut |x| of(x).expect("what it is made of is known")))
-                }
-                Step::If { yes, no, .. } => match (of(*yes), of(*no)) {
-                    (Some(a), Some(b)) => Some(either(a, b)),
-                    (a, b) => a.or(b),
-                },
-                Step::Before { start, next, .. } => {
-                    let start = Value {
-                        is_written: false,
-                        ..of(*start)?
-                    };
-                    let Some(next) = next.and_then(of) else {
-                        return Some(start);
-                    };
-                    let mut new = either(start, next);
-                    new.is_written = false;
-                    // A range that still grows after a turn has no limit that we know.
-                    if let Some(old) = of(Id(i as u32)) {
-                        if new.range.low < old.range.low {
-                            new.range.low = f64::NEG_INFINITY;
-                        }
-                        if new.range.high > old.range.high {
-                            new.range.high = f64::INFINITY;
-                        }
-                        new.range = new.range.with(old.range);
-                    }
-                    Some(new)
-                }
-                Step::Last { before: x } | Step::At { table: x, .. } => of(*x),
-                Step::ForAll { value: x, .. } | Step::Copy { of: x, .. } => of(*x),
-                Step::Constant { range: Some(range), .. } if is_close => Some(Value::whole(*range)),
-                Step::Given { set, .. } | Step::Constant { set, .. } => Some(match set {
-                    Set::Natural => Value::whole(Range::new(0.0, u32::MAX as f64)),
-                    Set::Real(format) => Value {
-                        kind: Kind::Real(*format),
-                        range: Range::ALL,
-                        is_written: false,
-                    },
-                }),
-                Step::Replace { table, by, .. } => match (of(*table), of(*by)) {
-                    (Some(a), Some(b)) => Some(either(a, b)),
-                    (a, b) => a.or(b),
-                },
+    let of = |all: &[Option<Value>], i: usize| {
+        let of = |x: Id| all[x.at()];
+        match &steps[i] {
+            Step::Number(x) if x.is_finite() && *x == x.floor() => Some(Value {
+                is_written: true,
+                ..Value::whole(Range::only(*x))
+            }),
+            Step::Number(x) => Some(Value {
+                kind: Kind::Written,
+                range: Range::only(*x),
+                is_written: true,
+            }),
+            Step::AtMost(most) => Some(Value::whole(Range::new(0.0, *most as f64))),
+            Step::Runs => Some(Value::whole(Range::new(0.0, f64::INFINITY))),
+            Step::Index { limit } => {
+                let limit = of(*limit)?;
+                Some(Value::whole(Range::new(
+                    0.0,
+                    (limit.range.high - 1.0).max(0.0),
+                )))
             }
-        },
-    );
+            Step::SizeOf { index } => match steps[index.at()] {
+                Step::Index { limit } => Some(Value {
+                    is_written: false,
+                    ..of(limit)?
+                }),
+                _ => unreachable!("the writing puts only indices here"),
+            },
+            Step::One(what, a) => {
+                of(*a)?;
+                Some(one_of(steps, *what, *a, &mut |x| of(x).expect("what it is made of is known")))
+            }
+            Step::Two(what, a, b) => {
+                let (x, y) = (of(*a)?, of(*b)?);
+                if !is_close {
+                    return Some(two(*what, x, y));
+                }
+                Some(two_of(steps, *what, (*a, *b), &mut |x| of(x).expect("what it is made of is known")))
+            }
+            Step::If { yes, no, .. } => match (of(*yes), of(*no)) {
+                (Some(a), Some(b)) => Some(either(a, b)),
+                (a, b) => a.or(b),
+            },
+            Step::Before { start, next, .. } => {
+                let start = Value {
+                    is_written: false,
+                    ..of(*start)?
+                };
+                let Some(next) = next.and_then(of) else {
+                    return Some(start);
+                };
+                let mut new = either(start, next);
+                new.is_written = false;
+                // A range that still grows after a turn has no limit that we know.
+                if let Some(old) = of(Id(i as u32)) {
+                    if new.range.low < old.range.low {
+                        new.range.low = f64::NEG_INFINITY;
+                    }
+                    if new.range.high > old.range.high {
+                        new.range.high = f64::INFINITY;
+                    }
+                    new.range = new.range.with(old.range);
+                }
+                Some(new)
+            }
+            Step::Last { before: x } | Step::At { table: x, .. } => of(*x),
+            Step::ForAll { value: x, .. } | Step::Copy { of: x, .. } => of(*x),
+            Step::Constant { range: Some(range), .. } if is_close => Some(Value::whole(*range)),
+            Step::Given { set, .. } | Step::Constant { set, .. } => Some(match set {
+                Set::Natural => Value::whole(Range::new(0.0, u32::MAX as f64)),
+                Set::Real(format) => Value {
+                    kind: Kind::Real(*format),
+                    range: Range::ALL,
+                    is_written: false,
+                },
+            }),
+            Step::Replace { table, by, .. } => match (of(*table), of(*by)) {
+                (Some(a), Some(b)) => Some(either(a, b)),
+                (a, b) => a.or(b),
+            },
+        }
+    };
+    // None until something is known, which happens only inside a recursion.
+    let mut all = settle(steps, vec![None; steps.len()], of);
+    if is_close {
+        limit_by_turns(steps, &mut all, of);
+    }
     all.into_iter()
         .map(|x| {
             x.unwrap_or(Value {
@@ -316,6 +318,69 @@ fn values(steps: &[Step], is_close: bool) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// Gives a limit to each recursion that has none, when it adds at most so much at each turn, because the number of its turns has a
+/// limit. A count of 256 conditions, for example, is at most 256. What follows from these recursions gets its limit too.
+fn limit_by_turns(steps: &[Step], all: &mut [Option<Value>], of: impl Fn(&[Option<Value>], usize) -> Option<Value>) {
+    // Only a recursion can use what comes after it, and each one gets its limits once, so this ends.
+    loop {
+        let mut is_changed = false;
+        for i in 0..steps.len() {
+            let Some(old) = all[i] else { continue };
+            let new = match &steps[i] {
+                Step::Before { index, start, next: Some(next) } if old.kind == Kind::Whole && !old.range.is_exact() => {
+                    after_all_turns(steps, all, Id(i as u32), (*index, *start, *next))
+                }
+                Step::Before { .. } => None,
+                _ => of(all, i).map(|x| x.range),
+            };
+            // Both are right, so the number is in both.
+            let Some(new) = new.map(|x| Range::new(x.low.max(old.range.low), x.high.min(old.range.high))) else { continue };
+            if new != old.range && new.low <= new.high {
+                all[i] = Some(Value { range: new, ..old });
+                is_changed = true;
+            }
+        }
+        if !is_changed {
+            return;
+        }
+    }
+}
+
+/// The range of a recursion on whole numbers from what each turn adds to it. None when a turn does something else than adding, or
+/// when hardware could round the result.
+fn after_all_turns(steps: &[Step], all: &[Option<Value>], before: Id, (index, start, next): (Id, Id, Id)) -> Option<Range> {
+    let range = |x: Id| all[x.at()].filter(|x| x.kind == Kind::Whole).map(|x| x.range);
+    let Step::Index { limit } = steps[index.at()] else { return None };
+    let turns = range(limit)?.high;
+    // The steps that can pass the value on, each one after those that it uses.
+    let (mut left, mut passing) = (vec![next], BTreeSet::new());
+    while let Some(id) = left.pop() {
+        if id > before && passing.insert(id) {
+            match steps[id.at()] {
+                Step::Two(Two::Add, a, b) | Step::If { yes: a, no: b, .. } => left.extend([a, b]),
+                Step::Two(Two::Subtract, a, _) => left.push(a),
+                _ => {}
+            }
+        }
+    }
+    // What each of them adds to the value before the turn.
+    let mut added = HashMap::from([(before, Range::only(0.0))]);
+    for id in passing {
+        let there = |x: Id| added.get(&x).copied();
+        let plus = |a: Id, b: Id| Some(corners(there(a)?, range(b)?, |x, y| x + y)).filter(|x| x.is_exact());
+        let mine = match steps[id.at()] {
+            Step::Two(Two::Add, a, b) => plus(a, b).or_else(|| plus(b, a)),
+            Step::Two(Two::Subtract, a, b) => there(a).zip(range(b)).map(|(x, y)| corners(x, y, |x, y| x - y)),
+            Step::If { yes, no, .. } => there(yes).zip(there(no)).map(|(x, y)| x.with(y)),
+            _ => None,
+        };
+        added.extend(mine.map(|x| (id, x)));
+    }
+    let (start, each) = (range(start)?, added.get(&next)?);
+    let found = Range::new(start.low + (turns * each.low).min(0.0), start.high + (turns * each.high).max(0.0));
+    found.is_exact().then_some(found)
 }
 
 fn format(step: &Step, x: &Value, values: &[Value]) -> Format {

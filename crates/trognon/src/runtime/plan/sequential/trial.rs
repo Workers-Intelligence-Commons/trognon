@@ -780,9 +780,9 @@ impl Sequential {
             };
             if let Does::Kernel { rank, setting } = ready.part.does
                 && let Some((_, size)) = self.used[rank].at_least.iter().find(|x| x.0 == table)
-                && let Some(values) = self.values_of(rank, setting, room, given)?
+                && let Some(accepted) = self.values_of(rank, setting, room, given)?
             {
-                filled = (values[size] as u32).to_le_bytes().repeat(2);
+                filled = (accepted.values[size] as u32).to_le_bytes().repeat(2);
             } else if let Table::Numbers(id) = table {
                 // The sizes of this part follow from these numbers, so it reads the same ones.
                 self.backend.write(memory, 0, &given.tables[&id])?;

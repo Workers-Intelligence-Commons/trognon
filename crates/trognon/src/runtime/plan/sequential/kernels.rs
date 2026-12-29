@@ -2,7 +2,7 @@
 
 use super::{Extent, Given, Made, Plan, Room, Sequential, Stop, Table, first_choice};
 use crate::runtime::plan::{cases::encoded, kernels::{Compiled, MOST}};
-use std::{collections::{HashMap, HashSet}, hash::{Hash, Hasher}, sync::Arc};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, hash::{Hash, Hasher}, sync::Arc};
 use crate::runtime::assembler::{
     description::{Values, Way, value},
     parts::{self, Does, Item, Kernels, Parts, Placed, Store},
@@ -25,6 +25,19 @@ pub(super) struct Used {
     same: usize,
     /// Each table whose numbers say how far the kernel goes, and the size that they never go over.
     pub at_least: Vec<(Table, String)>,
+    /// What the description said the last time. Most runs have the same sizes as the one before.
+    last: RefCell<Option<(Asking, Option<Arc<Accepted>>)>>,
+}
+/// The setting of a kernel and all the sizes that it was asked for.
+type Asking = (u32, Vec<u64>);
+
+/// What the description of a kernel says for sizes that it accepts.
+pub(super) struct Accepted {
+    /// The value of everything that it names.
+    pub values: Values,
+    pub groups: [u32; 3],
+    /// How many numbers each table has at least. None when nobody can say it.
+    counts: Vec<Option<u64>>,
 }
 
 /// A table of the program that a kernel could make.
@@ -208,31 +221,50 @@ impl Sequential {
         Ok(None)
     }
 
-    /// The value of everything that the description of this kernel names. None when it cannot do these sizes.
-    pub(super) fn values_of(&self, rank: usize, setting: u32, room: &Room, given: &Given) -> Result<Option<Values>, Stop> {
+    /// What the description of this kernel says for the sizes of this run. None when it cannot do them.
+    pub(super) fn values_of(&self, rank: usize, setting: u32, room: &Room, given: &Given) -> Result<Option<Arc<Accepted>>, Stop> {
         let (placed, used) = (&self.placed[rank], &self.used[rank]);
         let all = placed.sizes.iter().map(|&x| self.extent(x, room, given)).collect::<Result<Vec<u64>, Stop>>()?;
         let of = &used.kernel.known.of;
-        let (sizes, rest) = all.split_at(of.sizes.len());
-        let (named, rest) = rest.split_at(used.names.len());
-        let (same, at_least) = rest.split_at(2 * used.same);
-        if all.iter().any(|x| *x > u32::MAX as u64) || same.chunks(2).any(|x| x[0] != x[1]) || at_least.chunks(2).any(|x| x[0] < x[1]) {
-            return Ok(None);
-        }
-        let sizes: Values = of.sizes.iter().zip(sizes).map(|(x, y)| (x.0.clone(), *y)).collect();
-        let Some(chosen) = (setting as usize).checked_sub(1).and_then(|k| used.kernel.settings.get(k)) else { return Ok(None) };
-        let values = of.accepted_with(&sizes, chosen);
-        let Some(values) = values.filter(|x| used.names.iter().zip(named).all(|(name, y)| x[name] == *y) && used.kernel.how.groups_for(x).is_some()) else { return Ok(None) };
+        let asking = (setting, all);
+        let known = used.last.borrow().as_ref().filter(|x| x.0 == asking).map(|x| x.1.clone());
+        let found = known.unwrap_or_else(|| {
+            let found = used.accepts(setting, &asking.1).map(Arc::new);
+            *used.last.borrow_mut() = Some((asking, found.clone()));
+            found
+        });
+        let Some(accepted) = found else { return Ok(None) };
         // The kernel stays inside of the tables that its description has, so each table here has at least as many numbers.
-        for (name, table) in of.order.iter().zip(&placed.tables) {
-            let count = of.tables[name].sizes.iter().try_fold(1u64, |all, x| all.checked_mul(value(x, &values)?));
+        for ((name, table), &count) in of.order.iter().zip(&placed.tables).zip(&accepted.counts) {
             // A kernel can read what is not there when it has nothing to give.
             let is_for_nothing = count == Some(0) && of.tables[name].way == Way::Give;
             if is_for_nothing || count.is_none_or(|x| self.size_of(table, room, given).map_or(true, |y| x > y.0)) {
                 return Ok(None);
             }
         }
-        Ok(Some(values))
+        Ok(Some(accepted))
+    }
+}
+
+impl Used {
+    /// What the description says for these sizes alone, which are in the order of [`Placed::sizes`].
+    fn accepts(&self, setting: u32, all: &[u64]) -> Option<Accepted> {
+        let of = &self.kernel.known.of;
+        let (sizes, rest) = all.split_at(of.sizes.len());
+        let (named, rest) = rest.split_at(self.names.len());
+        let (same, at_least) = rest.split_at(2 * self.same);
+        if all.iter().any(|x| *x > u32::MAX as u64) || same.chunks(2).any(|x| x[0] != x[1]) || at_least.chunks(2).any(|x| x[0] < x[1]) {
+            return None;
+        }
+        let sizes: Values = of.sizes.iter().zip(sizes).map(|(x, y)| (x.0.clone(), *y)).collect();
+        let chosen = self.kernel.settings.get((setting as usize).checked_sub(1)?)?;
+        let values = of.accepted_with(&sizes, chosen)?;
+        if self.names.iter().zip(named).any(|(name, y)| values[name] != *y) {
+            return None;
+        }
+        let groups = self.kernel.how.groups_for(&values)?;
+        let counts = of.order.iter().map(|name| of.tables[name].sizes.iter().try_fold(1u64, |all, x| all.checked_mul(value(x, &values)?))).collect();
+        Some(Accepted { values, groups, counts })
     }
 }
 
@@ -273,7 +305,7 @@ fn whole(p: &trognon_program::Program, wish: &Wish, kernel: &Arc<Compiled>, x: &
             sizes.extend([Extent::Of(*size), Extent::Largest(*value)]);
         }
     }
-    let used = Used { kernel: kernel.clone(), names: names.into_iter().map(|x| x.0.clone()).collect(), same: x.same.len(), at_least };
+    let used = Used { kernel: kernel.clone(), names: names.into_iter().map(|x| x.0.clone()).collect(), same: x.same.len(), at_least, last: RefCell::default() };
     Some((Placed { order: x.orders.first().cloned().unwrap_or_default(), gives: wish.made.clone(), tables, sizes }, used))
 }
 

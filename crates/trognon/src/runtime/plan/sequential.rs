@@ -1158,8 +1158,18 @@ impl Sequential {
         }
         let Needed { own, others, shared, largest, numbers, held, constants, all: bytes } = needed;
         self.constants.make_room(&mut *self.backend, bytes, &constants, self.trial.is_some())?;
+        let sizes: Vec<u64> = own.iter().map(|x| x.0).collect();
+        let mut together = match self.backend.new_memories(&sizes) {
+            Ok(all) => all.into_iter(),
+            // One by one, others leave for each.
+            Err(Failure::NoRoom) => vec![].into_iter(),
+            Err(failure) => return Err(failure.into()),
+        };
         for (bytes, table) in own {
-            let memory = self.with_room(bytes, |on| on.new_memory(bytes))?;
+            let memory = match together.next() {
+                Some(memory) => memory,
+                None => self.with_room(bytes, |on| on.new_memory(bytes))?,
+            };
             room.all.push(memory);
             room.tables.insert(table, (memory, 0));
         }
@@ -1562,8 +1572,7 @@ impl Sequential {
     /// How many threads of a code there are, or how many groups of a kernel and how many in each direction.
     fn size_of_work(&self, part: &Part, room: &Room, given: &Given) -> Result<(u64, Option<[u32; 3]>), Stop> {
         let Does::Kernel { rank, setting } = part.does else { return Ok((self.count(&part.threads, room, given)?, None)) };
-        let values = self.values_of(rank, setting, room, given)?.ok_or(Stop::Unfit(rank))?;
-        let groups = self.used[rank].kernel.how.groups_for(&values).ok_or(Stop::Unfit(rank))?;
+        let groups = self.values_of(rank, setting, room, given)?.ok_or(Stop::Unfit(rank))?.groups;
         Ok((groups.iter().fold(1, |all, x| all.saturating_mul(*x as u64)), Some(groups)))
     }
 
@@ -1713,6 +1722,10 @@ impl Sequential {
                 before = Some((*pace, speed));
                 *pace = tried;
             }
+        }
+        // The work ended before this try was judged, and the next run would begin with it.
+        if let Some((old_pace, _)) = before {
+            *pace = old_pace;
         }
         Ok((all, whole))
     }

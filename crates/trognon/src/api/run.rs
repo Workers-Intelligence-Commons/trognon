@@ -416,7 +416,8 @@ mod tests {
 
     extern "C" fn ended(error: Error, to: *mut c_void) {
         let message = if error.message.is_null() { String::new() } else { unsafe { CStr::from_ptr(error.message) }.to_string_lossy().into_owned() };
-        unsafe { &*to.cast::<mpsc::Sender<String>>() }.send(message).unwrap();
+        // The test can end while this still sends, so each run has a sender of its own.
+        unsafe { Box::from_raw(to.cast::<mpsc::Sender<String>>()) }.send(message).unwrap();
     }
 
     /// The software waits for the end of its runs, so they end even when Trognon has a mistake (ADR 0053).
@@ -433,10 +434,10 @@ mod tests {
         let machine = Sequential::new(program.clone(), Box::new(on), Duration::MAX, &HashMap::new());
         let ready = Arc::new(Ready { number: 0, program, machine: Mutex::new(machine), line: Mutex::default() });
         let mut numbers = [0u32; 4];
-        let (mut to, from) = channel::<String>();
+        let (to, from) = channel::<String>();
         for _ in 0..3 {
             let outcome = Arc::<Outcome>::default();
-            locked(&outcome.0).waiting.push((ended, Lent((&raw mut to).cast())));
+            locked(&outcome.0).waiting.push((ended, Lent(Box::into_raw(Box::new(to.clone())).cast())));
             send(&ready, Given::default(), vec![(result, Set::Natural, Lent(numbers.as_mut_ptr().cast()))], outcome);
         }
         for _ in 0..3 {
