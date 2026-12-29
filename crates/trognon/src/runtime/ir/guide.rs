@@ -6,7 +6,7 @@ use crate::runtime::ir::{
     graph::{Found, Graph, Inside, Name, Op, Rule, Shape, Slot, Use},
     maths::{Reach, maths},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use trognon_program::{Id, One, Program, Step, Two};
 
 /// The maths of a kernel.
@@ -453,17 +453,55 @@ impl Kernel<'_> {
 
     fn kinds(&self, reads: &[Read], examples: &[Sizes]) -> Kinds {
         let mut known: BTreeMap<Name, Option<Vec<Places>>> = BTreeMap::new();
-        let kinds: Vec<_> = reads.iter().map(|x| x.kind(self, examples)).collect();
-        for (read, kind) in reads.iter().zip(&kinds) {
+        let mut kinds: Vec<_> = reads.iter().map(|x| x.kind(self, examples)).collect();
+        for (read, kind) in reads.iter().zip(&mut kinds) {
             // Every read of a table has to say the same function of its indices.
-            let places = kind.as_ref().map(|x| x.1.clone());
-            let there = known.entry(read.table).or_insert_with(|| places.clone());
-            if *there != places {
-                *there = None;
+            let Some((names, places)) = kind else {
+                known.insert(read.table, None);
+                continue;
+            };
+            match known.entry(read.table) {
+                Entry::Vacant(there) => drop(there.insert(Some(places.clone()))),
+                Entry::Occupied(there) if there.get().as_ref() == Some(places) => {}
+                Entry::Occupied(mut there) => {
+                    let both = there.get().as_ref().and_then(|x| together(x, places));
+                    *there.get_mut() = both.map(|(order, all)| {
+                        *names = order.iter().map(|&k| names[k]).collect();
+                        all
+                    });
+                }
             }
         }
         reads.iter().zip(kinds).map(|(read, kind)| known[&read.table].as_ref().and(kind).map(|x| x.0)).collect()
     }
+}
+
+/// The places of two reads of one table together, and the order in which the indices of the second one are those of the first
+/// one. One read can go less far than the other, so they only have to agree where they meet. None when they say two different
+/// functions, or when two choices of the indices then read the same place.
+fn together(a: &[Places], b: &[Places]) -> Option<(Vec<usize>, Vec<Places>)> {
+    let count = |x: &[Places]| x.iter().flat_map(|x| x.keys()).map(Vec::len).next();
+    let count = count(a).filter(|x| count(b) == Some(*x))?;
+    orders(count).into_iter().find_map(|order| {
+        let both = |(a, b): (&Places, &Places)| {
+            let mut all = a.clone();
+            for (at, place) in b {
+                let at = order.iter().map(|&k| at[k]).collect();
+                if all.entry(at).or_insert_with(|| place.clone()) != place {
+                    return None;
+                }
+            }
+            (all.values().collect::<BTreeSet<_>>().len() == all.len()).then_some(all)
+        };
+        let all = a.iter().zip(b).map(both).collect::<Option<_>>()?;
+        Some((order, all))
+    })
+}
+/// Every order of this many things. The first one changes nothing.
+fn orders(count: usize) -> Vec<Vec<usize>> {
+    (0..count).fold(vec![vec![]], |all, _| {
+        all.into_iter().flat_map(|x: Vec<usize>| (0..count).filter(|k| !x.contains(k)).map(|k| [&x[..], &[k]].concat()).collect::<Vec<_>>()).collect()
+    })
 }
 
 impl Guide {

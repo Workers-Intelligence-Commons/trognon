@@ -734,6 +734,133 @@ fn a_linear_attention_is_found_with_its_state() {
     assert_eq!(linear_attention(false, true), 0, "each correction starts from the same state");
 }
 
+/// What a state of 4 numbers misses of the value of each token, for each head. Each token then corrects the state by what it
+/// missed.
+const WHAT_IS_MISSED: &str = r#"
+kernel = "what_is_missed"
+before = [
+    ["size", "tokens"],
+    ["size", "heads"],
+    ["take", "keys", "real_32", "tokens", 4],
+    ["take", "values", "real_32", "tokens", "heads"],
+    ["take", "old", "real_32", "heads", 4],
+    ["give", "result", "real_32", "tokens", "heads"],
+    ["own", "state", "real", 4],
+    ["own", "known", "real"],
+    ["groups", "head", "heads"],
+    ["threads", "thread", 1],
+]
+does = [
+    ["zero", "number", 0],
+    ["repeat", "a", 0, 4, 1],
+    ["begin", "read", "old", "head", "a"],
+    ["store", "state", "a", "begin"],
+    ["end"],
+    ["repeat", "token", 0, "tokens", 1],
+    ["store", "known", "zero"],
+    ["repeat", "b", 0, 4, 1],
+    ["x", "load", "state", "b"],
+    ["y", "read", "keys", "token", "b"],
+    ["before_it", "load", "known"],
+    ["with_it", "multiply_add", "x", "y", "before_it"],
+    ["store", "known", "with_it"],
+    ["end"],
+    ["all", "load", "known"],
+    ["value", "read", "values", "token", "head"],
+    ["missing", "subtract", "value", "all"],
+    ["write", "result", "token", "head", "missing"],
+    ["repeat", "c", 0, 4, 1],
+    ["was", "load", "state", "c"],
+    ["key", "read", "keys", "token", "c"],
+    ["now", "multiply_add", "missing", "key", "was"],
+    ["store", "state", "c", "now"],
+    ["end"],
+    ["end"],
+]
+what = [
+    ["each", "n", "tokens"],
+    ["each", "h", "heads"],
+    ["zero", "number", 0],
+    ["recursion", "s", "t", "n", "i", 4],
+    ["begin", "read", "old", "h", "i"],
+    ["first", "s", "begin"],
+    ["recursion", "known", "j", 4],
+    ["first", "known", "zero"],
+    ["known_before", "before", "known"],
+    ["there", "before", "s", "j"],
+    ["key_there", "read", "keys", "t", "j"],
+    ["product", "multiply", "there", "key_there"],
+    ["known_next", "add", "known_before", "product"],
+    ["next", "known", "known_next"],
+    ["end"],
+    ["all", "last", "known"],
+    ["value", "read", "values", "t", "h"],
+    ["missing", "subtract", "value", "all"],
+    ["key", "read", "keys", "t", "i"],
+    ["more", "multiply", "missing", "key"],
+    ["was", "before", "s", "i"],
+    ["now", "add", "was", "more"],
+    ["next", "s", "now"],
+    ["end"],
+    ["recursion", "known_now", "k", 4],
+    ["first", "known_now", "zero"],
+    ["now_before", "before", "known_now"],
+    ["there_now", "last", "s", "k"],
+    ["key_now", "read", "keys", "n", "k"],
+    ["product_now", "multiply", "there_now", "key_now"],
+    ["now_next", "add", "now_before", "product_now"],
+    ["next", "known_now", "now_next"],
+    ["end"],
+    ["all_now", "last", "known_now"],
+    ["value_now", "read", "values", "n", "h"],
+    ["result_now", "subtract", "value_now", "all_now"],
+    ["write", "result", "n", "h", "result_now"],
+]
+"#;
+
+/// What `WHAT_IS_MISSED` gives, with the values in some columns of a larger table. `is_moved` takes the value of the token itself
+/// from the next column, and `is_turned` reads the keys of the state in another order than those of the token.
+fn what_is_missed(is_moved: bool, is_turned: bool) -> usize {
+    let kernel = Known::new(Description::read(WHAT_IS_MISSED, "what_is_missed").unwrap_or_else(|x| panic!("{x}"))).unwrap_or_else(|x| panic!("{x}"));
+    let mut w = Writing::new();
+    let (tokens, heads, four, wide) = (w.at_most(5), w.number(2.0), w.number(4.0), w.number(7.0));
+    let (keys, values, old) = (w.given(REAL, &[tokens, four]), w.given(REAL, &[tokens, wide]), w.given(REAL, &[heads, four]));
+    let (t, h, i, column, next) = (w.within(tokens), w.within(heads), w.within(four), w.number(3.0), w.number(4.0));
+    // What the state misses of the value of a token, and the state after it.
+    let missed = |w: &mut Writing, token: Id, state: Id, column: Id| {
+        let j = w.within(four);
+        let known = sum(w, j, |w| {
+            let all = w.for_all(state, &[i]);
+            let (a, b) = (w.read(all, &[j]), w.read(keys, &[token, j]));
+            times(w, a, b)
+        });
+        let place = w.two(Two::Add, column, h);
+        let value = w.read(values, &[token, place]);
+        w.two(Two::Subtract, value, known)
+    };
+    let start = w.read(old, &[h, i]);
+    let state = w.before(t, start);
+    let missing = missed(&mut w, t, state, column);
+    let three = w.number(3.0);
+    let place = if is_turned { w.two(Two::Subtract, three, i) } else { i };
+    let key = w.read(keys, &[t, place]);
+    let more = times(&mut w, missing, key);
+    let after = w.two(Two::Add, state, more);
+    w.next(state, after);
+    // The state is corrected by the value that is asked for.
+    let value = if is_moved { missed(&mut w, t, state, next) } else { missing };
+    let program = end(w, value, &[t, h]);
+    fits(&kernel, &program, value, &[t, h])
+}
+
+/// The kernel reads its tables at the token and at each token before it, and the same sum is at both places.
+#[test]
+fn a_kernel_that_reads_a_table_at_two_steps_is_found() {
+    assert!(what_is_missed(false, false) > 0);
+    assert_eq!(what_is_missed(true, false), 0, "the value of the token comes from another column");
+    assert_eq!(what_is_missed(false, true), 0, "the state is corrected in another order");
+}
+
 /// Two values that are written the same way with other tables get the same places from one search as from one search each. The
 /// reference judges those that hold.
 #[test]

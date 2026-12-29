@@ -61,8 +61,8 @@ struct Maths<'a> {
     depth: usize,
     /// Whether a table was not, because of `depth`.
     is_cut: bool,
-    /// The recursions being written.
-    open: Vec<Id>,
+    /// The recursions being written, each with the others whose value before a step is known around it.
+    open: Vec<(Id, BTreeSet<Id>)>,
     /// For each of them, what its free indices were where it begins.
     around: BTreeMap<Id, BTreeMap<Id, Shape>>,
     /// The indices at which a recursion reads its value before a step elsewhere than where it stands. It goes from a function
@@ -193,8 +193,12 @@ impl Maths<'_> {
     fn recursion(&mut self, before: Id, count: Shape, scope: &Scope) -> Shape {
         let p = self.program;
         let Step::Before { index, start, next: Some(next) } = p.step(before) else { unreachable!("a program that ended has them all") };
-        // Two recursions that need each other have no writing one inside the other.
-        if self.open.contains(&before) {
+        let is_along = |x: &Id| matches!(p.step(*x), Step::Before { index: along, .. } if along == index);
+        let known = scope.keys().filter(|x| matches!(p.step(**x), Step::Before { .. }) && !is_along(x)).copied().collect();
+        // Two recursions that need each other have no writing one inside the other. A recursion that comes back with more
+        // values known around it is not one of them, because it reads these values instead of writing them again.
+        let this = (before, known);
+        if self.open.contains(&this) {
             let mut at = scope.clone();
             at.insert(*index, count);
             return self.closed(before, &at);
@@ -211,12 +215,12 @@ impl Maths<'_> {
                 inside.insert(*x, named(Op::Index, bound[bound.len() - 1]));
             }
             let first = self.of(*start, &inside);
-            inside.retain(|x, _| !matches!(p.step(*x), Step::Before { index: along, .. } if along == index));
+            inside.retain(|x, _| !is_along(x));
             let around = p.known(before).free.iter().filter(|x| *x != index).map(|x| (*x, self.index(*x, &inside))).collect();
             let around = self.around.insert(before, around);
             inside.insert(*index, named(Op::Index, bound[0]));
             inside.insert(before, named(Op::Before, bound[1]));
-            self.open.push(before);
+            self.open.push(this.clone());
             let next = self.of(*next, &inside);
             self.open.pop();
             around.map(|x| self.around.insert(before, x));
