@@ -861,6 +861,58 @@ fn a_kernel_that_reads_a_table_at_two_steps_is_found() {
     assert_eq!(what_is_missed(false, true), 0, "the state is corrected in another order");
 }
 
+const ONLY_THE_CHOSEN: &str = r#"
+kernel = "only_the_chosen"
+before = [
+    ["size", "rows"],
+    ["take", "x", "real_32", "rows"],
+    ["take", "is_chosen", "natural", "rows"],
+    ["give", "result", "real_32", "rows"],
+    ["groups", "row", "rows"],
+    ["threads", "thread", 1],
+]
+does = [
+    ["here", "read", "x", "row"],
+    ["chosen", "read", "is_chosen", "row"],
+    ["lowest", "minus_infinity"],
+    ["is", "less", 0, "chosen"],
+    ["value", "choose", "is", "here", "lowest"],
+    ["write", "result", "row", "value"],
+]
+what = [
+    ["each", "r", "rows"],
+    ["here", "read", "x", "r"],
+    ["chosen", "read", "is_chosen", "r"],
+    ["lowest", "minus_infinity"],
+    ["value", "choose", "chosen", "here", "lowest"],
+    ["write", "result", "r", "value"],
+]
+"#;
+
+/// A person writes minus infinity as a number or as a division, and the description of a kernel has one word for it.
+#[test]
+fn minus_infinity_is_found_however_it_is_written() {
+    let kernel = Known::new(Description::read(ONLY_THE_CHOSEN, "only_the_chosen").unwrap_or_else(|x| panic!("{x}"))).unwrap_or_else(|x| panic!("{x}"));
+    let count = |other: fn(&mut Writing) -> Id| {
+        let mut w = Writing::new();
+        let rows = w.number(6.0);
+        let (x, chosen) = (w.given(REAL, &[rows]), w.given(Set::Natural, &[rows]));
+        let r = w.within(rows);
+        let (number, is_chosen, other) = (w.read(x, &[r]), w.read(chosen, &[r]), other(&mut w));
+        let value = w.choose(is_chosen, number, other);
+        let program = end(w, value, &[r]);
+        fits(&kernel, &program, value, &[r])
+    };
+    assert!(count(|w| w.number(f64::NEG_INFINITY)) > 0);
+    let divided = count(|w| {
+        let (less, zero) = (w.number(-1.0), w.number(0.0));
+        w.two(Two::Divide, less, zero)
+    });
+    assert!(divided > 0);
+    assert_eq!(count(|w| w.number(f64::INFINITY)), 0, "it is the other infinity");
+    assert_eq!(count(|w| w.number(f64::MIN)), 0, "it is a finite number");
+}
+
 /// Two values that are written the same way with other tables get the same places from one search as from one search each. The
 /// reference judges those that hold.
 #[test]

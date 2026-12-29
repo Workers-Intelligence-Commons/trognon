@@ -2,7 +2,7 @@
 
 use crate::runtime::ir::graph::{Inside, Name, Op, Shape};
 use std::collections::{BTreeMap, BTreeSet};
-use trognon_program::{Id, Program, Step};
+use trognon_program::{Id, Program, Step, Two};
 
 /// Writes a value with the tables that the program is given. Each of its free indices has the number of its step as name.
 ///
@@ -32,13 +32,14 @@ pub struct Piece {
 /// The same, with every part of it that stands alone, and the index of the program behind each name of a recursion. These
 /// names begin at `next`.
 pub fn maths_and_pieces(program: &Program, value: Id, most: Reach, next: Name) -> (Shape, Vec<Piece>, BTreeMap<Name, Id>) {
-    // Every table goes back one more table each time, so that a long one does not keep the others from being written.
-    let mut found = None;
-    for depth in 0.. {
-        let left = if depth == 0 { most.itself } else { most.tables };
-        let mut maths = Maths { program, next, left, depth, is_cut: false, open: vec![], around: BTreeMap::new(), across: BTreeMap::new(), pieces: vec![], names: BTreeMap::new() };
+    // Each time, the tables that were met and left are replaced too, so that a long one does not keep the others from being
+    // written. A table is replaced everywhere or nowhere, because what is written in two ways is not found equal.
+    let (mut found, mut replaced) = (None, BTreeSet::new());
+    loop {
+        let left = if replaced.is_empty() { most.itself } else { most.tables };
+        let mut maths = Maths { program, next, left, replaced: &replaced, met: BTreeSet::new(), open: vec![], around: BTreeMap::new(), across: BTreeMap::new(), pieces: vec![], names: BTreeMap::new() };
         let shape = maths.of(value, &BTreeMap::new());
-        let (is_whole, is_too_long) = (!maths.is_cut, maths.left == 0);
+        let (is_whole, is_too_long, met) = (maths.met.is_empty(), maths.left == 0, maths.met);
         if is_too_long && found.is_some() {
             break;
         }
@@ -46,6 +47,7 @@ pub fn maths_and_pieces(program: &Program, value: Id, most: Reach, next: Name) -
         if is_whole || is_too_long {
             break;
         }
+        replaced.extend(met);
     }
     found.expect("the first one is always kept")
 }
@@ -57,10 +59,10 @@ struct Maths<'a> {
     program: &'a Program,
     next: Name,
     left: usize,
-    /// How many tables can still be replaced by what they calculate, one inside the other.
-    depth: usize,
-    /// Whether a table was not, because of `depth`.
-    is_cut: bool,
+    /// The tables that are replaced by what they calculate.
+    replaced: &'a BTreeSet<Id>,
+    /// Those that could be, and are not.
+    met: BTreeSet<Id>,
     /// The recursions being written, each with the others whose value before a step is known around it.
     open: Vec<(Id, BTreeSet<Id>)>,
     /// For each of them, what its free indices were where it begins.
@@ -122,6 +124,8 @@ impl Maths<'_> {
         }
         self.left -= 1;
         match p.step(id) {
+            // A person writes an infinite number or this division, and IEEE 754 makes them equal.
+            Step::Number(x) if x.is_infinite() => node(Two::Divide.into(), vec![node(x.signum().into(), vec![]), node(0.0.into(), vec![])]),
             Step::Number(x) => node((*x).into(), vec![]),
             Step::AtMost(_) | Step::Runs => node(Op::Fixed(id.0), vec![]),
             Step::Index { .. } => self.index(id, scope),
@@ -146,10 +150,10 @@ impl Maths<'_> {
             Step::At { table, places } => {
                 let places = self.all(places, scope);
                 match p.step(*table) {
-                    // A table that only reads another one calculates nothing, so it does not count. A number that is read as it is and
-                    // through such a table is then written the same way.
-                    Step::ForAll { value, .. } if self.depth == 0 && !matches!(p.step(*value), Step::At { .. }) => {
-                        self.is_cut = true;
+                    // A table that only reads another one calculates nothing, so it is always replaced. A number that is read as it
+                    // is and through such a table is then written the same way.
+                    Step::ForAll { value, .. } if !self.replaced.contains(table) && !matches!(p.step(*value), Step::At { .. }) => {
+                        self.met.insert(*table);
                         node(Op::Table(table.0), places)
                     }
                     Step::ForAll { value, indices } => {
@@ -157,11 +161,7 @@ impl Maths<'_> {
                         // A recursion along one of these indices is at another step there.
                         inside.retain(|x, _| !matches!(p.step(*x), Step::Before { index, .. } if indices.contains(index)));
                         inside.extend(indices.iter().copied().zip(places));
-                        let counts = usize::from(!matches!(p.step(*value), Step::At { .. }));
-                        self.depth -= counts;
-                        let shape = self.of(*value, &inside);
-                        self.depth += counts;
-                        shape
+                        self.of(*value, &inside)
                     }
                     _ => node(Op::Table(table.0), places),
                 }
@@ -348,6 +348,38 @@ mod tests {
             names.names.insert(i.0, graph.slot());
             // The indices of the sums have other names in each of the two.
             let sides: Vec<_> = args.iter().map(|x| if let Inside::Shape(x) = x { graph.build(x, &names) } else { unreachable!("it compares numbers") }).collect();
+            graph.settle();
+            assert!(graph.is_same(&sides[0], &sides[1]), "with {most} steps");
+        }
+    }
+
+    /// The same tables, where the last one is read as it is, and in the calculation of another table.
+    #[test]
+    fn a_table_that_is_read_at_two_depths_has_one_writing() {
+        let mut w = Writing::new();
+        let size = w.number(3.0);
+        let (i, k) = (w.within(size), w.within(size));
+        let mut table = w.given(REAL, &[size]);
+        for _ in 0..50 {
+            let read = w.read(table, &[k]);
+            let value = sum(&mut w, k, read);
+            let next = w.two(Two::Multiply, value, i);
+            table = w.for_all(next, &[i]);
+        }
+        let (value, one) = (w.read(table, &[i]), w.number(1.0));
+        let more = w.two(Two::Add, value, one);
+        let more = w.for_all(more, &[i]);
+        let through = w.read(more, &[i]);
+        let both = w.two(Two::Less, value, through);
+        let p = end(w, both, &[i]);
+        for most in [100, 200, 100_000] {
+            let Shape::Node { args, .. } = maths(&p, both, most) else { unreachable!("it is a comparison") };
+            let [Inside::Shape(direct), Inside::Shape(Shape::Node { op, args: added, .. })] = &args[..] else { unreachable!("it compares numbers") };
+            assert_eq!(*op, Two::Add.into(), "the other table is replaced with {most} steps");
+            let Inside::Shape(inside) = &added[0] else { unreachable!("it adds numbers") };
+            let (mut graph, mut names) = (Graph::new(), Found::default());
+            names.names.insert(i.0, graph.slot());
+            let sides = [direct, inside].map(|x| graph.build(x, &names));
             graph.settle();
             assert!(graph.is_same(&sides[0], &sides[1]), "with {most} steps");
         }

@@ -130,6 +130,90 @@ fn both_parts_of_a_description_agree() {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
+const ADDED_BY_CREWS: &str = r#"
+kernel = "added_by_crews"
+before = [
+    ["size", "tokens"],
+    ["size", "rows"],
+    ["take", "numbers", "real_32", "rows", 4],
+    ["take", "is_chosen", "natural", "tokens", "rows"],
+    ["give", "result", "real_32", "tokens"],
+    ["shared", "found", "real", 2],
+    ["own", "sum", "real"],
+    ["groups", "token", "tokens"],
+    ["threads", "thread", 8],
+]
+does = [
+    ["zero", "number", 0],
+    ["lane", "remainder", "thread", 4],
+    ["crew", "quotient", "thread", 4],
+    ["store", "sum", "zero"],
+    ["repeat", "row", "crew", "rows", 2],
+    ["chosen", "read", "is_chosen", "token", "row"],
+    ["is_read", "less", 0, "chosen"],
+    ["if", "is_read"],
+    ["mine", "read", "numbers", "row", "lane"],
+    ["all", "add_together", "mine", 4],
+    ["before_it", "load", "sum"],
+    ["with_it", "add", "before_it", "all"],
+    ["store", "sum", "with_it"],
+    ["end"],
+    ["end"],
+    ["is_first", "same", "lane", 0],
+    ["if", "is_first"],
+    ["of_crew", "load", "sum"],
+    ["store", "found", "crew", "of_crew"],
+    ["end"],
+    ["wait"],
+    ["is_one", "same", "thread", 0],
+    ["if", "is_one"],
+    ["a", "load", "found", 0],
+    ["b", "load", "found", 1],
+    ["both", "add", "a", "b"],
+    ["write", "result", "token", "both"],
+    ["end"],
+]
+what = [
+    ["each", "t", "tokens"],
+    ["zero", "number", 0],
+    ["recursion", "sum", "r", "rows"],
+    ["first", "sum", "zero"],
+    ["before_it", "before", "sum"],
+    ["recursion", "row", "k", 4],
+    ["first", "row", "zero"],
+    ["so_far", "before", "row"],
+    ["x", "read", "numbers", "r", "k"],
+    ["more", "add", "so_far", "x"],
+    ["next", "row", "more"],
+    ["end"],
+    ["all", "last", "row"],
+    ["chosen", "read", "is_chosen", "t", "r"],
+    ["term", "choose", "chosen", "all", "zero"],
+    ["with_it", "add", "before_it", "term"],
+    ["next", "sum", "with_it"],
+    ["end"],
+    ["total", "last", "sum"],
+    ["write", "result", "t", "total"],
+]
+"#;
+
+/// Threads that add together wait for each other, and not for the rest of their group. When one of them does not come, or
+/// when the whole group is awaited, the group never ends.
+#[test]
+fn only_the_threads_that_add_together_are_awaited() {
+    let faults = |text: &str| agree(&Description::read(text, "added_by_crews").unwrap_or_else(|x| panic!("{x}")), 0, Reaching::Usual).faults;
+    let right = faults(ADDED_BY_CREWS);
+    assert!(right.is_empty(), "{}", right.join("\n"));
+    for (old, new) in [
+        (r#"["is_read", "less", 0, "chosen"],"#, r#"["is_read", "less", "lane", "chosen"],"#),
+        (r#"["store", "sum", "with_it"],"#, r#"["store", "sum", "with_it"], ["wait"],"#),
+    ] {
+        assert_eq!(ADDED_BY_CREWS.matches(old).count(), 1, "{old}");
+        let found = faults(&ADDED_BY_CREWS.replace(old, new));
+        assert!(found.iter().any(|x| x.contains("the others are awaited")), "{new}: {found:?}");
+    }
+}
+
 /// Mistakes that no case shows. The first two need a rare case: a number chosen after the first 64, and −0 beside 0. The
 /// third one changes the result only when the exponential of a number is too large for 32 bits.
 const NOT_SEEN: [&str; 3] = [

@@ -1,6 +1,6 @@
 //! Puts the kernels in the program, and says whether one serves for the sizes of a run.
 
-use super::{Extent, Given, Made, Plan, Room, Sequential, Stop, Table, first_choice};
+use super::{Ends, Extent, Given, Made, Plan, Room, Sequential, Stop, Table, first_choice};
 use crate::runtime::plan::{cases::encoded, kernels::{Compiled, MOST}};
 use std::{cell::RefCell, collections::{HashMap, HashSet}, hash::{Hash, Hasher}, sync::Arc};
 use crate::runtime::assembler::{
@@ -155,6 +155,7 @@ impl Sequential {
             }
         }
         self.program = program;
+        self.ends = Arc::new(Ends::of(&self.program));
         self.place(placed, used);
         crate::runtime::plan::processor::give_back_freed();
     }

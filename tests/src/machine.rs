@@ -356,13 +356,18 @@ impl<'a> Group<'a> {
         match &step.does {
             Do::Wait => self.round += 1,
             Do::AddTogether { to, value, among } => {
-                let many = get(&threads[0].vars, *among) as usize;
-                let is_same = threads.iter().all(|x| get(&x.vars, *among) as usize == many);
+                let first = threads.iter().map(|x| x.at).min().expect("a group has threads");
+                let is_there = |x: &Thread| x.at == first;
+                let many = threads.iter().find(|x| is_there(x)).map(|x| get(&x.vars, *among) as usize).expect("a thread arrived");
+                let is_same = threads.iter().filter(|x| is_there(x)).all(|x| get(&x.vars, *among) as usize == many);
                 if many == 0 || !threads.len().is_multiple_of(many) || !is_same {
                     return Err(Fault::Sharing);
                 }
                 let is_real = how.vars[*to].1 == Kind::Real;
-                for part in threads.chunks_mut(many) {
+                for part in threads.chunks_mut(many).filter(|x| x.iter().any(is_there)) {
+                    if !part.iter().all(is_there) {
+                        return Err(Fault::NotAllThere);
+                    }
                     let all = part.iter().map(|x| get(&x.vars, *value)).reduce(|a, b| if is_real { (a + b) as f32 as f64 } else { (a as u32).wrapping_add(b as u32) as f64 });
                     part.iter_mut().for_each(|x| x.vars[*to] = all.expect("a part has a thread"));
                 }
@@ -540,12 +545,13 @@ pub fn run(of: &Description, how: &How, values: &Values, given: &BTreeMap<String
             let first = threads.iter().map(|x| x.at).min().expect("a group has threads");
             let Some(Code::Do(step)) = code.get(first) else { break };
             let wrong = |fault| Wrong { line: step.line, fault };
-            if threads.iter().any(|x| x.at != first) {
+            // Only the threads that add together wait for each other there.
+            if !matches!(step.does, Do::AddTogether { .. }) && threads.iter().any(|x| x.at != first) {
                 return Err(wrong(Fault::NotAllThere));
             }
             done[first] = true;
             group.together(step, &mut threads, &mut tables).map_err(wrong)?;
-            threads.iter_mut().for_each(|x| x.at += 1);
+            threads.iter_mut().filter(|x| x.at == first).for_each(|x| x.at += 1);
         }
     }
     seen.extend(done.iter().zip(&code).filter(|x| *x.0).filter_map(|x| reached(x.1)));

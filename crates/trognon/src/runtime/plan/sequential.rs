@@ -268,8 +268,23 @@ enum Source {
     Kernel { rank: usize, setting: u32 },
 }
 
+/// What each run of a program is given and what it keeps, found once because a program can have many steps.
+struct Ends {
+    given: Vec<Id>,
+    /// Each recursion that goes on in the next run, and what it needs there.
+    kept: Vec<(Id, Id)>,
+}
+impl Ends {
+    fn of(p: &Program) -> Ends {
+        let given = p.ids().filter(|&id| matches!(p.step(id), Step::AtMost(_) | Step::Given { .. })).collect();
+        let kept = p.ids().filter(|&id| matches!(p.step(id), Step::Before { .. }) && p.is_along_runs(id)).map(|id| (id, parts::next(p, id))).collect();
+        Ends { given, kept }
+    }
+}
+
 pub struct Sequential {
     program: Program,
+    ends: Arc<Ends>,
     backend: Box<dyn Backend>,
     /// How long the hardware can be kept busy at once (ADR 0064).
     longest: Duration,
@@ -514,7 +529,8 @@ fn bytes(numbers: u64, bits: u64) -> u64 {
 
 impl Sequential {
     pub fn new(program: Program, backend: Box<dyn Backend>, longest: Duration, constants: &HashMap<Id, &[u8]>) -> Result<Sequential, Stop> {
-        let mut new = Sequential { program, backend, longest, constants: Constants::default(), kept: HashMap::new(), placed: vec![], used: vec![], placed_at: HashMap::new(), placed_for: HashMap::new(), others: HashMap::new(), plans: HashMap::new(), written: Written::default(), cuts: HashMap::new(), found: HashMap::new(), cache: None, trial: None, runs: 0, codes: vec![], ranks: HashMap::new(), ranks_of_kernels: HashMap::new(), is_always_large: false, smallest: HashMap::new(), room_there: None, is_cut: false, at_once: PIECES.len(), is_wrong: false, refused: 0, side_by_side: 0, waiting: Waiting::default(), pieces: Pieces::default(), sent: VecDeque::new(), looks: HashMap::new(), unfinished: HashSet::new(), wary: HashSet::new(), restarts: 0, whole: None };
+        let ends = Arc::new(Ends::of(&program));
+        let mut new = Sequential { program, ends, backend, longest, constants: Constants::default(), kept: HashMap::new(), placed: vec![], used: vec![], placed_at: HashMap::new(), placed_for: HashMap::new(), others: HashMap::new(), plans: HashMap::new(), written: Written::default(), cuts: HashMap::new(), found: HashMap::new(), cache: None, trial: None, runs: 0, codes: vec![], ranks: HashMap::new(), ranks_of_kernels: HashMap::new(), is_always_large: false, smallest: HashMap::new(), room_there: None, is_cut: false, at_once: PIECES.len(), is_wrong: false, refused: 0, side_by_side: 0, waiting: Waiting::default(), pieces: Pieces::default(), sent: VecDeque::new(), looks: HashMap::new(), unfinished: HashSet::new(), wary: HashSet::new(), restarts: 0, whole: None };
         let none = Given::default();
         for id in new.program.ids().filter(|&id| matches!(new.program.step(id), Step::Constant { .. })).collect::<Vec<_>>() {
             let numbers = constants.get(&id).ok_or(Stop::NotGiven(id))?;
@@ -832,9 +848,9 @@ impl Sequential {
 
     fn run_once(&mut self, given: &Given, wanted: &[Id]) -> Result<Vec<Vec<u8>>, Stop> {
         self.pieces.begin_run();
-        let p = &self.program;
-        for id in p.ids() {
-            match p.step(id) {
+        let ends = self.ends.clone();
+        for &id in &ends.given {
+            match self.program.step(id) {
                 Step::AtMost(most) => match given.sizes.get(&id) {
                     None => return Err(Stop::NotGiven(id)),
                     Some(size) if size > most => return Err(Stop::TooLarge(id)),
@@ -846,26 +862,25 @@ impl Sequential {
         }
         self.cut_long_codes()?;
         self.constants.arrange(&mut *self.backend)?;
-        let p = &self.program;
         // What the next run needs is calculated too.
-        let kept: Vec<(Id, Id)> = p.ids().filter(|&id| matches!(p.step(id), Step::Before { .. }) && p.is_along_runs(id)).map(|id| (id, parts::next(p, id))).collect();
+        let kept = &ends.kept;
         // It comes first, so that what it is calculated from can leave before the end of the program.
         let all: Vec<Made> = kept.iter().map(|x| x.1).chain(wanted.iter().copied()).map(Made::Whole).collect();
         let known = self.known_smallest(given, &all);
         let found = known.map_or_else(|| self.fastest(given, &all), Ok).and_then(|ways| {
-            let mut found = self.run_so(given, &all, ways, &kept);
+            let mut found = self.run_so(given, &all, ways, kept);
             // There can be less room than when the ways were chosen, or they were not chosen for a run this large.
             if found == Err(Stop::NoRoom) {
                 match self.tried(&all, |x| x.smallest(given, &all)) {
                     // Whatever the search met, a plan with fewer tables can still serve (ADR 0064).
                     Err(Stop::NotYet(_)) => {}
-                    ways => found = self.run_so(given, &all, ways?, &kept),
+                    ways => found = self.run_so(given, &all, ways?, kept),
                 }
             }
             if found == Err(Stop::NoRoom)
                 && let Some(ways) = self.tried(&all, |x| x.leaner(given, &all))?
             {
-                found = self.run_so(given, &all, ways, &kept);
+                found = self.run_so(given, &all, ways, kept);
             }
             found
         });
