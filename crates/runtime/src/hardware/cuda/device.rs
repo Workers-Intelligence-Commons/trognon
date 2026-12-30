@@ -266,7 +266,15 @@ impl Backend for Device {
         }
         let _inside = self.inside()?;
         let name = kernel.settings.iter().fold(kernel.name.to_owned(), |all, x| format!("{all}_{x}"));
-        let (text, name) = (CString::new(kernel.code).map_err(|_| Failure::Refused)?, CString::new(name).expect("a name has no zero"));
+        let text = match kernel.next {
+            None => kernel.code.to_vec(),
+            Some(next) => {
+                let pieces = if next.is_large { &self.large } else { &self.base };
+                let kernel = std::str::from_utf8(kernel.code).map_err(|_| Failure::Refused)?;
+                pieces.after(kernel, &name, next).ok_or_else(|| Failure::NoFunction("give".into()))?.into_bytes()
+            }
+        };
+        let (text, name) = (CString::new(text).map_err(|_| Failure::Refused)?, CString::new(name).expect("a name has no zero"));
         let (mut module, mut entry) = (null_mut(), null_mut());
         check(unsafe { (self.cu.load)(&mut module, text.as_ptr().cast()) })?;
         self.codes.push(Some((module, null_mut())));
@@ -291,28 +299,38 @@ impl Backend for Device {
         let _inside = self.inside()?;
         // The mistake, then the tables and the sizes of each launch. All begin at a multiple of 8.
         let mut given: Vec<u64> = vec![0; size_of::<Mistake>() / 8];
-        let mut places = vec![];
+        let (mut places, mut records) = (vec![], vec![]);
         for launch in stages.iter().flatten() {
+            // The pieces of the base look for those of what comes after a kernel, when there is one.
+            let (own, numbers) = launch.next.as_ref().map_or((&launch.tables, &launch.sizes), |x| (&x.tables, &x.sizes));
             let tables = given.len() as u64 * 8;
-            given.extend(launch.tables.iter().map(|(memory, before)| self.memories[&memory.0].address + before));
+            given.extend(own.iter().map(|(memory, before)| self.memories[&memory.0].address + before));
             let sizes = given.len() as u64 * 8;
-            given.extend(&launch.sizes);
+            given.extend(numbers);
             places.push((tables, sizes));
+            records.push(given.len());
+            given.extend(launch.next.iter().flat_map(|_| [0; 3]));
         }
         let bytes = size_of_val(&given[..]);
         self.room_for_given(bytes as u64)?;
         let (cu, start) = (self.cu, self.given.address);
+        // Where the tables are, where the sizes are, and where a mistake is said.
+        for ((launch, (tables, sizes)), at) in stages.iter().flatten().zip(&places).zip(&records) {
+            if launch.next.is_some() {
+                given[*at..at + 3].copy_from_slice(&[start + tables, start + sizes, start]);
+            }
+        }
         check(unsafe { (cu.write)(start, given.as_ptr().cast(), bytes) })?;
         // One event between two stages, then one for the end of each launch beside the first one.
         let widest = stages.iter().map(Vec::len).max().unwrap_or(0).max(1);
         self.enough(widest, stages.len() + widest)?;
         let (main, ends) = (self.streams[0], &self.events[stages.len()..]);
-        let (mut places, mut beside) = (places.into_iter(), vec![]);
+        let (mut places, mut beside) = (places.into_iter().zip(records), vec![]);
         let mut send = || -> Result<()> {
             check(unsafe { (cu.mark)(self.events[0], main) })?;
             for (k, launches) in stages.iter().enumerate() {
                 for (rank, launch) in launches.iter().enumerate() {
-                    let (tables, sizes) = places.next().expect("one for each launch");
+                    let ((tables, sizes), record) = places.next().expect("one for each launch");
                     let (range, groups, threads) = match launch.threads {
                         Threads::Each { first, end } => ([first, end], [u32::try_from(end - first).expect("a launch has fewer threads").div_ceil(self.warp), 1, 1], self.warp),
                         Threads::Groups { count, .. } => ([0; 2], count, self.threads[&launch.code.0]),
@@ -329,6 +347,9 @@ impl Backend for Device {
                     let mut one = vec![];
                     if let Threads::Groups { first, .. } = launch.threads {
                         one.extend(launch.tables.iter().map(|(memory, before)| self.memories[&memory.0].address + before));
+                        if let Some(next) = &launch.next {
+                            one.insert(next.place, start + record as u64 * 8);
+                        }
                         let numbers: Vec<u32> = launch.sizes.iter().map(|x| u32::try_from(*x).expect("a kernel takes sizes of 32 bits")).chain(first).collect();
                         one.extend(numbers.chunks(2).map(|x| x[0] as u64 | (*x.get(1).unwrap_or(&0) as u64) << 32));
                         all[0] = one.as_mut_ptr().cast();

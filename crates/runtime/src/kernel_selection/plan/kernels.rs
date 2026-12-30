@@ -24,6 +24,8 @@ pub struct Compiled {
     pub known: Known,
     pub how: How,
     pub code: Cow<'static, [u8]>,
+    /// The same code, compiled so that something can come after it. None when its author does not give it.
+    pub joined: Option<Cow<'static, [u8]>>,
     /// Every choice of its settings, whatever the sizes are.
     pub settings: Vec<Values>,
     /// The bytes that the threads of a group share, for each of these choices.
@@ -52,7 +54,15 @@ impl Compiled {
         };
         let shared = settings.iter().map(shared).collect();
         let content = fingerprint([description.as_bytes(), &code]);
-        Ok(Compiled { known: Known::new(of)?, how, code, settings, shared, content })
+        Ok(Compiled { known: Known::new(of)?, how, code, joined: None, settings, shared, content })
+    }
+    /// The same kernel, with the code to which something can be joined.
+    pub fn with_joined(mut self, code: Option<Cow<'static, [u8]>>) -> Compiled {
+        if let Some(code) = &code {
+            self.content = fingerprint([self.content.as_bytes(), code]);
+        }
+        self.joined = code;
+        self
     }
 }
 

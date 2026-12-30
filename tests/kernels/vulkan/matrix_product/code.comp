@@ -12,7 +12,13 @@ layout(constant_id = 0) const uint HEIGHT = 1;
 layout(constant_id = 1) const uint WIDTH = 16;
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer From { float at[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer To { float at[]; };
-layout(push_constant) uniform Given { From left, right; To result; uint rows, right_rows, columns, terms, together; } given;
+layout(push_constant) uniform Given { From left, right; uvec2 result; uint rows, right_rows, columns, terms, together; } given;
+
+#ifdef JOINED // Trognon fills it with what comes next.
+void give(const in uvec2 result, const in uint place, const in float x) { }
+#else
+void give(const in uvec2 result, const in uint place, const in float x) { To(result).at[place] = x; }
+#endif
 
 const uint SHARING = 256 / WIDTH;
 
@@ -43,6 +49,6 @@ void main()
     for (uint r = 0; r < HEIGHT; r++)
         for (uint c = 0; c < 4; c++) {
             float all = add(sum[r * 4 + c]);
-            if (share == 0 && column + c < given.columns) given.result.at[(row + r) * given.columns + column + c] = all;
+            if (share == 0 && column + c < given.columns) give(given.result, (row + r) * given.columns + column + c, all);
         }
 }

@@ -72,8 +72,9 @@ macro_rules! hardware {
         }
     };
 }
-/// The kernels of the project for this kind of hardware: name, description and compiled code.
-pub fn kernels_of(kind: &str) -> &'static [(&'static str, &'static str, &'static [u8])] {
+/// The kernels of the project for this kind of hardware: name, description, compiled code, and the one to which something can be joined.
+#[allow(clippy::type_complexity)]
+pub fn kernels_of(kind: &str) -> &'static [(&'static str, &'static str, &'static [u8], Option<&'static [u8]>)] {
     match kind {
         #[cfg(feature = "cuda")]
         "cuda" => trognon::hardware::cuda::KERNELS,
@@ -86,13 +87,13 @@ pub fn kernels_of(kind: &str) -> &'static [(&'static str, &'static str, &'static
 pub fn compiled(kind: &str) -> &'static str {
     if kind == "cuda" { "ptx" } else { "spv" }
 }
-/// The compiled code in the folder of a kernel, for this kind of hardware.
-pub fn code_in(kind: &str, folder: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
+/// This compiled code in the folder of a kernel, `code` or `joined`, for this kind of hardware.
+pub fn code_in(kind: &str, folder: &std::path::Path, name: &str) -> std::io::Result<Option<Vec<u8>>> {
     match kind {
         #[cfg(feature = "cuda")]
-        "cuda" => trognon::hardware::cuda::code_in(folder),
+        "cuda" => trognon::hardware::cuda::code_in(folder, name),
         #[cfg(feature = "vulkan")]
-        "vulkan" => trognon::hardware::vulkan::code_in(folder),
+        "vulkan" => trognon::hardware::vulkan::code_in(folder, name),
         _ => Ok(None),
     }
 }

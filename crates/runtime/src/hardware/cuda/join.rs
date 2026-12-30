@@ -2,12 +2,18 @@
 //!
 //! A compiled file holds the pieces. The lines of the code become its entry, `work`: they call the pieces, keep
 //! what they give, repeat and choose. They calculate nothing by themselves.
+//!
+//! What comes after a kernel is written in the same way in the place that its author marked. The compiler would keep a function
+//! there, and calling it makes the whole kernel slower.
 
 use std::{collections::HashMap, fmt::Write, fs, io, path::Path};
 use crate::kernel_selection::assembler::{Code, Given, Line, Type};
 
 /// What each launch gives, in the order of `LAUNCH` in `base.cu`.
 const LAUNCH: [(&str, u32); 5] = [("tables", 64), ("sizes", 64), ("mistake", 64), ("first", 64), ("how_many", 64)];
+
+/// What the author of a kernel writes in place of a write: the address of the result, a place in it in 32 bits, and the number.
+const MARK: &str = "trognon_give";
 
 pub struct Pieces {
     text: String,
@@ -55,6 +61,70 @@ impl Pieces {
         writer.lines(&code.lines);
         let given = LAUNCH.map(|(name, bits)| format!(".param .u{bits} launch_{name}")).join(", ");
         format!("{}\n.visible .entry work({given})\n{{\n{}ret;\n}}\n", self.text, writer.body)
+    }
+}
+
+/// What a compiled file holds after the lines that say its version and its hardware, and where this begins.
+fn inside(text: &str) -> usize {
+    let line = text.find(".address_size").expect("every compiled file says it");
+    line + text[line..].find('\n').map_or(text.len() - line, |x| x + 1)
+}
+
+/// The same text without the other entries than this one. A kernel has one for each choice of its settings, and the driver would
+/// prepare all of them with what comes next.
+fn only(text: &str, entry: &str) -> String {
+    const ENTRY: &str = ".visible .entry ";
+    let mut parts = text.split(ENTRY);
+    let mut all = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let mut depth = 0;
+        let end = part.char_indices().find_map(|(k, x)| {
+            depth += (x == '{') as i32 - (x == '}') as i32;
+            (x == '}' && depth == 0).then_some(k + 1)
+        });
+        let (mine, rest) = part.split_at(end.unwrap_or(part.len()));
+        if mine.split('(').next().is_some_and(|x| x.trim() == entry) {
+            all.extend([ENTRY, mine]);
+        }
+        all.push_str(rest);
+    }
+    all
+}
+
+impl Pieces {
+    /// This entry of a kernel with these pieces, and with `code` at each place that its author marked. None when there is no such
+    /// place.
+    pub fn after(&self, kernel: &str, entry: &str, code: &Code) -> Option<String> {
+        let (head, body) = kernel.split_at(kernel.find(".address_size").map(|_| inside(kernel))?);
+        let mut all = format!("{head}{}\n", &self.text[inside(&self.text)..]);
+        let mut writer = Writer { pieces: self, code, body: String::new(), made: 0 };
+        let body = only(body, entry);
+        let mut parts = body.split(MARK);
+        all.push_str(parts.next()?);
+        let mut is_there = false;
+        for part in parts {
+            let (given, rest) = part.split_once(';')?;
+            let [record, place, number] = given.split(',').map(str::trim).collect::<Vec<_>>()[..] else { return None };
+            writer.body.clear();
+            writer.say("{");
+            for (k, (name, bits)) in LAUNCH.into_iter().enumerate() {
+                // The threads are those of the kernel, so only the first three are there.
+                let from = if k < 3 { format!("ld.global.b{bits} %{name}, [{record}+{}];", k * 8) } else { format!("mov.b{bits} %{name}, 0;") };
+                writer.say(&format!(".reg .b{bits} %{name}; {from}"));
+            }
+            for (k, &of) in code.types.iter().enumerate() {
+                writer.say(&format!(".reg .b{} %held{k};", bits(of, code.is_large)));
+            }
+            let [at, x] = code.given?.map(|x| x.0);
+            writer.say(&if code.is_large { format!("cvt.u64.u32 %held{at}, {place};") } else { format!("mov.b32 %held{at}, {place};") });
+            writer.say(&format!("mov.b32 %held{x}, {number};"));
+            writer.lines(&code.lines);
+            writer.say("}");
+            all.push_str(&writer.body);
+            all.push_str(rest);
+            is_there = true;
+        }
+        is_there.then_some(all)
     }
 }
 
@@ -141,9 +211,9 @@ impl Writer<'_> {
     }
 }
 
-/// The compiled code in the folder of a kernel. None when the kernel is not for this hardware.
-pub fn code_in(folder: &Path) -> io::Result<Option<Vec<u8>>> {
-    match fs::read(folder.join("code.ptx")) {
+/// This compiled code in the folder of a kernel, `code` or `joined`. None when it is not there for this hardware.
+pub fn code_in(folder: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(folder.join(format!("{name}.ptx"))) {
         Err(x) if x.kind() == io::ErrorKind::NotFound => Ok(None),
         found => found.map(Some),
     }

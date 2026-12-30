@@ -35,8 +35,13 @@ layout(buffer_reference, std430, buffer_reference_align = 2) buffer Halves { uin
 layout(buffer_reference, std430, buffer_reference_align = 8) buffer Wides { double at[]; };
 layout(buffer_reference, std430, buffer_reference_align = 8) buffer Pairs { uvec2 at[]; };
 layout(buffer_reference, std430, buffer_reference_align = 8) buffer Mistake { double place, size; uint is_there, step, unfinished; };
+#ifdef JOINED // After a kernel, the launch is that of the kernel, and this is in a record.
+struct { uvec2 tables, sizes, mistake; } launch;
+void take(const in uvec2 record) { launch.tables = Pairs(record).at[0]; launch.sizes = Pairs(record).at[1]; launch.mistake = Pairs(record).at[2]; }
+#else
 layout(push_constant) uniform Launch { uvec2 tables, sizes, mistake, first, how_many; } launch;
 layout(local_size_x_id = 0) in;
+#endif
 
 #ifdef DROPS_SMALL
 // These cards can take a number under 2^-126 for 0, so its bits are read and it is calculated in 64 bits. They can
@@ -189,8 +194,10 @@ natural natural_of_wide(const in double x) { return natural(x); }
 
 uvec2 table(const in natural k) { return Pairs(launch.tables).at[uint(k)]; }
 natural size(const in natural k) { return NATURAL_OF(Pairs(launch.sizes).at[uint(k)]); }
+#ifndef JOINED
 natural thread() { return NATURAL_OF(launch.first) + natural(gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x + gl_GlobalInvocationID.x); }
 natural count() { return NATURAL_OF(launch.how_many); }
+#endif
 
 float read_real_4(const in uvec2 from, const in natural place)
 {
@@ -247,4 +254,8 @@ void unfinished() { Mistake(launch.mistake).unfinished = 1; }
 // What the assembler keeps in the hands of a thread has one of these types.
 void types() { float a = 0; natural b = natural(0); double c = 0; uvec2 d = uvec2(0); bool e = b < natural(1); }
 void work() { } // The assembler fills it.
+#ifdef JOINED
+void main() { }
+#else
 void main() { work(); }
+#endif

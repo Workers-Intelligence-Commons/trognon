@@ -7,7 +7,7 @@ mod rows;
 mod trial;
 
 use crate::kernel_selection::plan::{
-    backend::{self, Backend, Failure, Launch, Memory, Outside, Prepared, Threads},
+    backend::{self, After, Backend, Failure, Launch, Memory, Outside, Prepared, Threads},
     cache::Cache,
     check::{self, accepts},
     chosen::Chosen,
@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 use crate::kernel_selection::assembler::{
-    Code, Given as Value, Line, Type,
+    Code, Given as Value, Line, Type, after,
     base::PIECES,
     cut::cut,
     parts::{self, Counts, Does, Extent, Item, Kernels, Made, NotYet, Part, Parts, Placed, Store, Table, Written},
@@ -178,7 +178,8 @@ struct Room {
 /// What the driver is given.
 enum Source {
     Code(Arc<Code>),
-    Kernel { rank: usize, setting: u32 },
+    /// The kernel, and what comes after it.
+    Kernel { rank: usize, setting: u32, next: Option<Arc<Code>> },
 }
 
 pub struct Sequential {
@@ -191,6 +192,8 @@ pub struct Sequential {
     /// Each place where a kernel fits, and what has to be true for it to serve.
     placed: Vec<Placed>,
     used: Vec<Used>,
+    /// Whether the program is what the only kernel calculates, which is then compared with the base.
+    is_alone: bool,
     /// The settings of a kernel for the runs of this size, where those that were chosen do not serve.
     others: HashMap<(usize, u64), u32>,
     /// By what they give, and by the ways that were chosen.
@@ -213,7 +216,7 @@ pub struct Sequential {
     codes: Vec<Option<(Source, [Option<Prepared>; 2])>>,
     /// The rank of each code, and of each kernel with its settings.
     ranks: HashMap<Arc<Code>, usize>,
-    ranks_of_kernels: HashMap<(String, u32), usize>,
+    ranks_of_kernels: HashMap<(String, u32, Option<Arc<Code>>), usize>,
     /// Whether naturals of 64 bits always serve.
     is_always_large: bool,
     /// Whether the places where the codes are cut were chosen, and how many steps this machine prepares at once.
@@ -224,6 +227,8 @@ pub struct Sequential {
     refused: usize,
     /// How many times several parts were sent at once.
     side_by_side: usize,
+    /// How many launches had a kernel joined with what comes next.
+    joined: usize,
     /// The kernels that read a table with a fault that nobody else reads. They would give wrong numbers at each run.
     wary: HashSet<usize>,
     /// How many times a run had to start again.
@@ -281,7 +286,7 @@ fn used(item: &Item, with: &mut impl FnMut(&Table)) {
 fn readers_of_faults(items: &[Item]) -> Vec<usize> {
     items.iter().flat_map(|item| match item {
         Item::Part(part) => match part.does {
-            Does::Kernel { rank, .. } if part.tables.iter().any(|x| matches!(x, Table::Faults(..))) => vec![rank],
+            Does::Kernel { rank, .. } if part.of_kernel().iter().any(|x| matches!(x, Table::Faults(..))) => vec![rank],
             _ => vec![],
         },
         Item::Steps(steps) => [&steps.starts, &steps.nexts].into_iter().flat_map(|x| readers_of_faults(x)).collect(),
@@ -371,7 +376,7 @@ fn bytes(numbers: u64, bits: u64) -> u64 {
 
 impl Sequential {
     pub fn new(program: Program, backend: Box<dyn Backend>, longest: Duration, constants: &HashMap<Id, &[u8]>) -> Result<Sequential, Stop> {
-        let mut new = Sequential { program, backend, longest, constants: Constants::default(), kept: HashMap::new(), placed: vec![], used: vec![], others: HashMap::new(), plans: HashMap::new(), written: Written::default(), cuts: HashMap::new(), found: HashMap::new(), cache: None, trial: None, runs: 0, codes: vec![], ranks: HashMap::new(), ranks_of_kernels: HashMap::new(), is_always_large: false, smallest: HashMap::new(), is_cut: false, at_once: PIECES.len(), is_wrong: false, refused: 0, side_by_side: 0, wary: HashSet::new(), restarts: 0 };
+        let mut new = Sequential { program, backend, longest, constants: Constants::default(), kept: HashMap::new(), placed: vec![], used: vec![], is_alone: false, others: HashMap::new(), plans: HashMap::new(), written: Written::default(), cuts: HashMap::new(), found: HashMap::new(), cache: None, trial: None, runs: 0, codes: vec![], ranks: HashMap::new(), ranks_of_kernels: HashMap::new(), is_always_large: false, smallest: HashMap::new(), is_cut: false, at_once: PIECES.len(), is_wrong: false, refused: 0, side_by_side: 0, joined: 0, wary: HashSet::new(), restarts: 0 };
         let none = Given::default();
         for id in new.program.ids().filter(|&id| matches!(new.program.step(id), Step::Constant { .. })).collect::<Vec<_>>() {
             let numbers = constants.get(&id).ok_or(Stop::NotGiven(id))?;
@@ -499,10 +504,11 @@ impl Sequential {
         self.ranks.insert(code, self.codes.len() - 1);
         self.codes.len() - 1
     }
-    /// Two places can have the same kernel with the same settings.
-    fn rank_of_kernel(&mut self, rank: usize, setting: u32) -> usize {
-        *self.ranks_of_kernels.entry((self.used[rank].kernel.content.clone(), setting)).or_insert_with(|| {
-            self.codes.push(Some((Source::Kernel { rank, setting }, [None; 2])));
+    /// Two places can have the same kernel with the same settings, and the same code after it.
+    fn rank_of_kernel(&mut self, rank: usize, setting: u32, next: Option<Arc<Code>>) -> usize {
+        self.is_always_large |= next.as_ref().is_some_and(|x| x.has_large_naturals());
+        *self.ranks_of_kernels.entry((self.used[rank].kernel.content.clone(), setting, next.clone())).or_insert_with(|| {
+            self.codes.push(Some((Source::Kernel { rank, setting, next }, [None; 2])));
             self.codes.len() - 1
         })
     }
@@ -519,7 +525,7 @@ impl Sequential {
     }
     fn prepared(&mut self, rank: usize, is_large: bool) -> Result<Prepared, Stop> {
         let (source, ready) = self.codes[rank].as_mut().expect("a code stays while a plan uses it");
-        let is_large = is_large && matches!(source, Source::Code(_));
+        let is_large = is_large && !matches!(source, Source::Kernel { next: None, .. });
         if let Some(prepared) = ready[is_large as usize] {
             return Ok(prepared);
         }
@@ -527,19 +533,21 @@ impl Sequential {
             Source::Code(code) => {
                 self.backend.prepare(&Code { is_large, ..Code::clone(code) })?
             }
-            Source::Kernel { rank, setting } => {
+            Source::Kernel { rank, setting, next } => {
+                let next = next.as_ref().map(|x| Code { is_large, ..Code::clone(x) });
                 let kernel = &self.used[*rank].kernel;
                 let (of, k) = (&kernel.known.of, *setting as usize - 1);
                 let settings: Vec<u32> = kernel.settings[k].values().map(|x| *x as u32).collect();
                 self.backend.prepare_kernel(&backend::Kernel {
                     name: &of.kernel,
-                    code: &kernel.code,
+                    code: if next.is_some() { kernel.joined.as_ref().expect("only a kernel that can be joined is") } else { &kernel.code },
                     settings: &settings,
                     tables: of.order.len(),
                     sizes: of.sizes.len(),
                     threads: kernel.how.threads,
                     shared: kernel.shared[k],
                     together: kernel.how.together,
+                    next: next.as_ref(),
                 })?
             }
         };
@@ -554,7 +562,7 @@ impl Sequential {
                     let (code, held) = known.unwrap_or_else(|| {
                         let whole = match &part.does {
                             Does::Code(code) => code,
-                            Does::Kernel { rank, setting } => return (self.rank_of_kernel(*rank, *setting), vec![]),
+                            Does::Kernel { rank, setting, next } => return (self.rank_of_kernel(*rank, *setting, next.as_ref().map(|x| x.code.clone())), vec![]),
                         };
                         let cut = cut(whole, part.tables.len(), part.sizes.len());
                         let (code, held) = cut.as_ref().map_or((whole, &[][..]), |x| (&x.code, &x.held));
@@ -605,10 +613,25 @@ impl Sequential {
         let made_by: HashSet<Id> = kernels.keys().filter_map(|x| value_of(x)).collect();
         let is_stored = |id, counts| made_by.contains(&id) || ways.get(&Choice::Table(id)).map_or_else(|| first_choice(id, counts), |x| *x > 0);
         let kernels = Kernels { all: &self.placed, of: &|made| kernels.get(made).copied() };
-        let Parts { items, made, choices, .. } = Parts::new(&self.program, wanted, &is_stored, kernels, &mut self.written)?;
+        let Parts { mut items, mut made, choices, .. } = Parts::new(&self.program, wanted, &is_stored, kernels, &mut self.written)?;
+        let is_joined = |rank: usize| self.used[rank].kernel.joined.is_some() && ways.get(&Choice::Joined(rank)).is_some_and(|x| *x > 0);
+        for table in after::join(&self.program, &mut items, wanted, &is_joined, &mut self.written.joined) {
+            made.remove(&table);
+        }
+        if self.is_alone && is_joined(0) {
+            for item in &mut items {
+                if let Item::Part(part) = item
+                    && let Some(open) = after::only_written(&self.program, part)
+                {
+                    *item = Item::Part(Arc::new(open));
+                }
+            }
+        }
         let there: HashSet<Made> = made.keys().map(Made::in_any_order).collect();
         let kernels = self.placed.iter().enumerate().filter(|x| there.contains(&x.1.gives) || value_of(&x.1.gives).is_some_and(|x| choices.contains_key(&x)));
-        let kernels: Ways = kernels.map(|x| (Choice::Kernel(x.0), 0)).collect();
+        let kernels: Vec<usize> = kernels.map(|x| x.0).collect();
+        let joined = kernels.iter().filter(|x| self.used[**x].kernel.joined.is_some()).map(|x| (Choice::Joined(*x), 0));
+        let kernels: Ways = kernels.iter().map(|x| (Choice::Kernel(*x), 0)).chain(joined).collect();
         // The tables that the program wrote leave only when there is no room. Without several of them, a value is calculated
         // again for each number of each one, and measures of one at a time do not show it.
         let choices = choices.into_iter().filter(|x| !x.1.is_written);
@@ -1092,12 +1115,12 @@ impl Sequential {
         let mut launches = vec![];
         for &(rank, count, _) in parts {
             let (part, code) = ready(all, rank);
-            let (code, tables, sizes) = self.launched(&part, code, room, given)?;
-            let threads = match self.size_of_work(&part, room, given)?.1 {
+            let mut launch = self.launched(&part, code, room, given)?;
+            launch.threads = match self.size_of_work(&part, room, given)?.1 {
                 Some(count) => Threads::Groups { first: [0; 3], count },
                 None => Threads::Each { first: 0, end: count },
             };
-            launches.push(Launch { code, tables, sizes, threads });
+            launches.push(launch);
         }
         self.side_by_side += 1;
         let (time, _) = self.sent(launches)?;
@@ -1111,12 +1134,20 @@ impl Sequential {
         Ok(())
     }
 
-    /// What a launch of this part needs, when the numbers that never change are there.
-    #[allow(clippy::type_complexity)]
-    fn launched(&mut self, part: &Part, code: usize, room: &Room, given: &Given) -> Result<(Prepared, Vec<(Memory, u64)>, Vec<u64>), Stop> {
-        // What follows the sizes of a kernel only says whether it serves.
-        let own = if let Does::Kernel { rank, .. } = part.does { self.used[rank].kernel.known.of.sizes.len() } else { part.sizes.len() };
-        let sizes = part.sizes[..own].iter().map(|&x| self.extent(x, room, given)).collect::<Result<Vec<u64>, Stop>>()?;
+    /// A launch of this part, when the numbers that never change are there. Its threads are said later.
+    fn launched(&mut self, part: &Part, code: usize, room: &Room, given: &Given) -> Result<Launch, Stop> {
+        // The first tables and sizes are for the code. After those of a kernel are the tables of faults, which are for `look_at`,
+        // and the sizes that only say whether it serves. Then come those of what follows it.
+        let (tables, sizes, next) = match &part.does {
+            Does::Code(_) => (part.tables.len(), part.sizes.len(), None),
+            Does::Kernel { rank, next, .. } => {
+                let of = &self.used[*rank].kernel.known.of;
+                (of.order.len() - next.is_some() as usize, of.sizes.len(), next.as_ref())
+            }
+        };
+        let numbers = |all: &[Extent]| all.iter().map(|&x| self.extent(x, room, given)).collect::<Result<Vec<u64>, Stop>>();
+        let sizes = numbers(&part.sizes[..sizes])?;
+        let more = next.map(|x| numbers(&part.sizes[x.sizes..])).transpose()?;
         let code = self.prepared(code, room.is_large)?;
         let any = room.all.first().copied();
         let memory = |table: &Table| match table {
@@ -1125,19 +1156,18 @@ impl Sequential {
             Table::Kept(id) => self.kept.get(id).map(|x| x.memory).or(any).map(|x| (x, 0)),
             _ => room.tables.get(table).copied(),
         };
-        // The tables of faults that follow those of a kernel are for `look_at`.
-        let own = if let Does::Kernel { rank, .. } = part.does { self.used[rank].kernel.known.of.order.len() } else { part.tables.len() };
-        let tables = part.tables[..own].iter().map(|x| memory(x).expect("each table has its room")).collect();
-        Ok((code, tables, sizes))
+        let places = |all: &[Table]| all.iter().map(|x| memory(x).expect("each table has its room")).collect();
+        let next = next.zip(more).map(|(x, sizes)| After { place: x.place, tables: places(&part.tables[x.tables..]), sizes });
+        Ok(Launch { code, tables: places(&part.tables[..tables]), sizes, threads: Threads::Each { first: 0, end: 0 }, next })
     }
 
     /// Looks for a fault in what a kernel reads, because what it gives after a fault is wrong. Nothing is there yet when a part is
     /// only measured.
     fn look_at(&mut self, part: &Part, room: &Room, given: &Given) -> Result<(), Stop> {
-        if self.trial.is_some() || !matches!(part.does, Does::Kernel { .. }) {
+        if self.trial.is_some() {
             return Ok(());
         }
-        for table in &part.tables {
+        for table in part.of_kernel() {
             if let Table::Faults(made, 0) = table {
                 self.look_in(made, room, given).map_err(|x| if let Stop::Outside(_) = x { Stop::Faulty } else { x })?;
             }
@@ -1150,12 +1180,13 @@ impl Sequential {
         let count = self.size_of(&Table::Faults(made.clone(), 0), room, given)?.0;
         let look = self.rank_of(&look());
         let look = self.prepared(look, room.is_large)?;
-        self.in_pieces(look, &tables, &[], (count, None), &mut { FIRST }).map(drop)
+        let look = Launch { code: look, tables: tables.to_vec(), sizes: vec![], threads: Threads::Each { first: 0, end: 0 }, next: None };
+        self.in_pieces(look, (count, None), &mut { FIRST }).map(drop)
     }
 
     /// How many threads of a code there are, or how many groups of a kernel and how many in each direction.
     fn size_of_work(&self, part: &Part, room: &Room, given: &Given) -> Result<(u64, Option<[u32; 3]>), Stop> {
-        let Does::Kernel { rank, setting } = part.does else { return Ok((self.count(&part.threads, room, given)?, None)) };
+        let Does::Kernel { rank, setting, .. } = part.does else { return Ok((self.count(&part.threads, room, given)?, None)) };
         let groups = self.values_of(rank, setting, room, given)?.ok_or(Stop::Unfit(rank))?.groups;
         Ok((groups.iter().fold(1, |all, x| all.saturating_mul(*x as u64)), Some(groups)))
     }
@@ -1165,18 +1196,18 @@ impl Sequential {
         let (count, groups) = self.size_of_work(&ready.part, room, given)?;
         self.look_at(&ready.part.clone(), room, given)?;
         self.constants.bring(&mut *self.backend, &constants_of(&ready.part, &self.constants))?;
-        let (code, mut tables, sizes) = self.launched(&ready.part, ready.code, room, given)?;
+        let mut launch = self.launched(&ready.part, ready.code, room, given)?;
         if ready.held.is_empty() {
-            let time = self.in_pieces(code, &tables, &sizes, (count, groups), &mut ready.pace)?;
+            let time = self.in_pieces(launch, (count, groups), &mut ready.pace)?;
             ready.last = Some((count, time.as_secs_f64()));
             return Ok(time);
         }
         let mut place = 0;
         for &of in &ready.held {
-            tables.push((room.held.expect("there is room for what the threads hold"), place));
+            launch.tables.push((room.held.expect("there is room for what the threads hold"), place));
             place += bytes(count, bits(of, room.is_large));
         }
-        self.in_steps(code, &tables, sizes, count, &mut ready.pace)
+        self.in_steps(launch, count, &mut ready.pace)
     }
 
     /// The most bytes that the threads of one of these parts hold between two launches.
@@ -1200,6 +1231,7 @@ impl Sequential {
         self.sent(vec![launch])
     }
     fn sent(&mut self, launches: Vec<Launch>) -> Result<(Duration, bool), Stop> {
+        self.joined += launches.iter().filter(|x| x.next.is_some()).count();
         let done = self.backend.run(&[launches])?;
         match done.outside {
             // The numbers of a trial are not those of the person.
@@ -1210,7 +1242,7 @@ impl Sequential {
 
     /// Sends pieces that grow until each one takes between a quarter and a half of the longest time. Gives the time of all.
     /// A trial stops at the first piece of that length, and calculates the time from it.
-    fn in_pieces(&mut self, code: Prepared, tables: &[(Memory, u64)], sizes: &[u64], (count, groups): (u64, Option<[u32; 3]>), pace: &mut Pace) -> Result<Duration, Stop> {
+    fn in_pieces(&mut self, launch: Launch, (count, groups): (u64, Option<[u32; 3]>), pace: &mut Pace) -> Result<Duration, Stop> {
         let (mut first, mut all) = (0, Duration::ZERO);
         while first < count {
             let (threads, end) = match groups {
@@ -1223,7 +1255,7 @@ impl Sequential {
                     (Threads::Each { first, end }, end)
                 }
             };
-            let (time, _) = self.once(Launch { code, tables: tables.to_vec(), sizes: sizes.to_vec(), threads })?;
+            let (time, _) = self.once(Launch { threads, ..launch.clone() })?;
             all += time;
             if self.trial.is_some() && end < count && time >= self.longest / 4 {
                 return Ok(time.mul_f64(count as f64 / (end - first) as f64));
@@ -1240,17 +1272,17 @@ impl Sequential {
 
     /// The same for threads that can stop. A thread alone can be too long, and fewer threads do not make it shorter. So
     /// each launch does some steps of some threads, and more threads can start while others are not done.
-    fn in_steps(&mut self, code: Prepared, tables: &[(Memory, u64)], mut sizes: Vec<u64>, count: u64, pace: &mut Pace) -> Result<Duration, Stop> {
+    fn in_steps(&mut self, mut launch: Launch, count: u64, pace: &mut Pace) -> Result<Duration, Stop> {
         let (mut first, mut old, mut all) = (0, 0, Duration::ZERO);
         let mut search = Search::FewerThreads;
         // The pace before the last try, and how many steps it did each second.
         let mut before: Option<(Pace, f64)> = None;
-        let own = sizes.len();
+        let own = launch.sizes.len();
         while first < count {
             let end = first.saturating_add(pace.threads as u64).min(count);
-            sizes.truncate(own);
-            sizes.extend([pace.steps as u64, old]);
-            let (time, is_finished) = self.once(Launch { code, tables: tables.to_vec(), sizes: sizes.clone(), threads: Threads::Each { first, end } })?;
+            launch.sizes.truncate(own);
+            launch.sizes.extend([pace.steps as u64, old]);
+            let (time, is_finished) = self.once(Launch { threads: Threads::Each { first, end }, ..launch.clone() })?;
             // What was left of threads that began before can be short, and says nothing of the next ones.
             let is_rest = is_finished && first < old;
             old = old.max(end);

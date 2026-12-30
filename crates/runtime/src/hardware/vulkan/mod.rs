@@ -5,11 +5,13 @@
 mod device;
 mod errors;
 mod join;
+mod link;
 mod vk;
 
 pub use device::Device;
 pub use errors::{Error, Operation, error};
 pub use join::code_in;
 
-/// Each kernel of the project for this hardware: its name, its description and its compiled code.
-pub const KERNELS: &[(&str, &str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/vulkan/kernels.rs"));
+/// Each kernel of the project for this hardware: its name, its description, its compiled code, and the one to which something can be joined.
+#[allow(clippy::type_complexity)]
+pub const KERNELS: &[(&str, &str, &[u8], Option<&[u8]>)] = include!(concat!(env!("OUT_DIR"), "/vulkan/kernels.rs"));

@@ -10,6 +10,8 @@ pub enum Choice {
     /// Which choice of its settings this kernel has, from 1, or 0 when it is not used. When two kernels could make the same
     /// table, the first one that is used does.
     Kernel(usize),
+    /// Whether what this kernel gives goes from its threads to the part that reads it, 1, or through a table, 0.
+    Joined(usize),
 }
 pub type Ways = Vec<(Choice, u32)>;
 

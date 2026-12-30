@@ -63,6 +63,11 @@ fn is_small(count: usize) -> bool {
     1u64.checked_shl(count as u32).is_some_and(|x| x <= (count as u64 + 1).pow(3))
 }
 
+/// Whether a kernel is joined says nothing while it is not used, so both choices are judged together.
+fn are_one(a: Choice, b: Choice) -> bool {
+    matches!((a, b), (Choice::Kernel(x), Choice::Joined(y)) | (Choice::Joined(y), Choice::Kernel(x)) if x == y)
+}
+
 /// Forgets what was judged with a value whose parts are among those that changed from `before` to `after`.
 fn forget(judged: &mut HashSet<Vec<usize>>, changed: &[HashSet<usize>], before: &HashSet<usize>, after: &HashSet<usize>, values: &[usize]) {
     let parts: HashSet<usize> = before.symmetric_difference(after).copied().collect();
@@ -320,7 +325,7 @@ impl Sequential {
     fn other(&self, ways: &Ways, k: usize, settings: &HashMap<usize, u32>) -> Ways {
         let mut ways = ways.clone();
         let new = match ways[k] {
-            (Choice::Table(_), 0) => 1,
+            (Choice::Table(_) | Choice::Joined(_), 0) => 1,
             // One that does not serve has settings that are refused.
             (Choice::Kernel(rank), 0) => {
                 let gives = &self.placed[rank].gives;
@@ -448,7 +453,7 @@ impl Sequential {
             let mut k = 0;
             while k < group.len() {
                 let i = group[k];
-                let is_tied = |j: &usize| !changed[i].is_disjoint(&changed[*j]) || !refused.is_empty();
+                let is_tied = |j: &usize| !changed[i].is_disjoint(&changed[*j]) || !refused.is_empty() || are_one(now[i].0, now[*j].0);
                 group.extend(left.iter().copied().filter(is_tied));
                 left.retain(|j| !group.contains(j));
                 k += 1;
@@ -507,7 +512,7 @@ impl Sequential {
     fn pair(&mut self, now: &Ways, x: &mut Try, all: &[Made], most: &mut u64, best: f64, changed: &[HashSet<usize>], refused: &HashSet<usize>, judged: &mut HashSet<Vec<usize>>) -> Result<Option<Better>, Stop> {
         for i in 0..now.len() {
             for j in i + 1..now.len() {
-                if changed[i].is_disjoint(&changed[j]) && !refused.contains(&i) && !refused.contains(&j) {
+                if changed[i].is_disjoint(&changed[j]) && !refused.contains(&i) && !refused.contains(&j) && !are_one(now[i].0, now[j].0) {
                     continue;
                 }
                 if judged.contains(&vec![i, j]) {
@@ -537,7 +542,7 @@ impl Sequential {
         let mut known: HashMap<usize, (Time, HashSet<usize>)> = HashMap::new();
         while done.len() < now.len() {
             let mut next: Option<(f64, usize)> = None;
-            for k in (0..now.len()).filter(|k| !done.contains(k) && (done.is_empty() || done.iter().any(|&i| !changed[i].is_disjoint(&changed[*k])))) {
+            for k in (0..now.len()).filter(|k| !done.contains(k) && (done.is_empty() || done.iter().any(|&i| !changed[i].is_disjoint(&changed[*k]) || are_one(now[i].0, now[*k].0)))) {
                 let most = next.map_or(2.0 * best, |x| x.0);
                 let more = match known.get(&k) {
                     Some((Time::Is(more), _)) => *more,
@@ -616,10 +621,7 @@ impl Sequential {
             Err(_) => return Ok(None),
         }
         let is_unfit = |item: &Item| match item {
-            Item::Part(part) => match part.does {
-                Does::Kernel { rank, setting } => Ok(self.values_of(rank, setting, &x.room, &x.given)?.is_none()),
-                Does::Code(_) => Ok(false),
-            },
+            Item::Part(part) => self.serves(part, &x.room, &x.given).map(|x| !x),
             Item::Steps(_) => Ok(false),
         };
         if items.iter().map(is_unfit).collect::<Result<Vec<bool>, Stop>>()?.contains(&true) {
@@ -741,7 +743,8 @@ impl Sequential {
                 Store::Wide => number.to_le_bytes().to_vec(),
                 Store::Real(_) => vec![0; 8],
             };
-            if let Does::Kernel { rank, setting } = ready.part.does
+            if let Does::Kernel { rank, setting, .. } = ready.part.does
+                && ready.part.of_kernel().contains(&table)
                 && let Some((_, size)) = self.used[rank].at_least.iter().find(|x| x.0 == table)
                 && let Some(accepted) = self.values_of(rank, setting, room, given)?
             {

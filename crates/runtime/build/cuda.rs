@@ -22,7 +22,10 @@ pub fn compile_all() {
     let list = all.iter().map(|folder| {
         let name = folder.file_name().unwrap().to_str().unwrap();
         let read = |file: &str| fs::read_to_string(folder.join(file)).unwrap_or_else(|x| panic!("{} needs {file}: {x}", folder.display()));
-        format!("({name:?}, {:?}, {:?}.as_bytes()),\n", read("description.toml"), compile(&format!("{name}.cu"), &read("code.cu"), &[]))
+        let (file, code) = (format!("{name}.cu"), read("code.cu"));
+        // Its author says with this word where something can be joined.
+        let joined = code.contains("JOINED").then(|| format!("Some({:?}.as_bytes())", compile(&file, &code, &[c"--define-macro=JOINED"])));
+        format!("({name:?}, {:?}, {:?}.as_bytes(), {}),\n", read("description.toml"), compile(&file, &code, &[]), joined.as_deref().unwrap_or("None"))
     });
     fs::write(out.join("kernels.rs"), format!("&[{}]", list.collect::<String>())).unwrap();
 }

@@ -27,12 +27,14 @@ fn main() -> ExitCode {
     let (mut is_right, mut has_run) = (true, false);
     for (mut on, hardware) in machines() {
         let kind = on.facts().iter().find(|x| x.0 == "gpu.interface").expect("every backend says it").1.clone();
-        let own = || kernels_of(&kind).iter().find(|x| x.0 == name && x.1 == text).map(|x| x.2.to_vec());
-        let Some(code) = code_in(&kind, &whole).ok().flatten().or_else(own) else {
+        let read = |name: &str| code_in(&kind, &whole, name).ok().flatten();
+        let own = kernels_of(&kind).iter().find(|x| x.0 == name && x.1 == text);
+        let found = read("code").map(|x| (x, read("joined"))).or_else(|| own.map(|x| (x.2.to_vec(), x.3.map(<[u8]>::to_vec))));
+        let Some((code, joined)) = found else {
             println!("{kind}: there is no compiled code for it in this folder");
             continue;
         };
-        let said = all_tests(&name, &text, &code, &mut *on, hardware);
+        let said = all_tests(&name, &text, &code, joined.as_deref(), &mut *on, hardware);
         said.faults.iter().for_each(|x| println!("{kind}: {x}"));
         is_right &= said.faults.is_empty();
         match said.missing {

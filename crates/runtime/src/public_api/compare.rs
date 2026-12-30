@@ -28,6 +28,9 @@ const PATIENCE: Patience = Patience { bits: 512, depth: 3_000 };
 
 /// What to say of a code that lacks this function.
 pub fn no_function(name: &str) -> String {
+    if name == "give" {
+        return "its code to be joined does not leave the function give empty, which takes the address of the result, a place in it and the number there".into();
+    }
     format!("its code has no function named {name}. There has to be one for each choice of the settings: the name of the kernel, then each setting, with _ between them")
 }
 
@@ -57,6 +60,7 @@ fn try_all(kernel: &Arc<Compiled>, kind: &Kind) -> Result<Compared, Stop> {
     let wanted = [result.all];
     let without = other.choices(&wanted)?;
     let place = without.iter().position(|x| matches!(x.0, Choice::Kernel(_))).expect("it is the only kernel");
+    let joined = without.iter().position(|x| matches!(x.0, Choice::Joined(_)));
     let base_ways = base.choices(&wanted)?;
     let work = Work::new(what);
     let set = of.tables[&result.table].set;
@@ -64,7 +68,7 @@ fn try_all(kernel: &Arc<Compiled>, kind: &Kind) -> Result<Compared, Stop> {
     'settings: for (setting, chosen) in kernel.settings.iter().enumerate() {
         for (draw, rank) in [Draw::Usual, Draw::Near].into_iter().flat_map(|x| (0..CASES).map(move |rank| (x, rank))) {
             let mut random = Random(((draw as u64) << 32 | (setting as u64 * CASES + rank + 1)).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-            for values in candidates(of, what, &work, chosen, rank, draw, &mut random) {
+            'values: for values in candidates(of, what, &work, chosen, rank, draw, &mut random) {
                 let Some(case) = case(of, what, &values, draw, rank == 2, &mut random) else { continue };
                 let given = given(kernel, &case);
                 // It comes first, because it says when these sizes ask for a place outside of a table.
@@ -75,20 +79,28 @@ fn try_all(kernel: &Arc<Compiled>, kind: &Kind) -> Result<Compared, Stop> {
                 };
                 let mut ways: Ways = without.clone();
                 ways[place].1 = setting as u32 + 1;
-                let found = match other.run_with(&given, &wanted, &ways) {
-                    Ok(x) => read_back(set, &x[0]),
-                    Err(Stop::Unfit(_)) => continue,
-                    Err(Stop::Hardware(Failure::Lacks(what))) => {
-                        lacks = Some(what);
-                        continue 'settings;
+                // The code that writes its result, and the one that gives it to what comes next.
+                for way in 0..=joined.is_some() as u32 {
+                    if let Some(joined) = joined {
+                        ways[joined].1 = way;
                     }
-                    Err(Stop::Hardware(Failure::NoFunction(name))) => return Ok(Compared::Wrong(no_function(&name))),
-                    Err(stop) => return Ok(Compared::Wrong(format!("it does not run: {stop:?} (with {})", shown_values(of, &values)))),
-                };
-                match wrong(kernel, kind, &case, &right, &found) {
-                    None => continue,
-                    Some(Some(why)) => return Ok(Compared::Wrong(why)),
-                    Some(None) => compared += 1,
+                    let found = match other.run_with(&given, &wanted, &ways) {
+                        Ok(x) => read_back(set, &x[0]),
+                        Err(Stop::Unfit(_)) => continue 'values,
+                        // The kernel then serves alone.
+                        Err(Stop::Hardware(Failure::Lacks(_))) if way > 0 => break,
+                        Err(Stop::Hardware(Failure::Lacks(what))) => {
+                            lacks = Some(what);
+                            continue 'settings;
+                        }
+                        Err(Stop::Hardware(Failure::NoFunction(name))) => return Ok(Compared::Wrong(no_function(&name))),
+                        Err(stop) => return Ok(Compared::Wrong(format!("it does not run: {stop:?} (with {})", shown_values(of, &values)))),
+                    };
+                    match wrong(kernel, kind, &case, &right, &found) {
+                        None => continue 'values,
+                        Some(Some(why)) => return Ok(Compared::Wrong(if way == 0 { why } else { format!("when something is joined to it, {why}") })),
+                        Some(None) => compared += 1,
+                    }
                 }
                 break;
             }

@@ -78,6 +78,8 @@ pub struct Device {
     base: Pieces,
     /// The same with naturals of 64 bits, where the card has them.
     large: Option<Pieces>,
+    /// The same pieces for what comes after a kernel, with naturals of 32 bits, then of 64 bits.
+    after: [&'static [u8]; 2],
     buffers: HashMap<u64, Buffer>,
     next_buffer: u64,
     pipelines: Vec<Option<Handle>>,
@@ -245,10 +247,20 @@ impl Device {
         let mut device = null_mut();
         check(unsafe { (vk.create_device)(card, &info, null(), &mut device) })?;
 
-        let (base, large): (&[u8], &[u8]) = if floats.keepsSmall[1] != 0 {
-            (include_bytes!(concat!(env!("OUT_DIR"), "/vulkan/base.spv")), include_bytes!(concat!(env!("OUT_DIR"), "/vulkan/large.spv")))
+        let [base, large, after @ ..]: [&[u8]; 4] = if floats.keepsSmall[1] != 0 {
+            [
+                include_bytes!(concat!(env!("OUT_DIR"), "/vulkan/base.spv")),
+                include_bytes!(concat!(env!("OUT_DIR"), "/vulkan/large.spv")),
+                include_bytes!(concat!(env!("OUT_DIR"), "/vulkan/base_joined.spv")),
+                include_bytes!(concat!(env!("OUT_DIR"), "/vulkan/large_joined.spv")),
+            ]
         } else {
-            (include_bytes!(concat!(env!("OUT_DIR"), "/vulkan/base_drops.spv")), include_bytes!(concat!(env!("OUT_DIR"), "/vulkan/large_drops.spv")))
+            [
+                include_bytes!(concat!(env!("OUT_DIR"), "/vulkan/base_drops.spv")),
+                include_bytes!(concat!(env!("OUT_DIR"), "/vulkan/large_drops.spv")),
+                include_bytes!(concat!(env!("OUT_DIR"), "/vulkan/base_drops_joined.spv")),
+                include_bytes!(concat!(env!("OUT_DIR"), "/vulkan/large_drops_joined.spv")),
+            ]
         };
         // From here on, dropping `opened` gives back what was taken, the instance included.
         let mut opened = Device {
@@ -273,6 +285,7 @@ impl Device {
             queries: (0, 0),
             layout: 0,
             base: Pieces::new(base),
+            after,
             large: (can.features[vk::NATURAL_64] != 0).then(|| Pieces::new(large)),
             buffers: HashMap::new(),
             next_buffer: 0,
@@ -466,8 +479,8 @@ fn extensions(vk: &Functions, card: Pointer) -> Vec<vk::ExtensionProperties> {
     all
 }
 
-/// Tables begin with the largest alignment that `base.glsl` asks for.
-const ALIGNMENT: u64 = 8;
+/// Where the tables of a launch are, where its sizes are, and where a mistake is said, as `base.glsl` reads them.
+const RECORD: usize = 3;
 
 impl Backend for Device {
     fn longest(&self) -> Duration {
@@ -562,7 +575,11 @@ impl Backend for Device {
             (stage.pNext, stage.flags) = (&size as *const _ as *const c_void, vk::FULL_SUBGROUPS);
         }
         // SPIR-V is made of words of 32 bits.
-        let words: Vec<u32> = kernel.code.chunks_exact(4).map(|x| u32::from_le_bytes(x.try_into().expect("four bytes"))).collect();
+        let words: Vec<u32> = match kernel.next {
+            None => kernel.code.chunks_exact(4).map(|x| u32::from_le_bytes(x.try_into().expect("four bytes"))).collect(),
+            Some(next) if next.is_large && self.large.is_none() => return Err(Failure::Lacks("whole numbers of 64 bits")),
+            Some(next) => Pieces::after(self.after[next.is_large as usize], kernel.code)?.join(next),
+        };
         let places: Vec<_> = (0..kernel.settings.len()).map(|k| vk::SpecializationEntry { name: k as u32, offset: k as u32 * 4, bytes: 4 }).collect();
         let settings = vk::Specialization { count: places.len() as u32, places: places.as_ptr(), bytes: size_of_val(kernel.settings), numbers: kernel.settings.as_ptr().cast() };
         self.pipeline(&words, stage, &settings, vk::DISPATCH_FROM)
@@ -577,33 +594,37 @@ impl Backend for Device {
     }
 
     fn run(&mut self, stages: &[Vec<Launch>]) -> Result<Done> {
-        let bytes = |x: &Launch| (x.tables.len() as u64 * 8 + x.sizes.len() as u64 * 8).next_multiple_of(ALIGNMENT);
-        self.room_for_given(stages.iter().flatten().map(bytes).sum::<u64>().max(1))?;
+        // The tables and the sizes that the pieces of the base look for: those of what comes after a kernel, when there is one.
+        let numbers = |launch: &Launch| {
+            let (tables, sizes) = launch.next.as_ref().map_or((&launch.tables, &launch.sizes), |x| (&x.tables, &x.sizes));
+            (tables.iter().map(|(memory, before)| self.buffers[&memory.0].address + before).collect::<Vec<u64>>(), sizes.clone())
+        };
+        let all: Vec<_> = stages.iter().flatten().map(numbers).collect();
+        self.room_for_given(all.iter().map(|x| (x.0.len() + x.1.len() + RECORD) as u64 * 8).sum::<u64>().max(1))?;
         self.room_for_times(stages.len() as u32 + 1)?;
         let (given, mistake) = (self.given.as_ref().expect("made above"), self.mistake.as_ref().expect("made when opened"));
         unsafe { mistake.start.cast::<Mistake>().write(Mistake::default()) };
-        // Where the tables are and the sizes, one launch after the other.
-        let mut at = 0u64;
+        // Where the tables are, the sizes, then what says where both are, one launch after the other.
+        let mut at = 0;
         let mut pushed = vec![];
-        for launch in stages.iter().flatten() {
-            let tables = given.address + at;
-            unsafe {
-                let to = given.start.add(at as usize);
-                for (k, (memory, before)) in launch.tables.iter().enumerate() {
-                    to.cast::<u64>().add(k).write(self.buffers[&memory.0].address + before);
-                }
-                let sizes = to.add(launch.tables.len() * 8).cast::<u64>();
-                std::ptr::copy_nonoverlapping(launch.sizes.as_ptr(), sizes, launch.sizes.len());
-            }
-            let sizes = tables + launch.tables.len() as u64 * 8;
+        for (launch, (tables, sizes)) in stages.iter().flatten().zip(&all) {
+            let start = given.address + at as u64 * 8;
+            let record = [start, start + tables.len() as u64 * 8, mistake.address];
+            let numbers = [&tables[..], &sizes[..], &record[..]].concat();
+            unsafe { std::ptr::copy_nonoverlapping(numbers.as_ptr(), given.start.cast::<u64>().add(at), numbers.len()) };
+            let record_at = start + (numbers.len() - RECORD) as u64 * 8;
             pushed.push(match launch.threads {
-                Threads::Each { first, end } => [tables, sizes, mistake.address, first, end].iter().flat_map(|x| x.to_ne_bytes()).collect::<Vec<u8>>(),
+                Threads::Each { first, end } => record.iter().chain(&[first, end]).flat_map(|x| x.to_ne_bytes()).collect::<Vec<u8>>(),
                 Threads::Groups { .. } => {
-                    let tables = launch.tables.iter().flat_map(|(memory, before)| (self.buffers[&memory.0].address + before).to_ne_bytes());
-                    tables.chain(launch.sizes.iter().flat_map(|x| u32::try_from(*x).expect("a kernel takes sizes of 32 bits").to_ne_bytes())).collect()
+                    let mut tables: Vec<u64> = launch.tables.iter().map(|(memory, before)| self.buffers[&memory.0].address + before).collect();
+                    if let Some(next) = &launch.next {
+                        tables.insert(next.place, record_at);
+                    }
+                    let sizes = launch.sizes.iter().flat_map(|x| u32::try_from(*x).expect("a kernel takes sizes of 32 bits").to_ne_bytes());
+                    tables.iter().flat_map(|x| x.to_ne_bytes()).chain(sizes).collect()
                 }
             });
-            at += bytes(launch);
+            at += numbers.len();
         }
         let (layout, queries, team, most) = (self.layout, self.queries.0, self.team, self.most_groups);
         let pipelines: Vec<Handle> = stages.iter().flatten().map(|x| self.pipelines[x.code.0].expect("the code was freed")).collect();

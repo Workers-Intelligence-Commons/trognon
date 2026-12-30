@@ -2,9 +2,13 @@
 //!
 //! A compiled file holds the pieces and an empty function, `work`. The lines of the code are written in it:
 //! they call the pieces, keep what they give, repeat and choose. They calculate nothing by themselves.
+//!
+//! What comes after a kernel is written in the same way in `give`, which the author of the kernel left empty.
 
+use super::link::link;
 use std::{collections::HashMap, fs, io, path::Path};
 use crate::kernel_selection::assembler::{Code, Given, Line, Type, Var};
+use crate::kernel_selection::plan::backend::Failure;
 
 /// The numbers of the instructions, from the specification of SPIR-V.
 mod op {
@@ -16,11 +20,13 @@ mod op {
     pub const TYPE_POINTER: u32 = 32;
     pub const CONSTANT: u32 = 43;
     pub const FUNCTION: u32 = 54;
+    pub const PARAMETER: u32 = 55;
     pub const FUNCTION_END: u32 = 56;
     pub const FUNCTION_CALL: u32 = 57;
     pub const VARIABLE: u32 = 59;
     pub const LOAD: u32 = 61;
     pub const STORE: u32 = 62;
+    pub const LARGER: u32 = 113;
     pub const ADD: u32 = 128;
     pub const NOT_EQUAL: u32 = 171;
     pub const LESS: u32 = 176;
@@ -46,17 +52,32 @@ pub struct Pieces {
     natural: u32,
     pointers: HashMap<u32, u32>,
     truth: u32,
-    /// Where the first function begins, and where `work` begins and ends.
+    /// Where the first function begins, and where the empty one begins and ends.
     first: usize,
     work: (usize, usize),
+    /// What the empty function takes: a name and its type.
+    takes: Vec<(u32, u32)>,
+    half: u32,
 }
 
 impl Pieces {
     pub fn new(file: &[u8]) -> Pieces {
-        let words: Vec<u32> = file.chunks_exact(4).map(|x| u32::from_le_bytes(x.try_into().unwrap())).collect();
+        Pieces::read(words_of(file), "work").expect("the compiled file has no function `work` to fill")
+    }
+    /// A kernel that lets something come after it, with the pieces of `base`. It fails when its author did not leave the function
+    /// `give`, which takes where the result goes, a place in it and a number.
+    pub fn after(base: &[u8], kernel: &[u8]) -> Result<Pieces, Failure> {
+        let words = link(&words_of(kernel), &words_of(base)).ok_or(Failure::Lacks("a way to join a kernel compiled for another version of Vulkan"))?;
+        let no_function = || Failure::NoFunction("give".into());
+        let new = Pieces::read(words, "give").ok_or_else(no_function)?;
+        let types: Vec<u32> = new.takes.iter().map(|x| x.1).collect();
+        (types == [new.types[&Type::Address], new.half, new.types[&Type::Real]]).then_some(new).ok_or_else(no_function)
+    }
+    /// `empty` is the function to fill.
+    fn read(words: Vec<u32>, empty: &str) -> Option<Pieces> {
         let (mut names, mut functions, mut types) = (HashMap::new(), HashMap::new(), HashMap::new());
         let (mut pointers, mut truth, mut first, mut work) = (HashMap::new(), 0, 0, (0, 0));
-        let (mut half, mut natural) = (0, 0);
+        let (mut half, mut natural, mut takes) = (0, 0, vec![]);
         let mut at = HEADER;
         while at < words.len() {
             let long = (words[at] >> 16) as usize;
@@ -90,23 +111,30 @@ impl Pieces {
                         first = at;
                     }
                     let name = names.get(id).cloned().unwrap_or_default();
-                    if name == "work" {
+                    if name == empty {
                         work.0 = at + long;
                     }
+                    // A kernel can have functions named like those of the base, which come after its own.
                     functions.insert(name, (*id, *gives));
+                }
+                (op::PARAMETER, [of, id]) if work.0 > 0 && work.1 == 0 => {
+                    takes.push((*id, *of));
+                    work.0 = at + long;
                 }
                 (op::FUNCTION_END, _) if work.0 > 0 && work.1 == 0 => work.1 = at,
                 _ => {}
             }
             at += long;
         }
-        assert!(work.1 > 0, "the compiled file has no function `work` to fill");
-        Pieces { words, functions, types, natural, pointers, truth, first, work }
+        (work.1 > 0).then_some(Pieces { words, functions, types, natural, pointers, truth, first, work, takes, half })
     }
 
     pub fn join(&self, code: &Code) -> Vec<u32> {
         let mut writer = Writer { pieces: self, code, next: self.words[BOUND], constants: vec![], known: HashMap::new(), body: vec![], vars: vec![] };
         writer.start();
+        if let Some(given) = code.given {
+            writer.take(given);
+        }
         writer.lines(&code.lines);
         writer.write(op::RETURN, &[]);
         let mut words = self.words[..self.first].to_vec();
@@ -152,6 +180,23 @@ impl Writer<'_> {
             self.write(op::VARIABLE, &[pointer, name, op::IN_FUNCTION]);
             self.vars.push(name);
         }
+    }
+
+    /// Keeps the place and the number that a kernel gives, and tells the pieces where their launch is.
+    fn take(&mut self, [place, number]: [Var; 2]) {
+        let [(record, _), (at, of), (x, _)] = self.pieces.takes[..] else { unreachable!("it was looked at with the kernel") };
+        let (function, gives) = self.pieces.functions["take"];
+        let name = self.new_name();
+        self.write(op::FUNCTION_CALL, &[gives, name, function, record]);
+        let mut at = at;
+        let natural = self.pieces.types[&Type::Natural];
+        if natural != of {
+            let name = self.new_name();
+            self.write(op::LARGER, &[natural, name, at]);
+            at = name;
+        }
+        self.keep(place, at);
+        self.keep(number, x);
     }
 
     fn constant(&mut self, of: Type, bits: u64) -> u32 {
@@ -249,9 +294,13 @@ impl Writer<'_> {
     }
 }
 
-/// The compiled code in the folder of a kernel. None when the kernel is not for this hardware.
-pub fn code_in(folder: &Path) -> io::Result<Option<Vec<u8>>> {
-    match fs::read(folder.join("code.spv")) {
+fn words_of(file: &[u8]) -> Vec<u32> {
+    file.chunks_exact(4).map(|x| u32::from_le_bytes(x.try_into().expect("four bytes"))).collect()
+}
+
+/// This compiled code in the folder of a kernel, `code` or `joined`. None when it is not there for this hardware.
+pub fn code_in(folder: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(folder.join(format!("{name}.spv"))) {
         Err(x) if x.kind() == io::ErrorKind::NotFound => Ok(None),
         found => found.map(Some),
     }

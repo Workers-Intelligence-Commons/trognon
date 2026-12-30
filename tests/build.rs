@@ -50,15 +50,19 @@ fn main() {
     // The kernels that serve only for the tests, whose code is compiled as their author would do it.
     println!("cargo:rerun-if-changed=kernels");
     #[cfg(feature = "vulkan")]
-    kernels("vulkan", "code.comp", &|from, _| {
-        let status = Command::new("glslang").args(["--quiet", "--target-env", "vulkan1.3", "-o"]).arg(from.with_extension("spv")).arg(from).status();
+    kernels("vulkan", "code.comp", &|from, to, _, is_joined| {
+        let more: &[&str] = if is_joined { &["-DJOINED"] } else { &[] };
+        let status = Command::new("glslang").args(["--quiet", "--target-env", "vulkan1.3"]).args(more).arg("-o").arg(to.with_extension("spv")).arg(from).status();
         assert!(status.expect("glslang has to be installed").success(), "{} does not compile", from.display());
     });
     #[cfg(feature = "cuda")]
     {
         println!("cargo:rerun-if-changed=../crates/runtime/build/nvrtc.rs");
         println!("cargo:rerun-if-env-changed=TROGNON_NVRTC");
-        kernels("cuda", "code.cu", &|from, text| fs::write(from.with_extension("ptx"), nvrtc::compile(from.to_str().unwrap(), text, &[])).unwrap());
+        kernels("cuda", "code.cu", &|from, to, text, is_joined| {
+            let more: &[&std::ffi::CStr] = if is_joined { &[c"--define-macro=JOINED"] } else { &[] };
+            fs::write(to.with_extension("ptx"), nvrtc::compile(from.to_str().unwrap(), text, more)).unwrap();
+        });
     }
     println!("cargo:rerun-if-changed=programs");
     println!("cargo:rustc-link-search=native={out}");
@@ -68,9 +72,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CC");
 }
 
-/// Compiles the kernels of the tests for one kind of hardware, and the same code with one mistake each time.
+/// Compiles the kernels of the tests for one kind of hardware, and the same code with one mistake each time. Each one is compiled
+/// twice: to run alone, and to be joined with what comes next.
 #[cfg(any(feature = "vulkan", feature = "cuda"))]
-fn kernels(kind: &str, code: &str, compile: &dyn Fn(&Path, &str)) {
+fn kernels(kind: &str, code: &str, compile: &dyn Fn(&Path, &Path, &str, bool)) {
     for folder in fs::read_dir(format!("kernels/{kind}")).unwrap() {
         let folder = folder.unwrap().path();
         let to = Path::new(&env::var("OUT_DIR").unwrap()).join("kernels").join(kind).join(folder.file_name().unwrap());
@@ -82,9 +87,14 @@ fn kernels(kind: &str, code: &str, compile: &dyn Fn(&Path, &str)) {
         let compile = |name: &str, text: &str| {
             let from = to.join(name).with_extension(Path::new(code).extension().unwrap());
             fs::write(&from, text).unwrap();
-            compile(&from, text);
+            compile(&from, &from, text, false);
+            compile(&from, &to.join(format!("{name}_joined")), text, true);
         };
         compile("code", &text);
+        // The name that a kernel gives to it in its folder.
+        for end in ["spv", "ptx"] {
+            let _ = fs::rename(to.join("code_joined").with_extension(end), to.join("joined").with_extension(end));
+        }
         // What the mistake is, the right words, and those that take their place. The hardware may be shared with a screen, so
         // a mistake reads and writes at most one number outside a table, where it harms nothing.
         for (k, line) in fs::read_to_string(folder.join("mistakes.txt")).unwrap().lines().enumerate() {

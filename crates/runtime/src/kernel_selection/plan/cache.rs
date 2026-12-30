@@ -34,6 +34,8 @@ impl Entry {
             let way = |x: u32| match (choice, x) {
                 (Choice::Table(_), 0) => "again".into(),
                 (Choice::Table(_), _) => "table".into(),
+                (Choice::Joined(_), 0) => "apart".into(),
+                (Choice::Joined(_), _) => "together".into(),
                 (Choice::Kernel(_), 0) => "none".into(),
                 (Choice::Kernel(_), x) => format!("settings {x}"),
             };
@@ -41,6 +43,7 @@ impl Entry {
             let name = match choice {
                 Choice::Table(id) => format!("value.{}", id.0),
                 Choice::Kernel(rank) => format!("kernel.{rank}"),
+                Choice::Joined(rank) => format!("joined.{rank}"),
             };
             lines.push(format!("plan.{name} = {}", all.join(", ")));
         }
@@ -73,8 +76,8 @@ impl Entry {
             return None;
         }
         let way = |x: &str| match x {
-            "table" => Some(1),
-            "again" | "none" => Some(0),
+            "table" | "together" => Some(1),
+            "again" | "none" | "apart" => Some(0),
             _ => x.strip_prefix("settings ")?.parse().ok(),
         };
         let bytes = |x: &str| if x == "any" { Some(u64::MAX) } else { x.strip_suffix(" bytes")?.parse().ok() };
@@ -88,9 +91,12 @@ impl Entry {
                         Some((x, from)) => Some((from.parse().ok()?, way(x)?)),
                         None => Some((0, way(x)?)),
                     };
-                    let choice = match name.strip_prefix("plan.kernel.") {
-                        Some(rank) => Choice::Kernel(rank.parse().ok()?),
-                        None => Choice::Table(Id(name.strip_prefix("plan.value.")?.parse().ok()?)),
+                    let (kind, rank) = name.strip_prefix("plan.")?.split_once('.')?;
+                    let choice = match kind {
+                        "kernel" => Choice::Kernel(rank.parse().ok()?),
+                        "joined" => Choice::Joined(rank.parse().ok()?),
+                        "value" => Choice::Table(Id(rank.parse().ok()?)),
+                        _ => return None,
                     };
                     chosen.ways.push((choice, x.split(", ").map(from).collect::<Option<_>>()?));
                 }

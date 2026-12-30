@@ -9,9 +9,10 @@ use crate::{
     solver::solve,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use trognon::kernel_selection::assembler::after::only_writes;
 use trognon::kernel_selection::assembler::description::{Description, Values, What, Way, how::How, value};
 use trognon::kernel_selection::plan::{
-    backend::{Backend, Failure as Refusal, Kernel, Launch, Prepared, Threads},
+    backend::{After, Backend, Failure as Refusal, Kernel, Launch, Memory, Prepared, Threads},
     cases::{Draw, LONG, WHOLE, Work, candidates, case, encoded, limit, read_back, shown_values},
     kernels::settings,
 };
@@ -236,10 +237,11 @@ const AROUND: usize = 256;
 const MARK: u8 = 0xA5;
 
 /// Runs the code of a kernel for these cases, then for the frozen ones, and compares it with the reference (ADR 0073). One
-/// launch at a time goes to the hardware.
-pub fn judge(of: &Description, code: &[u8], cases: &[Case], on: &mut dyn Backend, hardware: &(dyn Hardware + Sync)) -> Judged {
+/// launch at a time goes to the hardware. When the code `is_joined`, what comes next only writes each number at its place.
+pub fn judge(of: &Description, code: &[u8], is_joined: bool, cases: &[Case], on: &mut dyn Backend, hardware: &(dyn Hardware + Sync)) -> Judged {
     let what = of.what(u32::MAX).expect("the description was read");
     let how = of.how().expect("the description was read");
+    let next = is_joined.then(only_writes);
     let mut all: Vec<(String, Case)> = cases.iter().map(|x| ("random numbers".into(), x.clone())).collect();
     for chosen in settings(of) {
         let mine = cases.iter().filter(|x| chosen.iter().all(|(name, y)| x.values[name] == *y));
@@ -266,6 +268,7 @@ pub fn judge(of: &Description, code: &[u8], cases: &[Case], on: &mut dyn Backend
                         threads: how.threads,
                         shared: how.shared_bytes(&case.values).expect("a small case"),
                         together: how.together,
+                        next: next.as_ref(),
                     };
                     match on.prepare_kernel(&kernel) {
                         Ok(x) => *ready.entry(chosen).or_insert(x),
@@ -274,7 +277,7 @@ pub fn judge(of: &Description, code: &[u8], cases: &[Case], on: &mut dyn Backend
                     }
                 }
             };
-            match once(of, &how, case, prepared, on) {
+            match once(of, &how, case, prepared, is_joined, on) {
                 Ok(tables) => found.push((kind, case, tables)),
                 // The hardware may be shared with a screen, so nothing more is sent to it after a failure.
                 Err(why) if why.starts_with(STOPS) => return Judged::Done(vec![format!("{why} ({kind}, with {})", shown_values(of, &case.values))], compared),
@@ -299,7 +302,7 @@ pub fn judge(of: &Description, code: &[u8], cases: &[Case], on: &mut dyn Backend
 }
 
 /// Runs one case, and gives the tables that the kernel writes.
-fn once(of: &Description, how: &How, case: &Case, code: Prepared, on: &mut dyn Backend) -> Result<Tables, String> {
+fn once(of: &Description, how: &How, case: &Case, code: Prepared, is_joined: bool, on: &mut dyn Backend) -> Result<Tables, String> {
     let mut places = vec![];
     for name in &of.order {
         let table = &of.tables[name];
@@ -313,9 +316,15 @@ fn once(of: &Description, how: &How, case: &Case, code: Prepared, on: &mut dyn B
         on.write(memory, 0, &bytes).map_err(|x| format!("{name} cannot be written: {x:?}"))?;
         places.push((name, memory, inside.len(), bytes));
     }
+    let mut tables: Vec<(Memory, u64)> = places.iter().map(|x| (x.1, AROUND as u64)).collect();
+    let next = is_joined.then(|| {
+        let place = of.order.iter().position(|x| of.tables[x].way == Way::Give).expect("a kernel gives something");
+        After { place, tables: vec![tables.remove(place)], sizes: vec![] }
+    });
     let launch = Launch {
         code,
-        tables: places.iter().map(|x| (x.1, AROUND as u64)).collect(),
+        tables,
+        next,
         sizes: of.sizes.iter().map(|x| case.values[&x.0]).collect(),
         threads: Threads::Groups { first: [0; 3], count: how.groups_for(&case.values).expect("a small case") },
     };
@@ -353,7 +362,7 @@ pub struct Said {
 
 /// Every test that a kernel has to pass before it is given out: both parts of its description agree, the solver shows the
 /// description right for every size, and the code gives the results of the reference on the hardware.
-pub fn all_tests(name: &str, text: &str, code: &[u8], on: &mut dyn Backend, hardware: &(dyn Hardware + Sync)) -> Said {
+pub fn all_tests(name: &str, text: &str, code: &[u8], joined: Option<&[u8]>, on: &mut dyn Backend, hardware: &(dyn Hardware + Sync)) -> Said {
     let mut said = Said { faults: vec![], cases: 0, launches: 0, missing: None };
     let of = match Description::read(text, name) {
         Ok(x) => x,
@@ -367,9 +376,14 @@ pub fn all_tests(name: &str, text: &str, code: &[u8], on: &mut dyn Backend, hard
     said.cases = cases.len();
     // A kernel whose description is wrong could write anywhere.
     if said.faults.is_empty() {
-        match judge(&of, code, &cases, on, hardware) {
-            Judged::Lacks(what) => said.missing = Some(format!("this hardware lacks {what}")),
-            Judged::Done(faults, launches) => (said.faults, said.launches) = (faults, launches),
+        for (code, is_joined) in [(code, false)].into_iter().chain(joined.map(|x| (x, true))) {
+            match judge(&of, code, is_joined, &cases, on, hardware) {
+                Judged::Lacks(what) => said.missing = Some(format!("this hardware lacks {what}")),
+                Judged::Done(faults, launches) => {
+                    said.faults.extend(faults.into_iter().map(|x| if is_joined { format!("when something is joined to it: {x}") } else { x }));
+                    said.launches += launches;
+                }
+            }
         }
     } else {
         said.missing = Some("its description has faults".into());

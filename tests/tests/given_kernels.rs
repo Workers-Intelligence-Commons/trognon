@@ -21,6 +21,13 @@ fn folder(from: &Path, code: &str, to: PathBuf) -> PathBuf {
     fs::create_dir_all(&to).unwrap();
     fs::copy(from.join("description.toml"), to.join("description.toml")).unwrap();
     fs::copy(from.join(code), to.join("code").with_extension(Path::new(code).extension().unwrap())).unwrap();
+    // What the same author compiled to be joined, when they did.
+    let (stem, end) = code.split_once('.').unwrap();
+    let joined = if stem == "code" { "joined".into() } else { format!("{stem}_joined") };
+    let joined = from.join(format!("{joined}.{end}"));
+    if joined.exists() {
+        fs::copy(joined, to.join(format!("joined.{end}"))).unwrap();
+    }
     to
 }
 fn add(folder: &Path) -> (c_int, String) {
@@ -117,17 +124,23 @@ fn software_gives_its_own_kernels() {
         assert!(code == 1 && text.contains("no function named other_name_"), "{code} {text}");
     }
     // Each kernel with a mistake is refused, with the place where it is wrong.
-    let mistakes: Vec<String> = fs::read_dir(&kernel).unwrap().map(|x| x.unwrap().file_name().into_string().unwrap()).filter(|x| x.starts_with("mistake_") && x.ends_with(compiled(&kind))).collect();
+    let mistakes: Vec<String> = fs::read_dir(&kernel).unwrap().map(|x| x.unwrap().file_name().into_string().unwrap()).filter(|x| x.starts_with("mistake_") && !x.contains("_joined") && x.ends_with(compiled(&kind))).collect();
     assert!(!mistakes.is_empty());
     let mut unseen = vec![];
     for mistake in mistakes {
         let (code, text) = add(&folder(&kernel, &mistake, top.join(&mistake).join(name)));
         println!("{mistake}: {code} {text}{}", LOGS.lock().unwrap().drain(..).map(|x| format!("\n  {x}")).collect::<String>());
         if code == 0 {
-            unseen.push(mistake);
+            unseen.push(mistake.clone());
         } else {
             assert!(code == 1 && text.contains(" at [") && text.contains("the basic operations give"), "{text}");
         }
+        // The right code, when only the one to which something is joined has the mistake.
+        let half = folder(&kernel, &mistake, top.join(format!("{mistake}_joined")).join(name));
+        fs::copy(kernel.join(format!("code.{}", compiled(&kind))), half.join(format!("code.{}", compiled(&kind)))).unwrap();
+        let (code, text) = add(&half);
+        LOGS.lock().unwrap().clear();
+        assert!(code == 1 && text.contains("when something is joined to it") && text.contains(" at ["), "{mistake}: {code} {text}");
     }
     assert!(unseen.is_empty(), "these wrong kernels are accepted: {unseen:?}");
     assert_eq!(known(&product(&file)), before, "a refused kernel can serve");
@@ -140,7 +153,7 @@ fn software_gives_its_own_kernels() {
     assert_ne!(known(&text), before, "the kernel is not known:\n{text}");
     // The file names a kernel by its rank only, but no kernel of the project has as many settings as this one.
     let count = |name: &str, text: &str| settings(&Description::read(text, name).unwrap_or_else(|x| panic!("{x}"))).len();
-    let others = kernels_of(&kind).into_iter().map(|(name, text, _)| count(name, text)).max().unwrap_or(0);
+    let others = kernels_of(&kind).into_iter().map(|(name, text, ..)| count(name, text)).max().unwrap_or(0);
     let own = count(name.to_str().unwrap(), &fs::read_to_string(kernel.join("description.toml")).unwrap());
     assert!(others < own, "this test cannot tell its kernel from those of the project any more");
     let chosen = text.lines().filter(|x| x.starts_with("plan.kernel.")).filter_map(|x| x.split("settings ").nth(1)?.split([' ', ',']).next()?.parse().ok());

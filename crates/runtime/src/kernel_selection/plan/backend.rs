@@ -20,12 +20,15 @@ pub enum Threads {
     Groups { first: [u32; 3], count: [u32; 3] },
 }
 
-/// A code that a person wrote and compiled whole. It is given to the driver as it is (ADR 0061).
+/// A code that a person wrote and compiled whole. It is given to the driver as it is, unless something comes after it (ADR 0061).
 ///
 /// It receives the address of each table, in 64 bits, then each size, in 32 bits, in the order of its description. On Vulkan
 /// they are its push constants, its function is `main`, and its settings are the specialization constants from 0. On CUDA
 /// they are one structure, which ends with the first group in each of the three directions, and there is one function for
 /// each choice of the settings: the name of the kernel, then each value after a `_`.
+///
+/// When something comes `next`, the code is the one that its author compiled to be joined: it calls what comes next with the
+/// address that it receives in place of its result, a place in 32 bits and the number there.
 #[derive(Debug, Clone, Copy)]
 pub struct Kernel<'a> {
     pub name: &'a str,
@@ -39,6 +42,8 @@ pub struct Kernel<'a> {
     pub shared: u64,
     /// How many threads the hardware has to run as one, when the kernel needs it.
     pub together: Option<u32>,
+    /// What is calculated from each number that it gives.
+    pub next: Option<&'a Code>,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +53,17 @@ pub struct Launch {
     pub tables: Vec<(Memory, u64)>,
     pub sizes: Vec<u64>,
     pub threads: Threads,
+    /// What the code that comes after a kernel reads and writes.
+    pub next: Option<After>,
+}
+
+#[derive(Debug, Clone)]
+pub struct After {
+    /// The rank, among the tables of the kernel, of the result that it does not write. The kernel receives there the address of
+    /// what this code needs, and `tables` of the launch does not have it.
+    pub place: usize,
+    pub tables: Vec<(Memory, u64)>,
+    pub sizes: Vec<u64>,
 }
 
 /// A place that is outside of a table (ADR 0053).

@@ -5,8 +5,8 @@ use crate::kernel_selection::plan::backend::{Backend, Failure};
 use trognon_user_program::Format;
 use trognon_reference::limit::{Error, Hardware, What};
 
-/// A kernel of the project: its name, its description and its compiled code.
-type Own = (&'static str, &'static str, &'static [u8]);
+/// A kernel of the project: its name, its description, its compiled code, and the one to which something can be joined.
+pub type Own = (&'static str, &'static str, &'static [u8], Option<&'static [u8]>);
 
 pub struct Kind {
     pub name: &'static str,
@@ -14,8 +14,8 @@ pub struct Kind {
     /// The errors that the vendor announces.
     pub errors: &'static (dyn Hardware + Sync),
     pub kernels: &'static [Own],
-    /// The compiled code in the folder of a kernel. None when the kernel is not for this hardware.
-    pub code_in: fn(&Path) -> io::Result<Option<Vec<u8>>>,
+    /// This compiled code in the folder of a kernel, `code` or `joined`. None when it is not there for this hardware.
+    pub code_in: fn(&Path, &str) -> io::Result<Option<Vec<u8>>>,
 }
 
 macro_rules! kinds {

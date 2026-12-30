@@ -29,22 +29,31 @@ fn only_a_right_kernel_is_accepted() {
     for (kernel_name, (mut on, hardware)) in ["matrix_product", "sum_of_shared_rows"].into_iter().flat_map(|x| machines().into_iter().map(move |y| (x, y))) {
         let kind = on.facts().iter().find(|x| x.0 == "gpu.interface").unwrap().1.clone();
         let Some((folder, read, cases)) = kernel(&kind, kernel_name) else { continue };
-        let mut judged = |name: &str| judge(&read, &std::fs::read(format!("{folder}/{name}.{}", compiled(&kind))).unwrap(), &cases, &mut *on, hardware);
-        match judged("code") {
-            Judged::Lacks(what) => {
-                say(&format!("NOT TESTED: {kernel_name} on {kind}, because this hardware lacks {what}"));
-                continue;
+        let mut judged = |name: &str, is_joined: bool| judge(&read, &std::fs::read(format!("{folder}/{name}.{}", compiled(&kind))).unwrap(), is_joined, &cases, &mut *on, hardware);
+        let mut is_lacking = false;
+        for (name, is_joined) in [("code", false), ("joined", true)] {
+            match judged(name, is_joined) {
+                Judged::Lacks(what) => {
+                    say(&format!("NOT TESTED: {kernel_name} on {kind}, because this hardware lacks {what}"));
+                    is_lacking = true;
+                    break;
+                }
+                Judged::Done(faults, compared) => {
+                    assert!(faults.is_empty() && compared > cases.len(), "{name}:\n{}", faults.join("\n"));
+                    println!("{compared} launches of the right kernel are right, joined: {is_joined}");
+                }
             }
-            Judged::Done(faults, compared) => {
-                assert!(faults.is_empty() && compared > cases.len(), "\n{}", faults.join("\n"));
-                println!("{compared} launches of the right kernel are right");
-            }
+        }
+        if is_lacking {
+            continue;
         }
         for (k, line) in std::fs::read_to_string(format!("{folder}/mistakes.txt")).unwrap().lines().enumerate() {
             let mistake = line.split(" | ").next().unwrap();
-            let Judged::Done(faults, _) = judged(&format!("mistake_{k}")) else { unreachable!("the right one ran") };
-            println!("{mistake}:\n  {}", faults.join("\n  "));
-            assert!(!faults.is_empty(), "not seen: {mistake}");
+            for (end, is_joined) in [("", false), ("_joined", true)] {
+                let Judged::Done(faults, _) = judged(&format!("mistake_{k}{end}"), is_joined) else { unreachable!("the right one ran") };
+                println!("{mistake}, joined: {is_joined}:\n  {}", faults.join("\n  "));
+                assert!(!faults.is_empty(), "not seen, joined: {is_joined}: {mistake}");
+            }
         }
     }
 }
@@ -55,8 +64,8 @@ fn every_kernel_of_the_project_is_right() {
     let mut faults = vec![];
     for (mut on, hardware) in machines() {
         let kind = on.facts().iter().find(|x| x.0 == "gpu.interface").unwrap().1.clone();
-        for (name, text, code) in kernels_of(&kind) {
-            let said: Said = all_tests(name, text, code, &mut *on, hardware);
+        for (name, text, code, joined) in kernels_of(&kind) {
+            let said: Said = all_tests(name, text, code, *joined, &mut *on, hardware);
             if let Some(why) = said.missing {
                 say(&format!("NOT TESTED: the code of a kernel, {kind}/{name}, because {why}"));
             }

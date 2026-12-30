@@ -5,7 +5,7 @@ use crate::kernel_selection::plan::{cases::encoded, kernels::{Compiled, MOST}};
 use std::{collections::HashSet, sync::Arc};
 use crate::kernel_selection::assembler::{
     description::{Values, Way, value},
-    parts::{self, Does, Item, Kernels, Parts, Placed, Store},
+    parts::{self, Does, Item, Kernels, Part, Parts, Placed, Store},
 };
 use crate::kernel_selection::ir::{
     guide::Guide,
@@ -105,7 +105,7 @@ impl Sequential {
         let x = place::Placed { sizes: what.sizes.values().map(itself).collect(), tables: what.tables.values().map(itself).collect(), from: Default::default(), same: vec![], at_least: vec![], orders: vec![] };
         let wish = Wish { made: Made::Whole(result.all), value: result.value, along: result.along.clone() };
         let Some((placed, used)) = whole(&self.program, &wish, kernel, &x) else { return false };
-        (self.placed, self.used, self.written) = (vec![placed], vec![used], Written::default());
+        (self.placed, self.used, self.written, self.is_alone) = (vec![placed], vec![used], Written::default(), true);
         true
     }
 
@@ -146,13 +146,21 @@ impl Sequential {
     pub(super) fn unfit(&self, plan: &Plan, room: &Room, given: &Given) -> Result<Option<usize>, Stop> {
         for item in &plan.items {
             if let Item::Part(part) = item
-                && let Does::Kernel { rank, setting } = part.does
-                && self.values_of(rank, setting, room, given)?.is_none()
+                && let Does::Kernel { rank, .. } = part.does
+                && !self.serves(part, room, given)?
             {
                 return Ok(Some(rank));
             }
         }
         Ok(None)
+    }
+
+    /// Whether what makes this part can do it for these sizes.
+    pub(super) fn serves(&self, part: &Part, room: &Room, given: &Given) -> Result<bool, Stop> {
+        let Does::Kernel { rank, setting, next } = &part.does else { return Ok(true) };
+        // A kernel says a place in 32 bits to what comes next.
+        let is_said = next.is_none() || self.size_of(&Table::Made(self.placed[*rank].gives.clone()), room, given)?.0 <= u32::MAX as u64 + 1;
+        Ok(is_said && self.values_of(*rank, *setting, room, given)?.is_some())
     }
 
     /// What the description of this kernel says for the sizes of this run. None when it cannot do them.

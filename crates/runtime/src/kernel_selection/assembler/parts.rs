@@ -1,5 +1,6 @@
 //! Cuts a program into parts, each one a table that threads fill with the basic operations (ADR 0058).
 
+use crate::kernel_selection::assembler::after::Joined;
 use crate::kernel_selection::assembler::long::below;
 use crate::kernel_selection::assembler::{Code, write::Writer};
 use std::{
@@ -102,7 +103,18 @@ pub enum Does {
     /// Pieces of the base.
     Code(Code),
     /// The kernel with this rank in [`Kernels`], with this choice of its settings.
-    Kernel { rank: usize, setting: u32 },
+    Kernel { rank: usize, setting: u32, next: Option<Next> },
+}
+
+/// What comes after a kernel, for each number that it gives.
+#[derive(Debug, Clone)]
+pub struct Next {
+    pub code: Arc<Code>,
+    /// Which one of its tables the kernel does not write any more.
+    pub place: usize,
+    /// How many tables and sizes of the part are for the kernel. Those of this code follow them.
+    pub tables: usize,
+    pub sizes: usize,
 }
 
 /// A kernel that can make a table of the program.
@@ -133,7 +145,7 @@ impl Placed {
     pub fn part(&self, rank: usize, setting: u32) -> Part {
         let made = self.gives.in_order(self.order.clone());
         let tables = self.tables.iter().map(|x| if matches!(x, Table::Made(x) if *x == self.gives) { Table::Made(made.clone()) } else { x.clone() }).collect();
-        Part { makes: made, does: Does::Kernel { rank, setting }, tables, sizes: self.sizes.clone(), threads: vec![] }
+        Part { makes: made, does: Does::Kernel { rank, setting, next: None }, tables, sizes: self.sizes.clone(), threads: vec![] }
     }
 }
 
@@ -146,6 +158,17 @@ pub struct Part {
     pub sizes: Vec<Extent>,
     /// One thread for each place along these directions. The description of a kernel says it for a kernel.
     pub threads: Vec<Extent>,
+}
+
+impl Part {
+    /// The tables that are there for the kernel, when one makes this part.
+    pub fn of_kernel(&self) -> &[Table] {
+        match &self.does {
+            Does::Kernel { next: Some(next), .. } => &self.tables[..next.tables],
+            Does::Kernel { .. } => &self.tables,
+            Does::Code(_) => &[],
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -180,6 +203,7 @@ pub struct Written {
     can_fail: Option<Arc<Vec<bool>>>,
     is_inside_when: Option<Arc<Vec<Option<Vec<(Id, bool)>>>>>,
     all: HashMap<Made, Vec<Arc<Piece>>>,
+    pub joined: Joined,
     /// The values that have a table of their own only because a code would be too long without it.
     pub cuts: HashSet<Id>,
     /// The most values that the threads of a code can hold. A longer one is not written. None when all are.
@@ -189,6 +213,7 @@ pub struct Written {
 impl Written {
     pub fn forget(&mut self) {
         self.all.clear();
+        self.joined.clear();
     }
 }
 

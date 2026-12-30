@@ -4,7 +4,7 @@ use crate::public_api::{
     compare::{Compared, compare},
     error::{Code, Error, Held},
     file::path_of,
-    hardware::{KINDS, Kind},
+    hardware::{KINDS, Kind, Own},
     log,
 };
 use std::{
@@ -20,8 +20,8 @@ type All = Vec<(&'static str, Arc<Compiled>)>;
 
 static KERNELS: LazyLock<Mutex<All>> = LazyLock::new(|| {
     let own = KINDS.iter().flat_map(|kind| kind.kernels.iter().map(move |x| (kind, x)));
-    let read = |(kind, (name, text, code)): (&'static Kind, &(&'static str, &'static str, &'static [u8]))| match Compiled::new(name, text, Cow::Borrowed(code)) {
-        Ok(x) => Some((kind.name, Arc::new(x))),
+    let read = |(kind, (name, text, code, joined)): (&'static Kind, &'static Own)| match Compiled::new(name, text, Cow::Borrowed(code)) {
+        Ok(x) => Some((kind.name, Arc::new(x.with_joined(joined.map(Cow::Borrowed))))),
         Err(why) => {
             log::say(log::WARNING, || format!("Trognon has a mistake: its kernel {name} is not used, because {why}"));
             None
@@ -67,9 +67,11 @@ fn add(folder: &Path) -> Result<(), String> {
     let name = whole.file_name().unwrap_or_default().to_string_lossy();
     let mut is_empty = true;
     for kind in KINDS {
-        let Some(code) = (kind.code_in)(folder).map_err(|x| format!("{shown}: its code cannot be read: {x}"))? else { continue };
+        let read = |name: &str| (kind.code_in)(folder, name).map_err(|x| format!("{shown}: its code cannot be read: {x}"));
+        let Some(code) = read("code")? else { continue };
+        let joined = read("joined")?.map(Cow::Owned);
         is_empty = false;
-        let kernel = Arc::new(Compiled::new(&name, &text, Cow::Owned(code)).map_err(|x| format!("{shown}: {x}"))?);
+        let kernel = Arc::new(Compiled::new(&name, &text, Cow::Owned(code)).map_err(|x| format!("{shown}: {x}"))?.with_joined(joined));
         if locked(&KERNELS).iter().any(|x| x.0 == kind.name && x.1.content == kernel.content) {
             continue;
         }

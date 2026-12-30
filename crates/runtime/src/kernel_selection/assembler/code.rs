@@ -75,6 +75,8 @@ pub struct Code {
     pub lines: Vec<Line>,
     /// Whether naturals have 64 bits. This is slower, so it serves only when 32 bits are not enough.
     pub is_large: bool,
+    /// For what comes after a kernel: the place that the kernel gives and the number that it has there. Nobody calls `thread` then.
+    pub given: Option<[Var; 2]>,
 }
 
 impl Code {
