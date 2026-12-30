@@ -340,9 +340,20 @@ fn on_all_cores<T: Sync, R: Send>(all: &[T], with: impl Fn(&T) -> R + Sync) -> V
     found.into_iter().map(|x| x.1).collect()
 }
 
+/// Whether indices and sizes alone say this place, without a number that a table holds.
+fn is_counted(p: &trognon_program::Program, id: Id) -> bool {
+    match p.step(id) {
+        Step::Index { .. } | Step::Number(_) | Step::AtMost(_) => true,
+        Step::One(..) | Step::Two(..) => p.step(id).uses().into_iter().all(|x| is_counted(p, x)),
+        _ => false,
+    }
+}
+
 /// This kernel there, when it reads inside of its tables whatever the program is given. What a table of the kernel is made of
-/// is checked when the base makes it. The other places that the program reads are those of the kernel, and they stay inside
-/// as long as the whole numbers in a table of the kernel are not too large, so this table gets a limit.
+/// is checked when the base makes it. The other places that the program reads are those of the kernel. When indices and sizes
+/// say them, they are inside for all the sizes that the kernel accepts, and the plan compares these with the table before each
+/// run. The others stay inside as long as the whole numbers in a table of the kernel are not too large, so this table gets a
+/// limit.
 fn guarded(p: &trognon_program::Program, is_always_inside: &[bool], value: Id, mut x: place::Placed, more: &mut More) -> Option<place::Placed> {
     let (mut left, mut seen, mut risky, mut met) = (vec![value], HashSet::new(), vec![], vec![]);
     while let Some(id) = left.pop() {
@@ -353,10 +364,19 @@ fn guarded(p: &trognon_program::Program, is_always_inside: &[bool], value: Id, m
             met.push((*table, id));
             continue;
         }
-        if let (Step::At { table, places }, false) = (p.step(id), is_always_inside[id.at()]) {
-            for (place, size) in places.iter().zip(&p.known(*table).sizes) {
-                let trognon_program::Size::Of(size) = size else { return None };
-                risky.push((*place, *size));
+        // The kernel reads this table where it is. What the table is made of is checked when it is made.
+        let as_it_is = |table: &Id| x.tables.iter().any(|(mine, there)| there == table && !x.from.contains_key(mine));
+        if let Step::At { table, places } = p.step(id) {
+            let is_read = as_it_is(table);
+            if !is_always_inside[id.at()] && !(is_read && places.iter().all(|x| is_counted(p, *x))) {
+                for (place, size) in places.iter().zip(&p.known(*table).sizes) {
+                    let trognon_program::Size::Of(size) = size else { return None };
+                    risky.push((*place, *size));
+                }
+            }
+            if is_read {
+                left.extend(places);
+                continue;
             }
         }
         if !p.is_along_runs(id) {

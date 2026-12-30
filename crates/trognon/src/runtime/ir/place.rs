@@ -564,12 +564,17 @@ impl<'a> Search<'a> {
                 tables.insert(Id(table), there);
                 continue;
             }
-            if !matches!(p.step(there), Step::Given { .. } | Step::Constant { .. }) {
+            // A table that the program makes for each value of an index around it is never there as a whole.
+            if !p.known(there).free.is_empty() {
                 return None;
             }
-            for (mine, size) in sizes.iter().zip(&p.known(there).sizes) {
-                let Size::Of(size) = size else { return None };
-                known.is(of.length(*mine), *size);
+            for (k, (mine, size)) in sizes.iter().zip(&p.known(there).sizes).enumerate() {
+                match size {
+                    Size::Of(size) => known.is(of.length(*mine), *size),
+                    // What the kernel calculates says how many rows it reads. The plan refuses it when the table has fewer.
+                    Size::Endless if k == 0 => {}
+                    Size::Endless => return None,
+                }
             }
             tables.insert(Id(table), there);
         }

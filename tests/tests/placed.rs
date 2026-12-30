@@ -6,7 +6,7 @@ use trognon::runtime::plan::{
     kernels::Compiled,
     sequential::{Choice, Given, Sequential, Stop, Ways},
 };
-use trognon_program::{Format, Id, Program, Set, Step, Two, Writing};
+use trognon_program::{Format, Id, One, Program, Set, Step, Two, Writing};
 use trognon_reference::run::Reference;
 use trognon_tests::{
     compiled,
@@ -16,6 +16,8 @@ use trognon_tests::{
     products::{PRODUCTS, end, product, sum, times},
     say,
 };
+
+const REAL: Set = Set::Real(Format::Real32);
 
 /// The kernels of the tests for this kind of hardware.
 fn kernels(kind: &str) -> Vec<Arc<Compiled>> {
@@ -78,6 +80,68 @@ fn a_kernel_gives_the_right_results_wherever_it_is_put() {
                 judge(&format!("run {run}"), &machine.run(&here, &[wanted]).unwrap());
             }
             println!("{name}: {ran} plans with a kernel are right, and Trognon takes {:?}", machine.taken().iter().filter(|x| x.1 > 0).collect::<Vec<_>>());
+        }
+    }
+}
+
+/// y(h, i) = x(h, i) times the sum over the rows kept so far of row(r, h / 2, i), where each run adds rows to those that it keeps.
+/// The kernel reads them where they are. When `is_late`, the sum also takes the row after them, where nothing is written, so it is 0 there.
+fn with_kept_rows(is_late: bool) -> (Program, Id, [Id; 4]) {
+    let mut w = Writing::new();
+    let tokens = w.at_most(8);
+    let (heads, kept, width, zero, one, two) = (w.number(4.0), w.number(2.0), w.number(70.0), w.number(0.0), w.number(1.0), w.number(2.0));
+    let (x, new) = (w.given(REAL, &[heads, width]), w.given(REAL, &[tokens, kept, width]));
+    let (runs, more_runs) = (w.runs(), w.runs());
+    let (run, other_run) = (w.within(runs), w.within(more_runs));
+    let seen = w.before(run, zero);
+    let all = w.two(Two::Add, seen, tokens);
+    w.next(seen, all);
+    let t = w.within(tokens);
+    let place = w.two(Two::Add, seen, t);
+    let places = w.for_all(place, &[t]);
+    let old = w.before(other_run, zero);
+    let rows = w.replace(old, new, &[places]);
+    w.next(old, rows);
+    let count = if is_late { w.two(Two::Add, all, one) } else { all };
+    let [h, i, r] = [heads, width, count].map(|x| w.within(x));
+    let shared = w.two(Two::Divide, h, two);
+    let shared = w.one(One::Floor, shared);
+    let value = sum(&mut w, r, |w| {
+        let (a, b) = (w.read(x, &[h, i]), w.read(rows, &[r, shared, i]));
+        times(w, a, b)
+    });
+    let wanted = w.for_all(value, &[h, i]);
+    (w.end().unwrap_or_else(|x| panic!("{x:?}")), wanted, [tokens, x, new, rows])
+}
+
+/// The rows that a program keeps from run to run are not copied for a kernel that can read them where they are. A sum that goes
+/// farther than these rows is right too, because the kernel would read outside of the table and is not used.
+#[test]
+fn a_kernel_reads_the_rows_that_a_program_keeps() {
+    let bytes = |x: &[f32]| x.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    for is_late in [false, true] {
+        for (on, _) in machines() {
+            let kind = on.facts().iter().find(|x| x.0 == "gpu.interface").unwrap().1.clone();
+            let kernels: Vec<_> = kernels(&kind).into_iter().filter(|x| x.known.of.kernel == "sum_of_shared_rows").collect();
+            if kernels.is_empty() {
+                say(&format!("NOT TESTED: a kernel that reads kept rows on {kind}, because the tests have no kernel for it"));
+                continue;
+            }
+            let (p, wanted, [tokens, x, new, rows]) = with_kept_rows(is_late);
+            let mut machine = Sequential::new(p.clone(), on, LONGEST, &HashMap::new()).unwrap();
+            machine.use_kernels(&kernels);
+            assert!(!machine.kernels_that_read(rows).is_empty(), "{kind}: the rows are copied for the kernel");
+            // Small whole numbers, so the right result is exact.
+            let mine: Vec<f32> = (0..4 * 70).map(|k| (k % 5) as f32 - 2.0).collect();
+            let (mut there, mut seen) = (vec![], 0);
+            for count in [3, 1, 8, 1] {
+                let added: Vec<f32> = (0..count * 2 * 70).map(|k| ((k + seen * 7) % 11) as f32 - 5.0).collect();
+                there.extend_from_slice(&added);
+                seen += count;
+                let given = Given { sizes: [(tokens, count as u32)].into(), tables: [(x, bytes(&mine)), (new, bytes(&added))].into() };
+                let right: Vec<f64> = (0..4 * 70).map(|k| (0..seen).map(|r| (mine[k] * there[(r * 2 + k / 70 / 2) * 70 + k % 70]) as f64).sum()).collect();
+                assert_eq!(numbers(&p, wanted, &machine.run(&given, &[wanted]).unwrap()[0]), right, "{kind}: after {seen} rows, is late {is_late}");
+            }
         }
     }
 }

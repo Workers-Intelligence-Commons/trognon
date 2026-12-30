@@ -1,6 +1,6 @@
 //! Parts that do not need each other are sent to the hardware together, and the others are not (ADR 0063).
 
-use std::{collections::HashMap, sync::atomic::Ordering};
+use std::{collections::HashMap, sync::atomic::Ordering, time::Duration};
 use trognon::runtime::plan::{backend::Backend, sequential::{Given, Sequential}};
 use trognon_program::{Format, Id, Program, Set, Two, Writing};
 use trognon_tests::{author::numbers, machines, timed::Timed};
@@ -9,12 +9,12 @@ const COUNT: usize = 1000;
 const RUNS: usize = 5;
 
 /// Runs it several times, because the first run is what says how long each part takes. Gives how many times several parts
-/// were sent at once, on each hardware.
+/// were sent at once, on each hardware. The machine counts as one without a limit, because a part that took long once, on a busy
+/// machine, would cut the next run in more pieces (ADR 0064).
 fn sent_together(p: &Program, wanted: &[Id], right: impl Fn(usize, usize) -> f64) -> Vec<usize> {
     let mut all = vec![];
     for (on, _) in machines() {
-        let longest = on.longest();
-        let mut machine = Sequential::new(p.clone(), on, longest, &HashMap::new()).unwrap();
+        let mut machine = Sequential::new(p.clone(), on, Duration::MAX, &HashMap::new()).unwrap();
         for run in 0..RUNS {
             let found = machine.run(&Given::default(), wanted).unwrap();
             for (k, (&id, bytes)) in wanted.iter().zip(&found).enumerate() {
@@ -88,7 +88,7 @@ fn a_piece_that_is_sent_early_still_runs_after_the_one_it_needs() {
         machine.run(&Given::default(), &wanted).unwrap();
         times.lock().unwrap().clear();
         machine.run(&Given::default(), &wanted).unwrap();
-        let all: std::time::Duration = times.lock().unwrap().iter().sum();
+        let all: Duration = times.lock().unwrap().iter().sum();
         drop(machine);
         // A piece takes half of the limit at most, so there are at least four.
         let (on, _) = Timed::new(take());

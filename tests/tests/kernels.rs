@@ -10,14 +10,14 @@ use trognon_tests::{
 /// Where the kernels of the tests are, once compiled.
 const FOLDER: &str = concat!(env!("OUT_DIR"), "/kernels");
 
-/// The kernel of the tests that this hardware has, with the cases where both parts of its description agree.
-fn kernel(kind: &str) -> Option<(String, Description, Vec<Case>)> {
-    let folder = format!("{FOLDER}/{kind}/matrix_product");
+/// This kernel of the tests for this hardware, with the cases where both parts of its description agree.
+fn kernel(kind: &str, name: &str) -> Option<(String, Description, Vec<Case>)> {
+    let folder = format!("{FOLDER}/{kind}/{name}");
     let Ok(text) = std::fs::read_to_string(format!("{folder}/description.toml")) else {
-        say(&format!("NOT TESTED: the kernels of the tests on {kind}, because nobody wrote one for it"));
+        say(&format!("NOT TESTED: {name} of the tests on {kind}, because nobody wrote it for this hardware"));
         return None;
     };
-    let read = Description::read(&text, "matrix_product").unwrap_or_else(|x| panic!("{x}"));
+    let read = Description::read(&text, name).unwrap_or_else(|x| panic!("{x}"));
     let Agreed { faults, cases } = agree(&read, 0, Reaching::Usual);
     assert!(faults.is_empty(), "{}", faults.join("\n"));
     Some((folder, read, cases))
@@ -26,13 +26,13 @@ fn kernel(kind: &str) -> Option<(String, Description, Vec<Case>)> {
 /// The right code is accepted, and the same code with one mistake is refused, each time.
 #[test]
 fn only_a_right_kernel_is_accepted() {
-    for (mut on, hardware) in machines() {
+    for (kernel_name, (mut on, hardware)) in ["matrix_product", "sum_of_shared_rows"].into_iter().flat_map(|x| machines().into_iter().map(move |y| (x, y))) {
         let kind = on.facts().iter().find(|x| x.0 == "gpu.interface").unwrap().1.clone();
-        let Some((folder, read, cases)) = kernel(&kind) else { continue };
+        let Some((folder, read, cases)) = kernel(&kind, kernel_name) else { continue };
         let mut judged = |name: &str| judge(&read, &std::fs::read(format!("{folder}/{name}.{}", compiled(&kind))).unwrap(), &cases, &mut *on, hardware);
         match judged("code") {
             Judged::Lacks(what) => {
-                say(&format!("NOT TESTED: matrix_product on {kind}, because this hardware lacks {what}"));
+                say(&format!("NOT TESTED: {kernel_name} on {kind}, because this hardware lacks {what}"));
                 continue;
             }
             Judged::Done(faults, compared) => {

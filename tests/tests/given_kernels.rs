@@ -80,11 +80,12 @@ fn software_gives_its_own_kernels() {
     let Some((on, _)) = machines().into_iter().next() else { return };
     let kind = on.facts().iter().find(|x| x.0 == "gpu.interface").unwrap().1.clone();
     drop(on);
-    let folders = Path::new(env!("OUT_DIR")).join("kernels").join(&kind);
-    let Some(kernel) = fs::read_dir(&folders).ok().and_then(|mut x| Some(x.next()?.unwrap().path())) else {
+    // The program of this test is a matrix product, so it needs this kernel among those of the tests.
+    let kernel = Path::new(env!("OUT_DIR")).join("kernels").join(&kind).join("matrix_product");
+    if !kernel.is_dir() {
         say(&format!("NOT TESTED: a kernel given by software on {kind}, because the tests have no kernel for it"));
         return;
-    };
+    }
     unsafe { trognon_callback_for_logs(2, Some(log), null_mut()) };
     let top = std::env::temp_dir().join(format!("trognon-given-{}", std::process::id()));
     let name = kernel.file_name().unwrap();
