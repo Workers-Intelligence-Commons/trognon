@@ -7,7 +7,7 @@ use trognon::runtime::assembler::{
 };
 use trognon::runtime::ir::{
     guide::Guide,
-    place::{Asked, More, Placed, Search, Wanted},
+    place::{More, Placed, Search, Wanted},
     rules::rules,
 };
 use trognon::runtime::plan::kernels::{Known, MOST};
@@ -972,10 +972,9 @@ fn minus_infinity_is_found_however_it_is_written() {
     assert_eq!(count(|w| w.number(f64::MIN)), 0, "it is a finite number");
 }
 
-/// Two values that are written the same way with other tables get the same places from one search as from one search each. The
-/// reference judges those that hold.
+/// Two values that are written the same way with other tables get as many places, and the reference judges them.
 #[test]
-fn a_search_serves_for_every_value_that_is_written_alike() {
+fn values_that_are_written_alike_get_right_places() {
     let kernels = [known("matrix_product"), Known::new(Description::read(CHOSEN_ROWS, "chosen_rows").unwrap_or_else(|x| panic!("{x}"))).unwrap_or_else(|x| panic!("{x}"))];
     let mut carried = 0;
     for (is_calculated, streams, is_apart) in [(false, 1.0, false), (true, 1.0, false), (false, 3.0, false), (true, 3.0, false), (true, 1.0, true), (true, 3.0, true)] {
@@ -1014,26 +1013,23 @@ fn a_search_serves_for_every_value_that_is_written_alike() {
         fn of(x: &(Id, [Id; 2])) -> Vec<Wanted<'_>> {
             vec![Wanted { value: x.0, along: &x.1, has_any_order: false }]
         }
-        let [mine, theirs] = [&first, &second].map(|x| Asked::new(&p, &of(x), reach).key(&p, &of(x)));
-        assert!(mine.said == theirs.said, "{is_calculated} {streams} {is_apart}: they are not written alike");
-        let mut search = Search::new(&p, of(&first), &rules(), reach);
-        let mut fresh = Search::new(&p, of(&second), &rules(), reach);
-        // Each one adds its tables to the same program, so the same tables get the same numbers.
-        let (mut more, mut other) = (More::new(&p), More::new(&p));
-        let guides = || kernels.iter().flat_map(|kernel| kernel.guides.iter().map(move |guide| (kernel, guide)));
-        let fits: Vec<_> = guides().map(|x| search.fits(x.1)).collect();
-        let search = search.alike(of(&second), Asked::new(&p, &of(&second), reach), &mine, &theirs).expect("the graph has a value that is written this way");
-        let mut found = vec![];
-        for ((kernel, guide), fits) in guides().zip(fits) {
-            let right = kernel.with(|of| fresh.places(of, guide, &mut other));
-            let there = kernel.with(|of| search.places_of(fits, of, guide, &mut more));
-            assert_eq!(there, right, "{} {is_calculated} {streams} {is_apart}", kernel.of.kernel);
-            found.extend(there.into_iter().map(|x| (kernel, x)));
-        }
+        let mut more = More::new(&p);
+        let [mine, theirs] = [&first, &second].map(|value| {
+            let mut search = Search::new(&p, of(value), &rules(), reach);
+            let mut found = vec![];
+            for kernel in &kernels {
+                for guide in &kernel.guides {
+                    found.extend(kernel.with(|of| search.places(of, guide, &mut more)).into_iter().map(|x| (value, kernel, x)));
+                }
+            }
+            found
+        });
+        assert_eq!(mine.len(), theirs.len(), "{is_calculated} {streams} {is_apart}");
+        let found: Vec<_> = mine.into_iter().chain(theirs).collect();
         let p = more.writing.end().unwrap_or_else(|x| panic!("{x:?}"));
         let number = |id: Id| parts::size(&p, id, &Default::default()).expect("every size is a number");
-        for (kernel, x) in found.iter().filter(|x| x.1.same.iter().all(|(a, b)| number(*a) == number(*b))) {
-            judge(kernel, &p, &[(second.0, &second.1)], x);
+        for (value, kernel, x) in found.iter().filter(|x| x.2.same.iter().all(|(a, b)| number(*a) == number(*b))) {
+            judge(kernel, &p, &[(value.0, &value.1)], x);
             carried += 1;
         }
     }

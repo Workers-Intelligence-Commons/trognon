@@ -97,7 +97,7 @@ impl Backend for Invented {
         };
         let times: Vec<Duration> = stages.iter().map(|x| x.iter().map(time).sum()).collect();
         *self.spent.lock().unwrap() += times.iter().sum::<Duration>();
-        Ok(Done { times, ends: vec![], outside: None, is_finished: true })
+        Ok(Done { times, outside: None, is_finished: true })
     }
 }
 

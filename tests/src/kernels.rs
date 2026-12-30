@@ -1,4 +1,4 @@
-//! The tests of a kernel (ADR 0066). They read its description and choose the sizes by themselves, so they serve for any
+//! The tests of a kernel (ADR 0073). They read its description and choose the sizes by themselves, so they serve for any
 //! kernel.
 
 use crate::{
@@ -235,7 +235,7 @@ const STOPS: &str = "the kernel does not run";
 const AROUND: usize = 256;
 const MARK: u8 = 0xA5;
 
-/// Runs the code of a kernel for these cases, then for the frozen ones, and compares it with the reference (ADR 0066). One
+/// Runs the code of a kernel for these cases, then for the frozen ones, and compares it with the reference (ADR 0073). One
 /// launch at a time goes to the hardware.
 pub fn judge(of: &Description, code: &[u8], cases: &[Case], on: &mut dyn Backend, hardware: &(dyn Hardware + Sync)) -> Judged {
     let what = of.what(u32::MAX).expect("the description was read");

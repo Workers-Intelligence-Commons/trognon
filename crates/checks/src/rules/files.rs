@@ -38,7 +38,7 @@ pub fn each_language_is_in_its_place(project: &Project) -> Outcome {
     Outcome::of(faults.collect())
 }
 
-/// Nothing outside the folder of a kernel can name it (ADR 0059).
+/// Nothing outside the folder of a kernel can name it (ADR 0072).
 pub fn no_kernel_is_named_outside_its_folder(project: &Project) -> Outcome {
     let mut faults = vec![];
     for (name, folder) in project.kernels() {

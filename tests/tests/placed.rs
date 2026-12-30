@@ -85,8 +85,8 @@ fn a_kernel_gives_the_right_results_wherever_it_is_put() {
 }
 
 /// y(h, i) = x(h, i) times the sum over the rows kept so far of row(r, h / 2, i), where each run adds rows to those that it keeps.
-/// The kernel reads them where they are. When `is_late`, the sum also takes the row after them, where nothing is written, so it is 0 there.
-fn with_kept_rows(is_late: bool) -> (Program, Id, [Id; 4]) {
+/// When `is_late`, the sum also takes the row after them, where nothing is written, so it is 0 there.
+fn with_kept_rows(is_late: bool) -> (Program, Id, [Id; 3]) {
     let mut w = Writing::new();
     let tokens = w.at_most(8);
     let (heads, kept, width, zero, one, two) = (w.number(4.0), w.number(2.0), w.number(70.0), w.number(0.0), w.number(1.0), w.number(2.0));
@@ -111,13 +111,12 @@ fn with_kept_rows(is_late: bool) -> (Program, Id, [Id; 4]) {
         times(w, a, b)
     });
     let wanted = w.for_all(value, &[h, i]);
-    (w.end().unwrap_or_else(|x| panic!("{x:?}")), wanted, [tokens, x, new, rows])
+    (w.end().unwrap_or_else(|x| panic!("{x:?}")), wanted, [tokens, x, new])
 }
 
-/// The rows that a program keeps from run to run are not copied for a kernel that can read them where they are. A sum that goes
-/// farther than these rows is right too, because the kernel would read outside of the table and is not used.
+/// The sum over the rows that a program keeps from run to run is right, also when it goes farther than these rows.
 #[test]
-fn a_kernel_reads_the_rows_that_a_program_keeps() {
+fn a_sum_over_the_rows_that_a_program_keeps_is_right() {
     let bytes = |x: &[f32]| x.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
     for is_late in [false, true] {
         for (on, _) in machines() {
@@ -127,10 +126,9 @@ fn a_kernel_reads_the_rows_that_a_program_keeps() {
                 say(&format!("NOT TESTED: a kernel that reads kept rows on {kind}, because the tests have no kernel for it"));
                 continue;
             }
-            let (p, wanted, [tokens, x, new, rows]) = with_kept_rows(is_late);
+            let (p, wanted, [tokens, x, new]) = with_kept_rows(is_late);
             let mut machine = Sequential::new(p.clone(), on, LONGEST, &HashMap::new()).unwrap();
             machine.use_kernels(&kernels);
-            assert!(!machine.kernels_that_read(rows).is_empty(), "{kind}: the rows are copied for the kernel");
             // Small whole numbers, so the right result is exact.
             let mine: Vec<f32> = (0..4 * 70).map(|k| (k % 5) as f32 - 2.0).collect();
             let (mut there, mut seen) = (vec![], 0);

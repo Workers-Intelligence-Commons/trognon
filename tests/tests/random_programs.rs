@@ -1,5 +1,5 @@
 //! Random programs. Each one that Trognon accepts has to run with the basic operations alone, and to give what the
-//! reference gives (ADR 0053, ADR 0058, ADR 0066).
+//! reference gives (ADR 0053, ADR 0058, ADR 0073).
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use trognon::runtime::assembler::parts::{Kernels, Made, Parts, Written};

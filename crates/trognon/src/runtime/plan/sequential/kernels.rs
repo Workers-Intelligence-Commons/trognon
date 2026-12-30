@@ -1,17 +1,15 @@
 //! Puts the kernels in the program, and says whether one serves for the sizes of a run.
 
-use super::{Ends, Extent, Given, Made, Plan, Room, Sequential, Stop, Table, first_choice};
+use super::{Extent, Given, Made, Plan, Room, Sequential, Stop, Table, Written, first_choice};
 use crate::runtime::plan::{cases::encoded, kernels::{Compiled, MOST}};
-use std::{cell::RefCell, collections::{HashMap, HashSet}, hash::{Hash, Hasher}, sync::Arc};
+use std::{collections::HashSet, sync::Arc};
 use crate::runtime::assembler::{
     description::{Values, Way, value},
     parts::{self, Does, Item, Kernels, Parts, Placed, Store},
 };
 use crate::runtime::ir::{
-    graph::Rule,
-    guide::{Fit, Guide},
-    maths::Reach,
-    place::{self, Asked, More, Search, Wanted},
+    guide::Guide,
+    place::{self, More, Search, Wanted},
     rules::rules,
 };
 use trognon_program::{Id, Set, Step};
@@ -25,11 +23,7 @@ pub(super) struct Used {
     same: usize,
     /// Each table whose numbers say how far the kernel goes, and the size that they never go over.
     pub at_least: Vec<(Table, String)>,
-    /// What the description said the last time. Most runs have the same sizes as the one before.
-    last: RefCell<Option<(Asking, Option<Arc<Accepted>>)>>,
 }
-/// The setting of a kernel and all the sizes that it was asked for.
-type Asking = (u32, Vec<u64>);
 
 /// What the description of a kernel says for sizes that it accepts.
 pub(super) struct Accepted {
@@ -48,29 +42,6 @@ struct Wish {
     along: Vec<Id>,
 }
 
-impl Wish {
-    fn wanted(&self) -> Vec<Wanted<'_>> {
-        vec![Wanted { value: self.value, along: &self.along, has_any_order: matches!(self.made, Made::Once { .. }) }]
-    }
-}
-
-type Fits<'a> = Vec<(&'a Arc<Compiled>, &'a Guide, Vec<Fit>)>;
-
-/// Where the guides of these kernels fit this value, or None when none does.
-fn fits<'a>(p: &'a trognon_program::Program, wish: &'a Wish, kernels: &[&'a Arc<Compiled>], rules: &[Rule], reach: Reach) -> Option<(Search<'a>, Fits<'a>)> {
-    let mut search = Search::new(p, wish.wanted(), rules, reach);
-    let mut found = vec![];
-    for kernel in kernels {
-        for guide in &kernel.known.guides {
-            let all = search.fits(guide);
-            if !all.is_empty() {
-                found.push((*kernel, guide, all));
-            }
-        }
-    }
-    (!found.is_empty()).then_some((search, found))
-}
-
 impl Sequential {
     /// Finds every place of the program where one of these kernels fits (ADR 0060). It is called before the first run.
     pub fn use_kernels(&mut self, kernels: &[Arc<Compiled>]) {
@@ -84,51 +55,16 @@ impl Sequential {
         let reach = Guide::reach(usable.iter().flat_map(|x| &x.known.guides), MOST);
         let (mut more, mut found) = (More::new(p), vec![]);
         let is_always_inside = p.is_always_inside();
-        // Models repeat the same maths with other tables, so it is searched once. Two keys with the same fingerprint are compared
-        // whole before one takes what the other one found.
-        let mut alike: HashMap<u128, Vec<&Wish>> = HashMap::new();
-        for (wish, key) in wishes.iter().zip(on_all_cores(&wishes, |x| short(&Asked::new(p, &x.wanted(), reach).key(p, &x.wanted()).said))) {
-            alike.entry(key).or_default().push(wish);
-        }
-        let mut alike: Vec<Vec<&Wish>> = alike.into_values().collect();
-        alike.sort_by_key(|x| (x[0].value, x[0].along.clone()));
-        let asked = |x: &Wish| {
-            let asked = Asked::new(p, &x.wanted(), reach);
-            let key = asked.key(p, &x.wanted());
-            (asked, key)
-        };
-        // A search takes memory, so only those that run together are held.
-        for some in alike.chunks(cores()) {
-            for (wishes, one) in some.iter().zip(on_all_cores(some, |x| fits(p, x[0], &usable, &rules, reach))) {
-                let Some((search, all)) = one else { continue };
-                let mine = asked(wishes[0]).1;
-                let mut take = |wish: &Wish, search: &Search, all: &Fits| {
-                    for (kernel, guide, fits) in all {
-                        let all = kernel.known.with(|of| search.places_of(fits.clone(), of, guide, &mut more));
-                        found.extend(all.into_iter().filter_map(|x| Some((wish.clone(), Arc::clone(kernel), guarded(p, &is_always_inside, wish.value, x, &mut more)?))));
-                    }
-                };
-                take(wishes[0], &search, &all);
-                for some in wishes[1..].chunks(cores()) {
-                    let there = on_all_cores(some, |x| {
-                        let wish: &Wish = x;
-                        let (asked, theirs) = asked(wish);
-                        if theirs.said == mine.said { search.alike(wish.wanted(), asked, &mine, &theirs) } else { None }
-                    });
-                    for (wish, there) in some.iter().zip(there) {
-                        match there {
-                            Some(search) => take(wish, &search, &all),
-                            // Only their fingerprints are the same.
-                            None => fits(p, wish, &usable, &rules, reach).iter().for_each(|x| take(wish, &x.0, &x.1)),
-                        }
-                    }
+        for wish in &wishes {
+            let wanted = Wanted { value: wish.value, along: &wish.along, has_any_order: matches!(wish.made, Made::Once { .. }) };
+            let mut search = Search::new(p, vec![wanted], &rules, reach);
+            for kernel in &usable {
+                for guide in &kernel.known.guides {
+                    let all = kernel.known.with(|of| search.places(of, guide, &mut more));
+                    found.extend(all.into_iter().filter_map(|x| Some((wish, *kernel, guarded(p, &is_always_inside, wish.value, x, &mut more)?))));
                 }
             }
         }
-        // What is remembered names a kernel by its rank, so the order is that of the program.
-        found.sort_by_key(|x| (x.0.value, x.0.along.clone()));
-        // The search is over and still holds all that it made.
-        self.constants.look();
         let Ok(program) = more.writing.end() else {
             debug_assert!(false, "the tables of a kernel are made of pieces of a right program");
             return;
@@ -146,7 +82,7 @@ impl Sequential {
             if !kernel.known.what.tables.iter().all(is_known) {
                 continue;
             }
-            if let Some((mine, how)) = whole(&program, &wish, &kernel, &x)
+            if let Some((mine, how)) = whole(&program, wish, kernel, &x)
                 // Two kernels can do the same calculation, and only their times tell them apart.
                 && !placed.iter().zip(&used).any(|x| *x.0 == mine && x.1.kernel.content == kernel.content)
             {
@@ -154,10 +90,7 @@ impl Sequential {
                 used.push(how);
             }
         }
-        self.program = program;
-        self.ends = Arc::new(Ends::of(&self.program));
-        self.place(placed, used);
-        crate::runtime::plan::processor::give_back_freed();
+        (self.program, self.placed, self.used, self.written) = (program, placed, used, Written::default());
     }
 
     /// The same for a kernel whose program is this one: what its description says that it calculates. Nothing has to be looked
@@ -172,7 +105,7 @@ impl Sequential {
         let x = place::Placed { sizes: what.sizes.values().map(itself).collect(), tables: what.tables.values().map(itself).collect(), from: Default::default(), same: vec![], at_least: vec![], orders: vec![] };
         let wish = Wish { made: Made::Whole(result.all), value: result.value, along: result.along.clone() };
         let Some((placed, used)) = whole(&self.program, &wish, kernel, &x) else { return false };
-        self.place(vec![placed], vec![used]);
+        (self.placed, self.used, self.written) = (vec![placed], vec![used], Written::default());
         true
     }
 
@@ -223,18 +156,11 @@ impl Sequential {
     }
 
     /// What the description of this kernel says for the sizes of this run. None when it cannot do them.
-    pub(super) fn values_of(&self, rank: usize, setting: u32, room: &Room, given: &Given) -> Result<Option<Arc<Accepted>>, Stop> {
+    pub(super) fn values_of(&self, rank: usize, setting: u32, room: &Room, given: &Given) -> Result<Option<Accepted>, Stop> {
         let (placed, used) = (&self.placed[rank], &self.used[rank]);
         let all = placed.sizes.iter().map(|&x| self.extent(x, room, given)).collect::<Result<Vec<u64>, Stop>>()?;
         let of = &used.kernel.known.of;
-        let asking = (setting, all);
-        let known = used.last.borrow().as_ref().filter(|x| x.0 == asking).map(|x| x.1.clone());
-        let found = known.unwrap_or_else(|| {
-            let found = used.accepts(setting, &asking.1).map(Arc::new);
-            *used.last.borrow_mut() = Some((asking, found.clone()));
-            found
-        });
-        let Some(accepted) = found else { return Ok(None) };
+        let Some(accepted) = used.accepts(setting, &all) else { return Ok(None) };
         // The kernel stays inside of the tables that its description has, so each table here has at least as many numbers.
         for ((name, table), &count) in of.order.iter().zip(&placed.tables).zip(&accepted.counts) {
             // A kernel can read what is not there when it has nothing to give.
@@ -306,54 +232,13 @@ fn whole(p: &trognon_program::Program, wish: &Wish, kernel: &Arc<Compiled>, x: &
             sizes.extend([Extent::Of(*size), Extent::Largest(*value)]);
         }
     }
-    let used = Used { kernel: kernel.clone(), names: names.into_iter().map(|x| x.0.clone()).collect(), same: x.same.len(), at_least, last: RefCell::default() };
+    let used = Used { kernel: kernel.clone(), names: names.into_iter().map(|x| x.0.clone()).collect(), same: x.same.len(), at_least };
     Some((Placed { order: x.orders.first().cloned().unwrap_or_default(), gives: wish.made.clone(), tables, sizes }, used))
 }
 
-/// Many keys are held at once, and each one is as long as the maths of a value.
-fn short(key: &[u64]) -> u128 {
-    let half = |seed: u64| {
-        let mut all = std::hash::DefaultHasher::new();
-        (seed, key).hash(&mut all);
-        all.finish() as u128
-    };
-    half(0) << 64 | half(1)
-}
-fn cores() -> usize {
-    std::thread::available_parallelism().map_or(1, |x| x.get())
-}
-/// Does this for each one, on every core, and gives what was found in the same order.
-fn on_all_cores<T: Sync, R: Send>(all: &[T], with: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let one = || {
-        let mut mine = vec![];
-        while let Some((k, x)) = Some(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).and_then(|k| Some((k, all.get(k)?))) {
-            mine.push((k, with(x)));
-        }
-        mine
-    };
-    let mut found: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let threads: Vec<_> = (0..cores().min(all.len())).map(|_| scope.spawn(one)).collect();
-        threads.into_iter().flat_map(|x| x.join().unwrap_or_else(|x| std::panic::resume_unwind(x))).collect()
-    });
-    found.sort_by_key(|x| x.0);
-    found.into_iter().map(|x| x.1).collect()
-}
-
-/// Whether indices and sizes alone say this place, without a number that a table holds.
-fn is_counted(p: &trognon_program::Program, id: Id) -> bool {
-    match p.step(id) {
-        Step::Index { .. } | Step::Number(_) | Step::AtMost(_) => true,
-        Step::One(..) | Step::Two(..) => p.step(id).uses().into_iter().all(|x| is_counted(p, x)),
-        _ => false,
-    }
-}
-
 /// This kernel there, when it reads inside of its tables whatever the program is given. What a table of the kernel is made of
-/// is checked when the base makes it. The other places that the program reads are those of the kernel. When indices and sizes
-/// say them, they are inside for all the sizes that the kernel accepts, and the plan compares these with the table before each
-/// run. The others stay inside as long as the whole numbers in a table of the kernel are not too large, so this table gets a
-/// limit.
+/// is checked when the base makes it. The other places that the program reads are those of the kernel, and they stay inside
+/// as long as the whole numbers in a table of the kernel are not too large, so this table gets a limit.
 fn guarded(p: &trognon_program::Program, is_always_inside: &[bool], value: Id, mut x: place::Placed, more: &mut More) -> Option<place::Placed> {
     let (mut left, mut seen, mut risky, mut met) = (vec![value], HashSet::new(), vec![], vec![]);
     while let Some(id) = left.pop() {
@@ -364,19 +249,10 @@ fn guarded(p: &trognon_program::Program, is_always_inside: &[bool], value: Id, m
             met.push((*table, id));
             continue;
         }
-        // The kernel reads this table where it is. What the table is made of is checked when it is made.
-        let as_it_is = |table: &Id| x.tables.iter().any(|(mine, there)| there == table && !x.from.contains_key(mine));
-        if let Step::At { table, places } = p.step(id) {
-            let is_read = as_it_is(table);
-            if !is_always_inside[id.at()] && !(is_read && places.iter().all(|x| is_counted(p, *x))) {
-                for (place, size) in places.iter().zip(&p.known(*table).sizes) {
-                    let trognon_program::Size::Of(size) = size else { return None };
-                    risky.push((*place, *size));
-                }
-            }
-            if is_read {
-                left.extend(places);
-                continue;
+        if let (Step::At { table, places }, false) = (p.step(id), is_always_inside[id.at()]) {
+            for (place, size) in places.iter().zip(&p.known(*table).sizes) {
+                let trognon_program::Size::Of(size) = size else { return None };
+                risky.push((*place, *size));
             }
         }
         if !p.is_along_runs(id) {

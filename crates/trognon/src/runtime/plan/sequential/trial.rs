@@ -4,13 +4,12 @@
 //! with the sizes at their minimum, in the middle and at their maximum. Between two of them the time follows a straight
 //! line. A part runs alone, with tables full of one number, and is measured for all the places where it is the same.
 
-use super::{apart::Apart, Choice, Does, Extent, Kernels, Given, Item, Made, Parts, Plan, Ready, Room, Sequential, Step, Stop, Table, Ways, Work, first_choice, longest_of, Wrote};
+use super::{Choice, Does, Extent, Kernels, Given, Item, Made, Parts, Plan, Ready, Room, Sequential, Step, Stop, Table, Ways, Work, first_choice, longest_of};
 use crate::runtime::plan::{
     backend::Failure,
     chosen::{Chosen, changes, ways as ways_from},
     facts::{self, Facts},
     fingerprint::fingerprint,
-    processor,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -32,9 +31,9 @@ enum Time {
 
 /// The trials with some sizes.
 #[derive(Default)]
-pub(super) struct Try {
-    pub(super) given: Given,
-    pub(super) room: Room,
+struct Try {
+    given: Given,
+    room: Room,
     times: HashMap<Key, Time>,
     /// The seconds of each item that was measured, by its address.
     items: HashMap<usize, f64>,
@@ -58,17 +57,9 @@ fn size_of(given: &Given) -> u64 {
 /// A faster plan: its ways, its seconds, the addresses of its items, and the values whose way changed.
 type Better = (Ways, f64, HashSet<usize>, Vec<usize>);
 
-/// The program around a part that is searched alone, when what the part takes has to leave room for the rest.
-pub(super) struct Whole {
-    pub all: Vec<Made>,
-    pub ways: Ways,
-    /// Which of these ways are those of the part.
-    pub mine: Vec<usize>,
-}
-
 /// Whether trying every way of this many values asks for no more trials than changing them by one and by two after each
 /// improvement, which is about the cube of how many they are.
-pub(super) fn is_small(count: usize) -> bool {
+fn is_small(count: usize) -> bool {
     1u64.checked_shl(count as u32).is_some_and(|x| x <= (count as u64 + 1).pow(3))
 }
 
@@ -100,12 +91,9 @@ impl Sequential {
         let before: HashSet<_> = self.plans.keys().cloned().collect();
         // The search writes it again with each of its choices, and this can be longer.
         let first = self.write(all, &[])?;
-        let again = self.write(all, &first.choices)?;
-        self.written.longest = Some(longest_of(&first.items).max(longest_of(&again.items)) + self.at_once);
-        // A plan can take all the room there is, so it would not fit any more when the search itself takes a little of it.
-        self.room_there = Some(self.available());
+        let again = self.write(all, &first.2)?;
+        self.written.longest = Some(longest_of(&first.0).max(longest_of(&again.0)) + self.at_once);
         let found = search(self);
-        self.room_there = None;
         self.written.longest = None;
         self.plans.retain(|x, _| before.contains(x));
         found
@@ -170,11 +158,10 @@ impl Sequential {
         let ways = self.plan(all, &[])?.choices;
         let mut ways = self.that_fit(ways, of_this_run(), all)?;
         let mut plan = self.plan(all, &ways)?;
-        if self.fits(&mut plan, &mut of_this_run(), all, &mut { u64::MAX })? {
-            let apart = self.apart(all, &ways)?;
-            if let Some(found) = self.search_parts(&apart, &ways, &ways, &mut of_this_run(), all, &mut { u64::MAX })? {
-                ways = found;
-            }
+        if self.fits(&mut plan, &mut of_this_run(), all, &mut { u64::MAX })?
+            && let Some(found) = self.search(&ways, &ways, &mut of_this_run(), all, &mut { u64::MAX })?
+        {
+            ways = found.0;
         }
         self.smallest.insert((all.to_vec(), size_of(given)), (ways.clone(), self.available()));
         Ok(ways)
@@ -244,16 +231,7 @@ impl Sequential {
 
     /// The bytes that a run can have, when what never changes leaves the hardware.
     pub(super) fn available(&self) -> u64 {
-        self.room_there.unwrap_or_else(|| self.backend.free_bytes().saturating_add(self.constants.can_leave()))
-    }
-
-    /// The search part by part. The code of a part can be too long with the ways of the others, and then the search on the whole
-    /// program leaves these ways out.
-    fn search_parts(&mut self, apart: &Apart, first: &Ways, near: &Ways, x: &mut Try, all: &[Made], most: &mut u64) -> Result<Option<Ways>, Stop> {
-        match self.search_apart(apart, first, near, x, all, most) {
-            Err(Stop::NotYet(_)) => Ok(self.search(first, near, x, all, most)?.map(|x| x.0)),
-            found => found,
-        }
+        self.backend.free_bytes().saturating_add(self.constants.there())
     }
 
     fn measure(&mut self, all: &[Made]) -> Result<Chosen, Stop> {
@@ -268,16 +246,14 @@ impl Sequential {
         // The fastest plan at each size.
         let mut plans: Vec<Ways> = vec![];
         let mut fastest = ways.clone();
-        let apart = self.apart(all, &ways)?;
         for (k, x) in tries.iter_mut().enumerate() {
             // A plan that cannot be measured at a size says nothing there, nor at the larger ones.
-            let Some(found) = self.search_parts(&apart, &ways, &fastest, x, all, &mut most)? else {
+            let Some(found) = self.search(&ways, &fastest, x, all, &mut most)? else {
                 tries.truncate(k);
                 break;
             };
-            fastest = found;
+            fastest = found.0;
             plans.push(fastest.clone());
-            processor::give_back_freed();
         }
         let Some(last) = tries.last_mut() else { return Ok(Chosen::default()) };
         let mut plan = self.plan(all, &fastest)?;
@@ -366,7 +342,7 @@ impl Sequential {
         let found = found.and_then(|_| self.needed(plan, &mut x.room, &x.given, all));
         match found {
             Ok(needed) => {
-                let constants = needed.constants.iter().map(|x| self.constants.needed(x)).max().unwrap_or(0);
+                let constants = needed.constants.iter().map(|x| self.constants.bytes(x)).max().unwrap_or(0);
                 Ok(Some(needed.all.saturating_add(constants)))
             }
             Err(Stop::Hardware(failure)) => Err(Stop::Hardware(failure)),
@@ -374,7 +350,7 @@ impl Sequential {
         }
     }
     /// Whether a plan fits. When it does not, `most` is not more than what it needs.
-    pub(super) fn fits(&mut self, plan: &mut Plan, x: &mut Try, all: &[Made], most: &mut u64) -> Result<bool, Stop> {
+    fn fits(&mut self, plan: &mut Plan, x: &mut Try, all: &[Made], most: &mut u64) -> Result<bool, Stop> {
         let bytes = self.bytes_of(plan, x, all)?;
         let is_fit = bytes.is_some_and(|x| x <= self.available());
         if !is_fit {
@@ -383,28 +359,10 @@ impl Sequential {
         Ok(is_fit)
     }
 
-    /// The same for ways that a search found. None when they cannot be prepared. The bytes of a part of a program say nothing, so
-    /// when only a part is searched, the whole plan with these ways is looked at.
-    fn has_room(&mut self, ways: &Ways, x: &mut Try, all: &[Made], most: &mut u64) -> Result<Option<bool>, Stop> {
-        if self.written.elsewhere.is_empty() {
-            let Ok(mut plan) = self.plan(all, ways) else { return Ok(None) };
-            return self.fits(&mut plan, x, all, most).map(Some);
-        }
-        let Some(mut whole) = self.whole.take() else { return Ok(Some(true)) };
-        let elsewhere = std::mem::take(&mut self.written.elsewhere);
-        for (k, way) in whole.mine.iter().zip(ways) {
-            whole.ways[*k] = *way;
-        }
-        let found = self.has_room(&whole.ways, x, &whole.all, most);
-        self.written.elsewhere = elsewhere;
-        self.whole = Some(whole);
-        found
-    }
-
     /// The fastest ways found at these sizes, and how much longer the other way of each value takes than the first one. It is
     /// below 0 when the other way is taken, and infinite when it is refused. The search starts from `near`, the fastest ways
     /// at other sizes, because few of them change with the size.
-    pub(super) fn search(&mut self, first: &Ways, near: &Ways, x: &mut Try, all: &[Made], most: &mut u64) -> Result<Option<(Ways, Vec<f64>)>, Stop> {
+    fn search(&mut self, first: &Ways, near: &Ways, x: &mut Try, all: &[Made], most: &mut u64) -> Result<Option<(Ways, Vec<f64>)>, Stop> {
         self.settle(x, first)?;
         // The settings of a kernel are those of these sizes, and it does not serve when none is accepted.
         let of_these_sizes = |&(choice, way): &(Choice, u32)| match choice {
@@ -417,7 +375,8 @@ impl Sequential {
         // At other sizes it can be much slower than the first ones, so it is given up as soon as it takes longer.
         if near != now
             && let Some((Some(time), new)) = self.total(all, &near, x, best)?
-            && self.has_room(&near, x, all, most)? == Some(true)
+            && let Ok(mut plan) = self.plan(all, &near)
+            && self.fits(&mut plan, x, all, most)?
         {
             (now, best, items) = (near, time, new);
         }
@@ -460,8 +419,8 @@ impl Sequential {
                 more[k] = if is_first { time - best } else { best - time };
                 continue;
             }
-            let Some(is_fit) = self.has_room(&ways, x, all, most)? else { continue };
-            if !is_fit {
+            let Ok(mut plan) = self.plan(all, &ways) else { continue };
+            if !self.fits(&mut plan, x, all, most)? {
                 refused.insert(k);
                 continue;
             }
@@ -520,7 +479,8 @@ impl Sequential {
             // When no plan fits yet, most of these do not either. A plan that needs little memory can be very slow, so only
             // those that fit are measured.
             if best.is_infinite() {
-                if self.has_room(&ways, x, all, most)? != Some(true) {
+                let Ok(mut plan) = self.plan(all, &ways) else { continue };
+                if !self.fits(&mut plan, x, all, most)? {
                     continue;
                 }
             }
@@ -532,7 +492,8 @@ impl Sequential {
         }
         faster.sort_by(|a, b| a.1.total_cmp(&b.1));
         for better in faster {
-            if self.has_room(&better.0, x, all, most)? == Some(true)
+            if let Ok(mut plan) = self.plan(all, &better.0)
+                && self.fits(&mut plan, x, all, most)?
             {
                 return Ok(Some(better));
             }
@@ -557,7 +518,8 @@ impl Sequential {
                     judged.insert(vec![i, j]);
                     continue;
                 };
-                if self.has_room(&ways, x, all, most)? == Some(true) {
+                let Ok(mut plan) = self.plan(all, &ways) else { continue };
+                if self.fits(&mut plan, x, all, most)? {
                     return Ok(Some((ways, time, items, vec![i, j])));
                 }
             }
@@ -604,7 +566,8 @@ impl Sequential {
             (time, items) = (found, new);
             done.push(k);
             if time < best
-                && self.has_room(&ways, x, all, most)? == Some(true)
+                && let Ok(mut plan) = self.plan(all, &ways)
+                && self.fits(&mut plan, x, all, most)?
             {
                 return Ok(Some((ways, time, items, done)));
             }
@@ -642,8 +605,8 @@ impl Sequential {
 
     /// The seconds that a plan takes, when it is at most `most`, and the addresses of its items. None when it cannot be
     /// prepared.
-    pub(super) fn total(&mut self, all: &[Made], ways: &Ways, x: &mut Try, most: f64) -> Result<Option<(Option<f64>, HashSet<usize>)>, Stop> {
-        let Ok(Wrote { items, made, .. }) = self.write(all, ways) else { return Ok(None) };
+    fn total(&mut self, all: &[Made], ways: &Ways, x: &mut Try, most: f64) -> Result<Option<(Option<f64>, HashSet<usize>)>, Stop> {
+        let Ok((items, made, _)) = self.write(all, ways) else { return Ok(None) };
         let addresses = items.iter().map(Item::address).collect();
         let new: Vec<Item> = items.iter().filter(|item| !x.items.contains_key(&item.address())).cloned().collect();
         let (_, asked) = self.sizes_of(&items, made.keys());

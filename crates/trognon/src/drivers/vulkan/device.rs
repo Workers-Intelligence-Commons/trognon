@@ -28,16 +28,6 @@ fn check(code: i32) -> Result<()> {
     }
 }
 
-/// Where a memory is.
-#[derive(Clone, Copy)]
-enum Side {
-    Card,
-    /// Where the processor reaches it too.
-    Both,
-    /// In the memory of the processor, where it takes nothing of the card.
-    Processor,
-}
-
 /// A part of the memory, that the processor can also see when `start` is not null.
 struct Buffer {
     handle: Handle,
@@ -315,7 +305,7 @@ impl Device {
             (commands.pool, commands.count) = (self.command_pool, 1);
             check((vk.allocate_commands)(device, &commands, &mut self.commands))?;
         }
-        self.mistake = Some(self.new_buffer(size_of::<Mistake>() as u64, Side::Both)?);
+        self.mistake = Some(self.new_buffer(size_of::<Mistake>() as u64, true)?);
         Ok(())
     }
 
@@ -332,7 +322,7 @@ impl Device {
         (0..self.memory.heapCount as usize).filter(is_near).max_by_key(|&i| self.memory.heaps[i].size).unwrap_or(0)
     }
 
-    fn new_buffer(&self, bytes: u64, side: Side) -> Result<Buffer> {
+    fn new_buffer(&self, bytes: u64, is_shared: bool) -> Result<Buffer> {
         let (vk, device) = (self.vk, self.device);
         let mut info = vk::BufferCreateInfo::new();
         // Small numbers are read by words of 32 bits, so the last word has to be whole.
@@ -348,15 +338,7 @@ impl Device {
                 let both = self.kind_of_memory(needs.kinds, vk::DEVICE_LOCAL | shared);
                 // Memory that both sides reach is the best, when it is not only a small window on the card.
                 let is_whole = |i: &u32| self.memory.types[*i as usize].heap as usize == self.largest_heap();
-                let kind = match side {
-                    Side::Card => both.filter(is_whole).or(near),
-                    Side::Both => both.or_else(|| self.kind_of_memory(needs.kinds, shared)),
-                    Side::Processor => {
-                        let is_far = |i: u32| self.memory.types[i as usize].flags & vk::DEVICE_LOCAL == 0;
-                        let kinds = (0..self.memory.typeCount).filter(|i| is_far(*i)).fold(0, |all, i| all | 1 << i);
-                        self.kind_of_memory(needs.kinds & kinds, shared)
-                    }
-                };
+                let kind = if is_shared { both.or_else(|| self.kind_of_memory(needs.kinds, shared)) } else { both.filter(is_whole).or(near) };
                 let kind = kind.ok_or(Failure::NoRoom)?;
                 let mut flags = vk::MemoryAllocateFlagsInfo::new();
                 flags.flags = vk::ALLOCATE_ADDRESS;
@@ -413,7 +395,7 @@ impl Device {
         }
     }
 
-    fn copy_part(&mut self, from: Handle, start: u64, to: Handle, place: u64, bytes: u64) -> Result<()> {
+    fn copy(&mut self, from: Handle, start: u64, to: Handle, place: u64, bytes: u64) -> Result<()> {
         let region = vk::BufferCopy { from: start, to: place, bytes };
         self.send(|vk, commands| unsafe { (vk.copy_buffer)(commands, from, to, 1, &region) })
     }
@@ -443,7 +425,7 @@ impl Device {
             if let Some(old) = self.given.take() {
                 self.free_buffer(old);
             }
-            self.given = Some(self.new_buffer(bytes.next_power_of_two(), Side::Both)?);
+            self.given = Some(self.new_buffer(bytes.next_power_of_two(), true)?);
         }
         Ok(())
     }
@@ -510,14 +492,7 @@ impl Backend for Device {
         self.largest_memory
     }
     fn new_memory(&mut self, bytes: u64) -> Result<Memory> {
-        let buffer = self.new_buffer(bytes, Side::Card)?;
-        self.next_buffer += 1;
-        self.buffers.insert(self.next_buffer, buffer);
-        Ok(Memory(self.next_buffer))
-    }
-
-    fn new_memory_beside(&mut self, bytes: u64) -> Result<Memory> {
-        let buffer = self.new_buffer(bytes, Side::Processor)?;
+        let buffer = self.new_buffer(bytes, false)?;
         self.next_buffer += 1;
         self.buffers.insert(self.next_buffer, buffer);
         Ok(Memory(self.next_buffer))
@@ -536,9 +511,9 @@ impl Backend for Device {
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer.start.add(start as usize), bytes.len()) };
             return Ok(());
         }
-        let (handle, middle) = (buffer.handle, self.new_buffer(bytes.len() as u64, Side::Both)?);
+        let (handle, middle) = (buffer.handle, self.new_buffer(bytes.len() as u64, true)?);
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), middle.start, bytes.len()) };
-        let done = self.copy_part(middle.handle, 0, handle, start, bytes.len() as u64);
+        let done = self.copy(middle.handle, 0, handle, start, bytes.len() as u64);
         self.free_buffer(middle);
         done
     }
@@ -550,19 +525,13 @@ impl Backend for Device {
             unsafe { std::ptr::copy_nonoverlapping(buffer.start.add(start as usize), bytes.as_mut_ptr(), bytes.len()) };
             return Ok(());
         }
-        let (handle, middle) = (buffer.handle, self.new_buffer(bytes.len() as u64, Side::Both)?);
-        let done = self.copy_part(handle, start, middle.handle, 0, bytes.len() as u64);
+        let (handle, middle) = (buffer.handle, self.new_buffer(bytes.len() as u64, true)?);
+        let done = self.copy(handle, start, middle.handle, 0, bytes.len() as u64);
         if done.is_ok() {
             unsafe { std::ptr::copy_nonoverlapping(middle.start, bytes.as_mut_ptr(), bytes.len()) };
         }
         self.free_buffer(middle);
         done
-    }
-
-    fn copy(&mut self, from: Memory, to: Memory, bytes: u64) -> Result<()> {
-        let (from, to) = (&self.buffers[&from.0], &self.buffers[&to.0]);
-        assert!(bytes <= from.bytes.min(to.bytes), "the memory is too small");
-        self.copy_part(from.handle, 0, to.handle, 0, bytes)
     }
 
     fn prepare(&mut self, code: &Code) -> Result<Prepared> {
@@ -675,7 +644,6 @@ impl Backend for Device {
         }
         let mistake = unsafe { self.mistake.as_ref().expect("made when opened").start.cast::<Mistake>().read_volatile() };
         Ok(Done {
-            ends: vec![],
             times: times.windows(2).map(|x| Duration::from_nanos((x[1].saturating_sub(x[0]) as f64 * self.clock_step) as u64)).collect(),
             outside: (mistake.is_there != 0).then_some(Outside { step: mistake.step, place: mistake.place, size: mistake.size as u64 }),
             is_finished: mistake.unfinished == 0,

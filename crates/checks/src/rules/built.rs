@@ -314,7 +314,7 @@ pub fn the_library_works_alone(project: &Project) -> Outcome {
     Outcome::of(faults)
 }
 
-/// Kernels are added with their folders and nothing else (ADR 0059), for each kind of hardware in `backends`.
+/// Kernels are added with their folders and nothing else (ADR 0072), for each kind of hardware in `backends`.
 pub fn a_new_folder_is_enough(project: &Project) -> Outcome {
     if !cfg!(target_os = "linux") {
         return Outcome::NotTested("the program is only built on Linux for now".into());

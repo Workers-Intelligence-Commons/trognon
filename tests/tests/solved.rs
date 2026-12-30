@@ -1,4 +1,4 @@
-//! The solver reads the descriptions of kernels, right and wrong, and speaks for every size (ADR 0066).
+//! The solver reads the descriptions of kernels, right and wrong, and speaks for every size (ADR 0073).
 
 use trognon::runtime::assembler::description::Description;
 use trognon_tests::solver::solve;

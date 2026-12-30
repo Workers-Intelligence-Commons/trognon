@@ -93,25 +93,6 @@ pub(crate) struct Writer<'w, 'a> {
     uncertain: HashMap<Var, bool>,
     /// The recursions whose next value was found to follow from such a table, while their body was written.
     doubtful: HashSet<Id>,
-    /// The numbers of turns that were calculated here, and the step that each one is.
-    counts: Vec<(Given, Id)>,
-}
-
-/// The same lines, where a loop reads how many turns it has from the sizes of the launch when they say it. It is then known
-/// before the threads start whether one of them can stop before its end (ADR 0064).
-fn with_known_turns(lines: &mut [Line], known: &[(Given, Given)]) {
-    for line in lines {
-        match line {
-            Line::Repeat { count, body, .. } => {
-                if let Some(x) = known.iter().find(|x| x.0 == *count) {
-                    *count = x.1;
-                }
-                with_known_turns(body, known);
-            }
-            Line::If { yes, no, .. } => [yes, no].into_iter().for_each(|x| with_known_turns(x, known)),
-            Line::Call { .. } | Line::Set { .. } => {}
-        }
-    }
 }
 
 impl<'w, 'a> Writer<'w, 'a> {
@@ -124,7 +105,7 @@ impl<'w, 'a> Writer<'w, 'a> {
         let can_fail = parts.known(made);
         let mut w = Writer {
             p, parts, code: Code::default(), head: vec![], lines: vec![], tables: vec![], addresses: vec![], sizes: vec![],
-            extents: vec![], places: HashMap::new(), held: HashMap::new(), level, now: HashMap::new(), known: Known::default(), around: vec![], of_table: vec![], times: 1.0, fault: None, uncertain: HashMap::new(), doubtful: HashSet::new(), counts: vec![],
+            extents: vec![], places: HashMap::new(), held: HashMap::new(), level, now: HashMap::new(), known: Known::default(), around: vec![], of_table: vec![], times: 1.0, fault: None, uncertain: HashMap::new(), doubtful: HashSet::new(),
             whole: if let Made::Whole(id) = made { Some(*id) } else { None },
             makes: if let Made::Once { value, .. } = made { Some(*value) } else { None },
         };
@@ -208,21 +189,10 @@ impl<'w, 'a> Writer<'w, 'a> {
                 w.call("write_wide", &[to, place, x.into()]);
             }
         }
-        // The size of an index is its limit.
-        let limit_of = |mut id| {
-            while let Step::SizeOf { index } = p.step(id) {
-                id = limit(p, *index);
-            }
-            id
-        };
-        let size_of = |id| w.sizes.iter().position(|x| matches!(x, Extent::Of(size) if limit_of(*size) == limit_of(id))).map(|k| w.extents[k]);
-        let known: Vec<(Given, Given)> = w.counts.iter().filter_map(|&(x, id)| Some((x, size_of(id)?))).collect();
-        with_known_turns(&mut w.lines, &known);
         let Writer { mut code, head, lines, tables, sizes, .. } = w;
         code.lines = first;
         code.lines.push(Line::If { condition: is_inside, yes: head.into_iter().chain(lines).collect(), no: vec![] });
-        let does = Does::Code(parts.shared(code));
-        Ok((Part { makes: made.clone(), does, tables, sizes, threads }, can_fail))
+        Ok((Part { makes: made.clone(), does: Does::Code(code), tables, sizes, threads }, can_fail))
     }
 
     // ---- Lines
@@ -372,11 +342,6 @@ impl<'w, 'a> Writer<'w, 'a> {
             if self.parts.is_cut(step) && !self.is_made_here(step)
                 && let Some(x) = self.in_a_table(step)?
             {
-                waiting.pop();
-                self.known.values.insert(step, x);
-                continue;
-            }
-            if let Some(x) = self.next_of(step)? {
                 waiting.pop();
                 self.known.values.insert(step, x);
                 continue;
@@ -669,13 +634,6 @@ impl<'w, 'a> Writer<'w, 'a> {
 
     /// How many steps a recursion has, or how large a table is. A limit that is not a size is a fault of the step `by`.
     fn count(&mut self, limit: Id, by: Id) -> Result<Given> {
-        let count = self.calculated_count(limit, by)?;
-        if matches!(count, Given::Var(_)) {
-            self.counts.push((count, limit));
-        }
-        Ok(count)
-    }
-    fn calculated_count(&mut self, limit: Id, by: Id) -> Result<Given> {
         let x = self.value(limit)?;
         if self.code.type_of(x) == Type::Natural {
             return Ok(self.held_back(limit, x));
@@ -755,18 +713,6 @@ impl<'w, 'a> Writer<'w, 'a> {
         let (yes, no) = if is { (lines, vec![]) } else { (vec![], lines) };
         self.lines.push(Line::If { condition: is_true, yes, no });
         Ok(to.into())
-    }
-
-    /// The next value of a recursion, from the table where the recursion made step by step already has it.
-    fn next_of(&mut self, id: Id) -> Result<Option<Given>> {
-        let Some(&before) = self.parts.nexts.get(&id) else { return Ok(None) };
-        let is_inside = self.parts.around(self.level).into_iter().any(|x| self.parts.levels[x].group.contains(&before));
-        if is_inside || self.is_made_here(id) || self.held.contains_key(&before) || self.level_of(before).is_none() {
-            return Ok(None);
-        }
-        let Some(&step) = self.places.get(&index(self.p, before)) else { return Ok(None) };
-        let after = self.call("add_natural", &[step, Given::Natural(1)]);
-        self.step_of(before, after).map(Some)
     }
 
     /// A recursion made step by step, before this step.
@@ -1298,56 +1244,5 @@ impl<'w, 'a> Writer<'w, 'a> {
         })?.0;
         self.lines.push(Line::If { condition: is_right.into(), yes, no: vec![] });
         Ok(to.into())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::runtime::assembler::parts::{Does, Item, Kernels};
-    use trognon_program::Writing;
-
-    /// A loop has as many turns as a table has places, and the program calculates this number. The launch already has it as a
-    /// size, so the loop reads it there: whether a thread can stop early is then known before the threads start.
-    #[test]
-    fn a_loop_reads_its_turns_from_the_sizes_of_the_launch() {
-        let mut w = Writing::new();
-        let (given, two, one, zero) = (w.at_most(100), w.number(2.0), w.number(1.0), w.number(0.0));
-        let size = w.two(Two::Add, given, one);
-        let (z, i) = (w.within(two), w.within(size));
-        let same = w.size_of(i);
-        let j = w.within(same);
-        let before = w.before(j, zero);
-        let term = w.two(Two::Multiply, i, j);
-        let next = w.two(Two::Add, before, term);
-        w.next(before, next);
-        let last = w.last(before);
-        let value = w.two(Two::Add, last, z);
-        let result = w.for_all(value, &[z, i]);
-        let p = w.end().unwrap();
-        let mut written = Default::default();
-        let parts = Parts::new(&p, &[Made::Whole(result)], &|_, _| false, Kernels::NONE, &mut written).unwrap();
-
-        fn find<'l>(lines: &'l [Line], turns: &mut Vec<Given>, sizes: &mut Vec<Given>) {
-            for line in lines {
-                match line {
-                    Line::Repeat { count, body, .. } => {
-                        turns.push(*count);
-                        find(body, turns, sizes);
-                    }
-                    Line::If { yes, no, .. } => [yes, no].into_iter().for_each(|x| find(x, turns, sizes)),
-                    Line::Call { to: Some(to), piece, .. } if *piece == "size" => sizes.push((*to).into()),
-                    _ => {}
-                }
-            }
-        }
-        let (mut turns, mut sizes) = (vec![], vec![]);
-        for item in &parts.items {
-            let Item::Part(part) = item else { panic!("nothing is made step by step") };
-            let Does::Code(code) = &part.does else { panic!("there is no kernel") };
-            find(&code.lines, &mut turns, &mut sizes);
-        }
-        assert_eq!(turns.len(), 1);
-        assert!(sizes.contains(&turns[0]), "the loop calculates its turns again: {turns:?}, and the sizes are {sizes:?}");
     }
 }

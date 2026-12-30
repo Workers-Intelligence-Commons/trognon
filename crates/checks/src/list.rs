@@ -61,8 +61,6 @@ pub const LIST: &[Check] = &[
     test("0057", "NVFP4 and rounding are written as maths", How::Tests(&["tests/written_programs::nvfp4_product", "tests/written_programs::rounding_to_8_bits", "tests/written_programs::rounding_to_4_bits"])),
     test("0058", "every basic operation is right", How::Tests(&["tests/base::"])),
     test("0058", "every program is right with the basic operations alone", How::Tests(&["tests/programs::", "tests/random_programs::every_program", "tests/written_programs::"])),
-    verify("0059", "no kernel is named outside its folder", How::Rule(files::no_kernel_is_named_outside_its_folder)),
-    test("0059", "a new folder is enough to add a kernel", How::Rule(built::a_new_folder_is_enough)),
     verify("0060", "equal writings are found, and others are not", How::Tests(&["crates/trognon::runtime::ir::", "tests/recognized::"])),
     test("0060", "a kernel gives the right results wherever it is found", How::Tests(&["tests/placed::"])),
     verify("0061", "only two places open the code of a kernel", How::Rule(files::only_two_places_open_the_code_of_a_kernel)),
@@ -83,16 +81,19 @@ pub const LIST: &[Check] = &[
     verify("0065", "a mistake in what is proved is seen by the proof", How::Rule(mistakes::the_proof_sees_each_mistake)),
     verify("0065", "a mistake in the rest of the reference is seen by its tests", How::Rule(mistakes::the_tests_see_each_mistake)),
     verify("0065", "the reference uses only the program", How::Rule(files::the_reference_uses_only_the_program)),
-    verify("0066", "both parts of a description agree, and the solver speaks for every size", How::Tests(&["tests/descriptions::", "tests/solved::"])),
-    test("0066", "every kernel passes its tests, and mistakes are refused", How::Tests(&["tests/kernels::"])),
     verify("0067", "each language is in its place", How::Rule(files::each_language_is_in_its_place)),
     test("0069", "software gives its own kernels, and wrong ones are refused", How::Tests(&["tests/given_kernels::"])),
     verify("0070", "every record has a check", How::Rule(every_record_has_a_check)),
     verify("0071", "there is one archive for each system, and its name says which", How::Rule(built::an_archive_for_each_system)),
+    verify("0072", "no kernel is named outside its folder", How::Rule(files::no_kernel_is_named_outside_its_folder)),
+    test("0072", "a new folder is enough to add a kernel", How::Rule(built::a_new_folder_is_enough)),
+    verify("0073", "both parts of a description agree, and the solver speaks for every size", How::Tests(&["tests/descriptions::", "tests/solved::"])),
+    test("0073", "every kernel passes its tests, and mistakes are refused", How::Tests(&["tests/kernels::"])),
+    verify("0074", "a run is always in a state that has a name, and only the written passages are accepted", How::Waits(&["tests/states::"])),
 ];
 
 /// The records with nothing to check: a promise between people, questions, and what another record replaced.
-const NOTHING_TO_CHECK: &[&str] = &["0019", "0021", "0045", "0068"];
+const NOTHING_TO_CHECK: &[&str] = &["0019", "0021", "0045", "0059", "0066", "0068"];
 
 fn every_record_has_a_check(project: &Project) -> Outcome {
     let records: Vec<_> = project.under(&["docs/adr/0"]).filter_map(|x| x.strip_prefix("docs/adr/")?.get(..4)).collect();

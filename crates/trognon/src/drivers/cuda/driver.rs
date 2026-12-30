@@ -10,8 +10,6 @@ pub type Pointer = *mut c_void;
 /// A place in the memory of the card.
 pub type Address = u64;
 
-/// Memory of the processor that the card reads by itself.
-pub const FOR_THE_CARD: c_uint = 2;
 pub const SUCCESS: c_int = 0;
 pub const OUT_OF_MEMORY: c_int = 2;
 /// The driver could not turn PTX into code: wrong text, a version it does not know, or no compiler for it.
@@ -39,12 +37,12 @@ pub const WHERE: [c_int; 5] = [33, 34, 50, 131, 134];
 pub const ATTRIBUTES: c_int = 1000;
 
 macro_rules! functions {
-    ($(#[$about:meta])* $all:ident: $($name:ident = $c:literal ($($argument:ty),*);)*) => {
-        $(#[$about])*
-        pub struct $all { $(pub $name: unsafe extern "system" fn($($argument),*) -> c_int),* }
-        impl $all {
-            fn find(library: Pointer) -> Option<$all> {
-                Some($all { $($name: unsafe {
+    ($($name:ident = $c:literal ($($argument:ty),*);)*) => {
+        /// The functions of the driver, found while running, so that the library also works without CUDA.
+        pub struct Functions { $(pub $name: unsafe extern "system" fn($($argument),*) -> c_int),* }
+        impl Functions {
+            fn find(library: Pointer) -> Option<Functions> {
+                Some(Functions { $($name: unsafe {
                     let found = system::function(library, concat!($c, "\0").as_ptr().cast());
                     if found.is_null() { return None; }
                     std::mem::transmute::<Pointer, unsafe extern "system" fn($($argument),*) -> c_int>(found)
@@ -59,25 +57,6 @@ pub fn functions() -> Option<&'static Functions> {
     static FOUND: OnceLock<Option<Functions>> = OnceLock::new();
     let find = || Functions::find(unsafe { system::library(system::CUDA) }).filter(|cu| unsafe { (cu.init)(0) } == SUCCESS);
     FOUND.get_or_init(find).as_ref()
-}
-
-/// None when the driver is too old to have them.
-pub fn graphs() -> Option<&'static Graphs> {
-    static FOUND: OnceLock<Option<Graphs>> = OnceLock::new();
-    FOUND.get_or_init(|| Graphs::find(unsafe { system::library(system::CUDA) })).as_ref()
-}
-
-/// The layout of `CUDA_KERNEL_NODE_PARAMS_v2`.
-#[repr(C)]
-pub struct Node {
-    pub entry: Pointer,
-    pub groups: [c_uint; 3],
-    pub threads: [c_uint; 3],
-    pub shared: c_uint,
-    pub arguments: *mut *mut c_void,
-    pub extra: *mut *mut c_void,
-    pub kernel: Pointer,
-    pub context: Pointer,
 }
 
 /// The version of the driver, that only the library which comes beside CUDA says. CUDA says only its own.
@@ -139,8 +118,6 @@ mod system {
 }
 
 functions! {
-    /// The functions of the driver, found while running, so that the library also works without CUDA.
-    Functions:
     init = "cuInit"(c_uint);
     version = "cuDriverGetVersion"(*mut c_int);
     device = "cuDeviceGet"(*mut c_int, c_int);
@@ -155,38 +132,18 @@ functions! {
     free_bytes = "cuMemGetInfo_v2"(*mut usize, *mut usize);
     allocate = "cuMemAlloc_v2"(*mut Address, usize);
     free = "cuMemFree_v2"(Address);
-    allocate_beside = "cuMemHostAlloc"(*mut Pointer, usize, c_uint);
-    address_beside = "cuMemHostGetDevicePointer_v2"(*mut Address, Pointer, c_uint);
-    free_beside = "cuMemFreeHost"(Pointer);
     write = "cuMemcpyHtoD_v2"(Address, *const c_void, usize);
     read = "cuMemcpyDtoH_v2"(*mut c_void, Address, usize);
-    copy = "cuMemcpy"(Address, Address, usize);
-    write_in_order = "cuMemcpyHtoDAsync_v2"(Address, *const c_void, usize, Pointer);
-    read_in_order = "cuMemcpyDtoHAsync_v2"(*mut c_void, Address, usize, Pointer);
     load = "cuModuleLoadData"(*mut Pointer, *const c_void);
     unload = "cuModuleUnload"(Pointer);
     entry = "cuModuleGetFunction"(*mut Pointer, Pointer, *const c_char);
     new_stream = "cuStreamCreate"(*mut Pointer, c_uint);
     free_stream = "cuStreamDestroy_v2"(Pointer);
     wait = "cuStreamSynchronize"(Pointer);
-    wait_for_all = "cuCtxSynchronize"();
     new_event = "cuEventCreate"(*mut Pointer, c_uint);
     free_event = "cuEventDestroy_v2"(Pointer);
     wait_for = "cuStreamWaitEvent"(Pointer, Pointer, c_uint);
     mark = "cuEventRecord"(Pointer, Pointer);
-    wait_until = "cuEventSynchronize"(Pointer);
     between = "cuEventElapsedTime"(*mut f32, Pointer, Pointer);
     launch = "cuLaunchKernel"(Pointer, c_uint, c_uint, c_uint, c_uint, c_uint, c_uint, c_uint, Pointer, *mut *mut c_void, *mut *mut c_void);
-}
-
-functions! {
-    /// Those that send many launches at once.
-    Graphs:
-    create = "cuGraphCreate"(*mut Pointer, c_uint);
-    add = "cuGraphAddKernelNode_v2"(*mut Pointer, Pointer, *const Pointer, usize, *const Node);
-    make_ready = "cuGraphInstantiateWithFlags"(*mut Pointer, Pointer, std::ffi::c_ulonglong);
-    change = "cuGraphExecKernelNodeSetParams_v2"(Pointer, Pointer, *const Node);
-    launch = "cuGraphLaunch"(Pointer, Pointer);
-    free_ready = "cuGraphExecDestroy"(Pointer);
-    free = "cuGraphDestroy"(Pointer);
 }

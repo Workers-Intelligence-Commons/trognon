@@ -100,7 +100,7 @@ impl Store {
 #[derive(Debug, Clone)]
 pub enum Does {
     /// Pieces of the base.
-    Code(Arc<Code>),
+    Code(Code),
     /// The kernel with this rank in [`Kernels`], with this choice of its settings.
     Kernel { rank: usize, setting: u32 },
 }
@@ -179,52 +179,30 @@ impl Item {
 pub struct Written {
     can_fail: Option<Arc<Vec<bool>>>,
     is_inside_when: Option<Arc<Vec<Option<Vec<(Id, bool)>>>>>,
-    nexts: Option<Arc<HashMap<Id, Id>>>,
     all: HashMap<Made, Vec<Arc<Piece>>>,
     /// The values that have a table of their own only because a code would be too long without it.
     pub cuts: HashSet<Id>,
     /// The most values that the threads of a code can hold. A longer one is not written. None when all are.
     pub longest: Option<usize>,
-    pub elsewhere: Elsewhere,
-    /// Each code once, because the layers of a model have the same ones.
-    codes: HashSet<Arc<Code>>,
-}
-
-/// The tables that a part of a plan finds already made, and whether each one can have faults.
-#[derive(Default, Clone)]
-pub struct Elsewhere {
-    pub all: Arc<HashMap<Made, bool>>,
-    /// Those of them that this part makes itself.
-    pub but: HashSet<Made>,
-}
-
-impl Elsewhere {
-    pub fn is_empty(&self) -> bool {
-        self.all.is_empty()
-    }
-    fn get(&self, made: &Made) -> Option<bool> {
-        self.all.get(made).filter(|_| !self.but.contains(made)).copied()
-    }
 }
 
 impl Written {
     pub fn forget(&mut self) {
         self.all.clear();
-        self.codes.clear();
     }
 }
 
 /// An item outside of every recursion made step by step, and what it depends on.
 #[derive(Default)]
-pub struct Piece {
+struct Piece {
     /// The tables that were there, or not, before it.
-    pub seen: Vec<(Made, bool)>,
+    seen: Vec<(Made, bool)>,
     /// The values that could have a table, and the answer where it was asked for.
-    pub choices: Vec<(Id, Counts, Option<bool>)>,
+    choices: Vec<(Id, Counts, Option<bool>)>,
     /// The tables that it needs outside, in order, and whether each one can have faults.
-    pub needs: Vec<(Made, bool)>,
+    needs: Vec<(Made, bool)>,
     /// The tables that it makes.
-    pub makes: Vec<(Made, bool)>,
+    makes: Vec<(Made, bool)>,
     item: Option<Item>,
     can_fail: bool,
     /// The kernel that makes it.
@@ -262,13 +240,9 @@ pub struct Parts<'a> {
     pub(crate) can_fail: Arc<Vec<bool>>,
     /// The conditions that each step needs around it for its own places to be inside of what it reads. None when they can be outside.
     pub(crate) is_inside_when: Arc<Vec<Option<Vec<(Id, bool)>>>>,
-    /// The recursion that each of these values is the next one of.
-    pub(crate) nexts: Arc<HashMap<Id, Id>>,
     written: &'a mut Written,
     /// What is being written outside of every recursion made step by step, the innermost one last.
     pieces: Vec<Piece>,
-    /// What this plan is made of, outside of every recursion made step by step.
-    pub used: Vec<Arc<Piece>>,
 }
 
 impl<'a> Parts<'a> {
@@ -277,8 +251,7 @@ impl<'a> Parts<'a> {
         let outside = Level { parent: None, along: None, group: HashSet::new(), items: vec![] };
         let can_fail = written.can_fail.get_or_insert_with(|| Arc::new(can_fail(program))).clone();
         let is_inside_when = written.is_inside_when.get_or_insert_with(|| Arc::new(program.is_inside_when())).clone();
-        let nexts = written.nexts.get_or_insert_with(|| Arc::new(nexts(program))).clone();
-        let mut parts = Parts { program, items: vec![], made: HashMap::new(), is_stored, kernels, choices: BTreeMap::new(), levels: vec![outside], can_fail, is_inside_when, nexts, written, pieces: vec![], used: vec![] };
+        let mut parts = Parts { program, items: vec![], made: HashMap::new(), is_stored, kernels, choices: BTreeMap::new(), levels: vec![outside], can_fail, is_inside_when, written, pieces: vec![] };
         for made in wanted {
             parts.need(made, 0)?;
         }
@@ -286,18 +259,9 @@ impl<'a> Parts<'a> {
         Ok(parts)
     }
 
-    pub(crate) fn shared(&mut self, code: Code) -> Arc<Code> {
-        if let Some(known) = self.written.codes.get(&code) {
-            return known.clone();
-        }
-        let code = Arc::new(code);
-        self.written.codes.insert(code.clone());
-        code
-    }
-
     /// Whether this table can have faults, when it is there.
     pub(crate) fn known(&self, made: &Made) -> Option<bool> {
-        self.made.get(made).copied().or_else(|| self.written.elsewhere.get(made))
+        self.made.get(made).copied()
     }
 
     /// Whether a value that is needed `times` times gets a table of its own. `is_asked` is not true inside of the part that
@@ -356,7 +320,6 @@ impl<'a> Parts<'a> {
                     let piece = self.pieces.pop().expect("it was just put there");
                     let item = self.levels[0].items.last().cloned();
                     let piece = Arc::new(Piece { item, can_fail, kernel: self.kernel_of(made), ..piece });
-                    self.used.push(piece.clone());
                     self.written.all.entry(made.clone()).or_default().push(piece);
                     can_fail
                 }
@@ -400,7 +363,6 @@ impl<'a> Parts<'a> {
                 all.times = all.times.max(counts.times);
             }
             self.levels[0].items.extend(piece.item.clone());
-            self.used.push(piece.clone());
             let all = self.written.all.get_mut(made).expect("it was just found there");
             let last = all.len() - 1;
             all.swap(k, last);
@@ -698,21 +660,6 @@ pub(crate) fn reaches(p: &Program, id: Id, all: &HashSet<Id>) -> bool {
         }
     }
     false
-}
-
-/// The values that the table of a recursion made step by step holds, one step later, exactly as a table of their own would.
-/// Those that do not need the value before them have nothing to gain from it.
-fn nexts(p: &Program) -> HashMap<Id, Id> {
-    let is_held = |before: Id, index: Id, next: Id| {
-        let free = &p.known(before).free;
-        p.known(next).free.iter().all(|x| *x == index || free.contains(x)) && store(p, before) == store(p, next) && reaches(p, next, &HashSet::from([before]))
-    };
-    p.ids()
-        .filter_map(|id| match p.step(id) {
-            Step::Before { index, next: Some(next), .. } if !p.is_along_runs(id) && is_held(id, *index, *next) => Some((*next, id)),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The recursions along the same index that this one needs, and whether one thread can do them all alone. It

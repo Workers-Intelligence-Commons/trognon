@@ -397,18 +397,6 @@ impl Graph {
     pub fn put(&mut self, op: Op, bound: Vec<Slot>, args: Vec<Arg>) -> Use {
         self.add(&Node { op, bound, args })
     }
-    /// One operation on what is there, or None when nobody put it there.
-    pub fn there(&self, op: Op, bound: Vec<Slot>, args: Vec<Arg>) -> Option<Use> {
-        let (key, backs) = self.shape(&Node { op, bound, args });
-        let (class, map) = self.known.get(&key)?;
-        let slots = map.iter().filter_map(|&(s, n)| Some((s, get(&backs[0], n)?))).collect();
-        Some(self.find(&Use { class: *class, slots }))
-    }
-    /// The last index that has a use.
-    pub fn last_slot(&self) -> Slot {
-        self.next
-    }
-
     /// The class of a value. Two values that were found equal have the same one.
     pub fn class(&self, x: &Use) -> Class {
         let mut class = x.class;

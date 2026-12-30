@@ -3,7 +3,7 @@
 
 use std::{
     fs::File,
-    sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use trognon::runtime::assembler::Code;
@@ -17,9 +17,6 @@ pub struct Timed {
     times: Times,
     /// Locked while a piece runs, by whichever program of tests sends it.
     alone: Option<File>,
-    /// How many were sent and are not finished, and the most that there were at once.
-    sent: usize,
-    most: Arc<AtomicUsize>,
 }
 
 /// The same hardware, which waits until the pieces of the other tests are done.
@@ -33,22 +30,7 @@ pub fn alone(on: Box<dyn Backend>) -> Box<dyn Backend> {
 impl Timed {
     pub fn new(on: Box<dyn Backend>) -> (Timed, Times) {
         let times = Times::default();
-        (Timed { on, times: times.clone(), alone: None, sent: 0, most: Arc::default() }, times)
-    }
-    /// The most pieces that were sent and not finished at the same time.
-    pub fn most(&self) -> Arc<AtomicUsize> {
-        self.most.clone()
-    }
-    /// The others wait while at least one piece is not finished.
-    fn now(&mut self, sent: usize) {
-        if self.sent == 0 && sent > 0 {
-            self.alone.iter().for_each(|x| x.lock().expect("the system can lock a file"));
-        }
-        if self.sent > 0 && sent == 0 {
-            self.alone.iter().for_each(|x| x.unlock().expect("the system can unlock a file"));
-        }
-        self.sent = sent;
-        self.most.fetch_max(sent, Ordering::Relaxed);
+        (Timed { on, times: times.clone(), alone: None }, times)
     }
 }
 
@@ -68,9 +50,6 @@ impl Backend for Timed {
     fn new_memory(&mut self, bytes: u64) -> Result<Memory, Failure> {
         self.on.new_memory(bytes)
     }
-    fn new_memory_beside(&mut self, bytes: u64) -> Result<Memory, Failure> {
-        self.on.new_memory_beside(bytes)
-    }
     fn free_memory(&mut self, memory: Memory) {
         self.on.free_memory(memory);
     }
@@ -79,9 +58,6 @@ impl Backend for Timed {
     }
     fn read(&mut self, from: Memory, start: u64, bytes: &mut [u8]) -> Result<(), Failure> {
         self.on.read(from, start, bytes)
-    }
-    fn copy(&mut self, from: Memory, to: Memory, bytes: u64) -> Result<(), Failure> {
-        self.on.copy(from, to, bytes)
     }
     fn prepare(&mut self, code: &Code) -> Result<Prepared, Failure> {
         self.on.prepare(code)
@@ -103,42 +79,5 @@ impl Backend for Timed {
         let done = done?;
         self.times.lock().unwrap().push(done.times.iter().sum());
         Ok(done)
-    }
-    fn run_ended(&mut self) {
-        self.on.run_ended();
-    }
-    fn extra(&self) -> (u64, Duration) {
-        self.on.extra()
-    }
-    fn more_extra(&self, stages: &[Vec<Launch>], needs_times: bool) -> u64 {
-        self.on.more_extra(stages, needs_times)
-    }
-    fn limit_extra(&mut self, most: u64) {
-        self.on.limit_extra(most);
-    }
-    fn free_extra(&mut self) {
-        self.on.free_extra();
-    }
-    fn send(&mut self, stages: &[Vec<Launch>], needs_times: bool) -> Result<Option<Done>, Failure> {
-        self.now(self.sent + 1);
-        let found = self.on.send(stages, needs_times);
-        match &found {
-            Ok(None) => {}
-            Ok(Some(done)) => {
-                self.times.lock().unwrap().push(done.times.iter().sum());
-                self.now(self.sent - 1);
-            }
-            // Nothing that was sent is left after a failure.
-            Err(_) => self.now(0),
-        }
-        found
-    }
-    fn finish(&mut self) -> Result<Option<Done>, Failure> {
-        let found = self.on.finish();
-        if let Ok(Some(done)) = &found {
-            self.times.lock().unwrap().push(done.times.iter().sum());
-        }
-        self.now(if matches!(found, Ok(None)) { 0 } else { self.sent.saturating_sub(1) });
-        found
     }
 }

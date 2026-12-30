@@ -266,7 +266,7 @@ impl Backend for Processor {
         [u32::MAX; 3]
     }
     fn run(&mut self, stages: &[Vec<Launch>]) -> Result<Done, Failure> {
-        let mut done = Done { times: vec![], ends: vec![], outside: None, is_finished: true };
+        let mut done = Done { times: vec![], outside: None, is_finished: true };
         for stage in stages {
             let from = Instant::now();
             for launch in stage {

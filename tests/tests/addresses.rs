@@ -40,8 +40,6 @@ fn run(p: &Program, wanted: Id, given: &Given) -> Option<Vec<f64>> {
         all.push(match found {
             Ok(found) => Some(numbers(p, wanted, &found[0])),
             Err(Stop::Outside(_)) => None,
-            // The code has to be cut, and only Trognon does it, when nobody asks for a plan.
-            Err(Stop::Unfinished) if way.is_some() => continue,
             Err(stop) => panic!("{stop:?} with the way {way:?}"),
         });
     }

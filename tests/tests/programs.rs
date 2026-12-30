@@ -1,4 +1,4 @@
-//! Whole programs with the basic operations alone, compared with the reference (ADR 0058, ADR 0066).
+//! Whole programs with the basic operations alone, compared with the reference (ADR 0058, ADR 0073).
 
 use std::collections::HashMap;
 use trognon::runtime::assembler::parts::{Store, store};

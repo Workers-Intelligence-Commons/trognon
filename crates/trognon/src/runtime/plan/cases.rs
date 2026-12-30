@@ -1,4 +1,4 @@
-//! Invents sizes and tables for a kernel from its description, so that its results can be compared with others (ADR 0066,
+//! Invents sizes and tables for a kernel from its description, so that its results can be compared with others (ADR 0073,
 //! ADR 0069).
 
 use std::collections::{BTreeMap, BTreeSet};

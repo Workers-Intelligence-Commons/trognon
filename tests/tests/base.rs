@@ -1,4 +1,4 @@
-//! Every basic operation of each kind of hardware gives what it has to give (ADR 0058, ADR 0066).
+//! Every basic operation of each kind of hardware gives what it has to give (ADR 0058, ADR 0073).
 
 use std::{
     collections::{BTreeSet, HashMap},

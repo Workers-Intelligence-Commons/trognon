@@ -1,5 +1,5 @@
 //! Shows, from the description of a kernel and for every size, that nothing is read or written outside the tables and that each
-//! number of a result is written exactly once (ADR 0066).
+//! number of a result is written exactly once (ADR 0073).
 //!
 //! Each question goes to the solver Z3, which looks for sizes, groups, threads and turns of the repeats where the statement is
 //! false. What a kernel reads in memory can be any number here, so a kernel whose places come from there can be right and not

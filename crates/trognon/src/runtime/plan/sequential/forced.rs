@@ -1,6 +1,6 @@
 //! What only the tests ask for: to run a plan that Trognon would not choose, and to make a wrong one.
 
-use super::{Choice, Given, Made, Sequential, Stop, Table, Ways};
+use super::{Choice, Given, Made, Sequential, Stop, Ways};
 use trognon_program::{Id, Step};
 
 impl Sequential {
@@ -11,18 +11,13 @@ impl Sequential {
     /// The values that can have a table of their own or not, in the first plan.
     pub fn choices(&mut self, wanted: &[Id]) -> Result<Ways, Stop> {
         let all = self.results(wanted);
-        let found = self.write(&all, &[])?.choices;
+        let found = self.write(&all, &[])?.2;
         self.written.forget();
         Ok(found)
     }
     /// How many choices of its settings a kernel has.
     pub fn settings_of(&self, choice: Choice) -> u32 {
         if let Choice::Kernel(rank) = choice { self.used[rank].kernel.settings.len() as u32 } else { 1 }
-    }
-    /// The kernels that read this table of the program where it is.
-    pub fn kernels_that_read(&self, table: Id) -> Vec<Choice> {
-        let there = Table::Made(Made::Whole(table));
-        (0..self.placed.len()).filter(|&rank| self.placed[rank].tables.contains(&there)).map(Choice::Kernel).collect()
     }
     /// The code of each of these kernels, in the order of their bytes.
     pub fn codes_of(&self, used: &[(usize, u32)]) -> Vec<Vec<u8>> {

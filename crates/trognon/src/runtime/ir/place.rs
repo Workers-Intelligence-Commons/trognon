@@ -12,7 +12,7 @@ use crate::runtime::ir::{
 };
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
 };
 use trognon_program::{Id, One, Program, Size, Step, Two, Writing};
 
@@ -54,8 +54,7 @@ struct Sorted {
 pub struct Search<'a> {
     program: &'a Program,
     wanted: Vec<Wanted<'a>>,
-    /// It is the same for all the values that are written the same way.
-    graph: Arc<Graph>,
+    graph: Graph,
     values: Vec<(Use, Vec<Slot>)>,
     /// Every part of these values, with what it is in the graph.
     pieces: Vec<(Piece, Use)>,
@@ -65,8 +64,6 @@ pub struct Search<'a> {
     joined: Vec<Joined>,
     /// The rows of each table that is read at more places than a row and a column.
     rows: Vec<Row>,
-    /// The table of the program behind each table of the graph, when the graph was made for another value.
-    tables: HashMap<u32, u32>,
     /// The parts of the program with each value, once the graph is whole.
     by_class: OnceLock<HashMap<Class, Vec<Sorted>>>,
 }
@@ -122,166 +119,15 @@ fn by_rows(p: &Program, shape: &Shape, all: &mut Vec<ByRow>) {
     all.push(ByRow { table: Id(id), read: shape.clone(), places: rows.to_vec(), each, row, same });
 }
 
-/// What a value reads, in the order in which it is met: what each one is, and its number.
-type Met = Vec<(u8, u32)>;
-const TABLE: u8 = 4;
-const FIXED: u8 = 6;
-const NAME: u8 = 17;
-
-/// How a value is written. Two values with the same `said` are written the same way, and what one reads takes the place of
-/// what the other one reads.
-#[derive(PartialEq)]
-pub struct Key {
-    pub said: Vec<u64>,
-    met: Met,
-}
-
-/// The maths of values that a kernel can give together.
-pub struct Asked {
-    all: Vec<(Shape, Vec<Piece>, BTreeMap<Name, Id>)>,
-    /// A name that nothing has yet.
-    next: Name,
-}
-
-impl Asked {
-    /// `reach` is that of the guides.
-    pub fn new(program: &Program, wanted: &[Wanted], reach: Reach) -> Asked {
-        let (mut all, mut next) = (vec![], program.steps().len() as Name);
-        for x in wanted {
-            let (shape, pieces, bound) = maths_and_pieces(program, x.value, reach, next);
-            next = bound.keys().fold(next, |all, name| all.max(name + 2));
-            all.push((shape, pieces, bound));
-        }
-        Asked { all, next }
-    }
-
-    /// What says whether a kernel fits: two values with the same key are written the same way, but for which tables and which
-    /// indices they read.
-    pub fn key(&self, program: &Program, wanted: &[Wanted]) -> Key {
-        struct Reader<'a> {
-            program: &'a Program,
-            said: Vec<u64>,
-            /// Each table, number of a run and name has the rank at which it is met.
-            met: HashMap<(u8, u32), u64>,
-            order: Met,
-        }
-        impl Reader<'_> {
-            fn meet(&mut self, kind: u8, x: u32) -> bool {
-                let rank = self.met.len() as u64;
-                let there = *self.met.entry((kind, x)).or_insert(rank);
-                if there == rank {
-                    self.order.push((kind, x));
-                }
-                self.said.extend([kind as u64, there]);
-                there == rank
-            }
-            fn size(&mut self, id: Id) {
-                match self.program.step(id) {
-                    Step::Number(x) => self.said.extend([0, x.to_bits()]),
-                    Step::Two(what, a, b) => {
-                        self.said.extend([1, *what as u64]);
-                        [a, b].into_iter().for_each(|x| self.size(*x));
-                    }
-                    Step::One(what, a) => {
-                        self.said.extend([2, *what as u64]);
-                        self.size(*a);
-                    }
-                    _ => {
-                        self.meet(3, id.0);
-                    }
-                }
-            }
-            fn limit(&mut self, index: u32) {
-                if let Some(Step::Index { limit }) = self.program.steps().get(index as usize) {
-                    self.size(*limit);
-                }
-            }
-            fn of(&mut self, shape: &Shape) {
-                let Shape::Node { op, bound, args } = shape else { return };
-                match op {
-                    Op::Table(x) => {
-                        let known = self.program.known(Id(*x));
-                        if self.meet(TABLE, *x) {
-                            // A kernel reads only what is written in its format, and only a table that is there as it is.
-                            let kind = match known.kind {
-                                trognon_program::Kind::Whole => 0,
-                                trognon_program::Kind::Written => 1,
-                                trognon_program::Kind::Real(of) => 2 + of as u64,
-                            };
-                            let is_there = matches!(self.program.step(Id(*x)), Step::Given { .. } | Step::Constant { .. });
-                            self.said.extend([kind, is_there as u64, known.sizes.len() as u64]);
-                            for size in &known.sizes {
-                                match size {
-                                    Size::Of(x) => self.size(*x),
-                                    Size::Endless => self.said.push(5),
-                                }
-                            }
-                        }
-                    }
-                    Op::Fixed(x) => drop(self.meet(FIXED, *x)),
-                    Op::Number(x) => self.said.extend([7, *x]),
-                    Op::One(x) => self.said.extend([8, *x as u64]),
-                    Op::Two(x) => self.said.extend([9, *x as u64]),
-                    Op::Unknown(x) => self.said.extend([10, *x as u64]),
-                    Op::Index => self.said.push(11),
-                    Op::Before => self.said.push(12),
-                    Op::Inverse => self.said.push(13),
-                    Op::Opposite => self.said.push(14),
-                    Op::If => self.said.push(15),
-                    Op::Recursion => self.said.push(16),
-                }
-                self.said.extend([bound.len() as u64, args.len() as u64]);
-                for x in bound {
-                    self.meet(NAME, *x);
-                }
-                for x in args.iter() {
-                    match x {
-                        Inside::Name(x) => {
-                            if self.meet(NAME, *x) {
-                                self.limit(*x);
-                            }
-                        }
-                        Inside::Shape(x) => self.of(x),
-                    }
-                }
-            }
-        }
-        let mut key = Reader { program, said: vec![], met: HashMap::new(), order: vec![] };
-        for (x, (shape, ..)) in wanted.iter().zip(&self.all) {
-            key.said.push(x.along.len() as u64);
-            for index in x.along {
-                key.meet(NAME, index.0);
-                key.limit(index.0);
-            }
-            key.of(shape);
-        }
-        Key { said: key.said, met: key.order }
-    }
-}
-
-/// Where a value is put: in a graph that it makes larger, or in one that already has a value written the same way.
-enum At<'g> {
-    New(&'g mut Graph),
-    There { graph: &'g Graph, last: Slot, back: HashMap<(u8, u32), u32> },
-}
-/// Puts writings there. Each part that several of them share is put once.
-struct Putting<'g> {
-    at: At<'g>,
+/// Puts writings in a graph. Each part that several of them share is put once.
+#[derive(Default)]
+struct Putting {
     /// What each part became, by the address of what it is made of. The part is kept, so that nothing else gets this address.
     done: HashMap<(*const Inside, Op), (Shape, Option<Use>)>,
 }
-impl Putting<'_> {
-    fn slot(&mut self) -> Slot {
-        match &mut self.at {
-            At::New(graph) => graph.slot(),
-            At::There { last, .. } => {
-                *last += 1;
-                *last
-            }
-        }
-    }
-    /// None when the graph does not have it. Every name of a program is another one, so it keeps the same slot everywhere.
-    fn put(&mut self, shape: &Shape, names: &mut BTreeMap<Name, Slot>) -> Option<Use> {
+impl Putting {
+    /// None when it has a name that nothing binds. Every name of a program is another one, so it keeps the same slot everywhere.
+    fn put(&mut self, graph: &mut Graph, shape: &Shape, names: &mut BTreeMap<Name, Slot>) -> Option<Use> {
         let Shape::Node { op, bound, args } = shape else { return None };
         let key = (args.as_ptr(), *op);
         if !args.is_empty()
@@ -291,34 +137,16 @@ impl Putting<'_> {
             return there.clone();
         }
         for b in bound {
-            if !names.contains_key(b) {
-                let slot = self.slot();
-                names.insert(*b, slot);
-            }
+            names.entry(*b).or_insert_with(|| graph.slot());
         }
         let mut mine = Vec::with_capacity(args.len());
         for x in args.iter() {
             mine.push(match x {
                 Inside::Name(x) => names.get(x).map(|x| Arg::Slot(*x)),
-                Inside::Shape(x) => self.put(x, names).map(Arg::Use),
+                Inside::Shape(x) => self.put(graph, x, names).map(Arg::Use),
             });
         }
-        let there = mine.into_iter().collect::<Option<Vec<Arg>>>().and_then(|args| {
-            let bound = bound.iter().map(|b| names[b]).collect();
-            match &mut self.at {
-                At::New(graph) => Some(graph.put(*op, bound, args)),
-                At::There { graph, back, .. } => {
-                    // What the graph does not have gets a number that no step has, so that it is not taken for another one.
-                    let there = |kind: u8, x: u32| back.get(&(kind, x)).copied().unwrap_or(u32::MAX);
-                    let op = match *op {
-                        Op::Table(x) => Op::Table(there(TABLE, x)),
-                        Op::Fixed(x) => Op::Fixed(there(FIXED, x)),
-                        op => op,
-                    };
-                    graph.there(op, bound, args)
-                }
-            }
-        });
+        let there = mine.into_iter().collect::<Option<Vec<Arg>>>().map(|args| graph.put(*op, bound.iter().map(|b| names[b]).collect(), args));
         if !args.is_empty() {
             self.done.insert(key, (shape.clone(), there.clone()));
         }
@@ -329,53 +157,28 @@ impl Putting<'_> {
 impl<'a> Search<'a> {
     /// `reach` is that of the guides.
     pub fn new(program: &'a Program, wanted: Vec<Wanted<'a>>, rules: &[crate::runtime::ir::graph::Rule], reach: Reach) -> Search<'a> {
-        let asked = Asked::new(program, &wanted, reach);
-        Search::of(program, wanted, asked, rules)
-    }
-    pub fn of(program: &'a Program, wanted: Vec<Wanted<'a>>, asked: Asked, rules: &[crate::runtime::ir::graph::Rule]) -> Search<'a> {
         let mut graph = Graph::new();
-        let mut search = Search::put(program, wanted, asked, At::New(&mut graph), BTreeMap::new(), &[]).expect("a new value is always put");
-        graph.settle();
-        graph.grow_enough(rules);
-        search.graph = Arc::new(graph);
-        search
-    }
-
-    /// The same search for another value that is written the same way: `mine` and `theirs` say the same. Nothing is searched
-    /// again.
-    pub fn alike(&self, wanted: Vec<Wanted<'a>>, asked: Asked, mine: &Key, theirs: &Key) -> Option<Search<'a>> {
-        debug_assert!(mine.said == theirs.said, "both values are written the same way");
-        let pairs = || mine.met.iter().zip(&theirs.met);
-        let slots = pairs().filter(|x| x.0.0 == NAME).filter_map(|(a, b)| Some((b.1, *self.slots.get(&a.1)?))).collect();
-        let ready: Vec<Slot> = self.joined.iter().map(|x| self.slots[&x.name]).collect();
-        let at = At::There { graph: &self.graph, last: self.graph.last_slot(), back: pairs().map(|(a, b)| (*b, a.1)).collect() };
-        let mut search = Search::put(self.program, wanted, asked, at, slots, &ready)?;
-        search.graph = self.graph.clone();
-        search.tables = pairs().filter(|x| x.0.0 == TABLE).map(|(a, b)| (a.1, b.1)).collect();
-        Some(search)
-    }
-
-    /// Puts these values there. `names` are the slots of those that are known, and `ready` those of the joined indices.
-    fn put(program: &'a Program, wanted: Vec<Wanted<'a>>, asked: Asked, at: At, mut names: BTreeMap<Name, Slot>, ready: &[Slot]) -> Option<Search<'a>> {
-        let mut to = Putting { at, done: HashMap::new() };
-        let mut indices = BTreeMap::new();
+        let (mut to, mut names, mut indices) = (Putting::default(), BTreeMap::new(), BTreeMap::new());
         for x in wanted.iter().flat_map(|x| x.along) {
-            names.entry(x.0).or_insert_with(|| to.slot());
+            names.entry(x.0).or_insert_with(|| graph.slot());
             indices.insert(x.0, *x);
         }
         let (mut values, mut pieces, mut joined, mut rows) = (vec![], vec![], vec![], vec![]);
-        let mut next = asked.next;
-        for (x, (shape, mine, bound)) in wanted.iter().zip(asked.all) {
+        // A name that nothing has yet.
+        let mut next = program.steps().len() as Name;
+        for x in &wanted {
+            let (shape, mine, bound) = maths_and_pieces(program, x.value, reach, next);
+            next = bound.keys().fold(next, |all, name| all.max(name + 2));
             for (name, id) in bound {
-                names.entry(name).or_insert_with(|| to.slot());
+                names.entry(name).or_insert_with(|| graph.slot());
                 indices.insert(name, id);
             }
-            let value = to.put(&shape, &mut names)?;
+            let value = to.put(&mut graph, &shape, &mut names).expect("each of its names is bound");
             let mut more = vec![];
             if let Some((shape, new)) = one_sum(&shape, &mut next) {
                 for x in new {
                     let mut done = Done::default();
-                    names.insert(x.name, ready.get(joined.len()).copied().unwrap_or_else(|| to.slot()));
+                    names.insert(x.name, graph.slot());
                     // A part that holds the whole sum has the same value with either index, so it is not written again.
                     for piece in mine.iter().chain(&more).filter(|y| [x.outer, x.inner].iter().any(|name| y.shape.depends_on(*name))).cloned().collect::<Vec<_>>() {
                         let mut scope: BTreeMap<Id, Shape> = piece.scope.iter().map(|(id, y)| (*id, x.put_in(y, &mut done))).collect();
@@ -388,19 +191,18 @@ impl<'a> Search<'a> {
                     }
                     joined.push(x);
                 }
-                let same = to.put(&shape, &mut names);
-                if let (At::New(graph), Some(same)) = (&mut to.at, same) {
+                if let Some(same) = to.put(&mut graph, &shape, &mut names) {
                     graph.join(&value, &same);
                 }
             }
             let mut reads = vec![];
             by_rows(program, &shape, &mut reads);
             for ByRow { table, read, places, each, row, same } in reads {
-                let both = (to.put(&read, &mut names), to.put(&same, &mut names));
-                if let (At::New(graph), (Some(a), Some(b))) = (&mut to.at, both) {
+                let both = (to.put(&mut graph, &read, &mut names), to.put(&mut graph, &same, &mut names));
+                if let (Some(a), Some(b)) = both {
                     graph.join(&a, &b);
                 }
-                if let Some(at) = to.put(&row, &mut names) {
+                if let Some(at) = to.put(&mut graph, &row, &mut names) {
                     rows.push(Row { table, read, places, each, at });
                 }
             }
@@ -408,13 +210,15 @@ impl<'a> Search<'a> {
             for piece in mine.into_iter().chain(more) {
                 // A piece that is written in another way in the graph can only hide a place.
                 if piece.shape.is_closed()
-                    && let Some(at) = to.put(&piece.shape, &mut names)
+                    && let Some(at) = to.put(&mut graph, &piece.shape, &mut names)
                 {
                     pieces.push((piece, at));
                 }
             }
         }
-        Some(Search { program, wanted, graph: Arc::default(), values, pieces, indices, slots: names, joined, tables: HashMap::new(), rows, by_class: OnceLock::new() })
+        graph.settle();
+        graph.grow_enough(rules);
+        Search { program, wanted, graph, values, pieces, indices, slots: names, joined, rows, by_class: OnceLock::new() }
     }
 
     /// How many parts of the values the search looks at.
@@ -424,7 +228,7 @@ impl<'a> Search<'a> {
 
     pub fn fits(&mut self, guide: &Guide) -> Vec<Fit> {
         self.by_class = OnceLock::new();
-        guide.fits(Arc::make_mut(&mut self.graph), &self.values)
+        guide.fits(&mut self.graph, &self.values)
     }
 
     /// The parts of the program with this value. They are sorted once, because each table of each place asks for some.
@@ -441,13 +245,8 @@ impl<'a> Search<'a> {
 
     /// Every way to put a kernel there. The tables that it needs are added to `more`, which goes on with the program.
     pub fn places(&mut self, of: &Kernel, guide: &Guide, more: &mut More) -> Vec<Placed> {
-        let fits = self.fits(guide);
-        self.places_of(fits, of, guide, more)
-    }
-    /// The same, when the fits are known.
-    pub fn places_of(&self, fits: Vec<Fit>, of: &Kernel, guide: &Guide, more: &mut More) -> Vec<Placed> {
         let mut all: Vec<Placed> = vec![];
-        for fit in fits {
+        for fit in self.fits(guide) {
             for (single, orders) in self.single(guide, &fit) {
                 if let Some(found) = self.place(of, guide, &fit, &single, orders, more)
                     && !all.contains(&found)
@@ -547,7 +346,7 @@ impl<'a> Search<'a> {
         }
         let (mut tables, mut from) = (BTreeMap::new(), BTreeMap::new());
         for (&table, &there) in &fit.tables {
-            let there = Id(self.tables.get(&there).copied().unwrap_or(there));
+            let there = Id(there);
             let Step::Given { sizes, .. } = of.program.step(Id(table)) else { return None };
             if sizes.len() == 2 && p.known(there).sizes.len() > 2 {
                 // It is read by rows. The plan refuses the kernel when the table has fewer rows than this.
@@ -560,17 +359,12 @@ impl<'a> Search<'a> {
                 tables.insert(Id(table), there);
                 continue;
             }
-            // A table that the program makes for each value of an index around it is never there as a whole.
-            if !p.known(there).free.is_empty() {
+            if !matches!(p.step(there), Step::Given { .. } | Step::Constant { .. }) {
                 return None;
             }
-            for (k, (mine, size)) in sizes.iter().zip(&p.known(there).sizes).enumerate() {
-                match size {
-                    Size::Of(size) => known.is(of.length(*mine), *size),
-                    // What the kernel calculates says how many rows it reads. The plan refuses it when the table has fewer.
-                    Size::Endless if k == 0 => {}
-                    Size::Endless => return None,
-                }
+            for (mine, size) in sizes.iter().zip(&p.known(there).sizes) {
+                let Size::Of(size) = size else { return None };
+                known.is(of.length(*mine), *size);
             }
             tables.insert(Id(table), there);
         }

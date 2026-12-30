@@ -1,5 +1,5 @@
 //! Runs what a description says that each thread does, one thread after the other, and refuses what threads must never do.
-//! It is slow, and it says nothing of the code of the kernel, only of its description (ADR 0066).
+//! It is slow, and it says nothing of the code of the kernel, only of its description (ADR 0073).
 
 use std::{
     collections::{BTreeMap, BTreeSet},

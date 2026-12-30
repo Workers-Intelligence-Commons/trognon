@@ -16,10 +16,9 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, MutexGuard,
-        mpsc::{RecvTimeoutError, Sender, channel},
+        mpsc::{Sender, channel},
     },
     thread,
-    time::Duration,
 };
 use crate::runtime::assembler::parts::{Store, store};
 use crate::runtime::plan::{
@@ -137,7 +136,7 @@ impl Ready {
             Stop::TooLarge(id) => (Code::Outside, format!("{}: the size that the run gives is larger than its maximum", self.at(*id))),
             Stop::Outside(x) => (Code::Outside, format!("{}: the place {} is outside of the table, whose size is {}", self.at(Id(x.step)), x.place, x.size)),
             Stop::NoRoom => (Code::NoRoom, "the memory of the hardware is too small for this run".into()),
-            Stop::WrongPlan | Stop::Unfit(_) | Stop::Faulty | Stop::Unfinished => (Code::WrongProgram, "Trognon has a mistake: the plan that it made for this program is wrong, so nothing ran".into()),
+            Stop::WrongPlan | Stop::Unfit(_) | Stop::Faulty => (Code::WrongProgram, "Trognon has a mistake: the plan that it made for this program is wrong, so nothing ran".into()),
             Stop::Broken => (Code::WrongProgram, "Trognon has a mistake and stopped in the middle of its work, so this program cannot run any more".into()),
             Stop::NotYet(x) => (Code::WrongProgram, format!("{}: Trognon cannot calculate this yet: {}", self.at(x.0), x.1)),
             Stop::Hardware(Failure::NoDevice) => (Code::WrongProgram, "there is no hardware that Trognon can use".into()),
@@ -247,8 +246,7 @@ fn send(ready: &Arc<Ready>, given: Given, writes: Vec<(Id, Set, Lent)>, outcome:
         line.to = Some(to);
         // The thread ends when the program goes away, because the other end goes with it.
         thread::spawn(move || {
-            let mut next = from.recv();
-            while let Ok(Job { ready, number, given, writes, outcome }) = next {
+            for Job { ready, number, given, writes, outcome } in from {
                 let broken = locked(&ready.line).broken.clone().filter(|x| number <= x.0);
                 let found = match broken {
                     Some((_, code, message)) => Err((code, message)),
@@ -260,25 +258,10 @@ fn send(ready: &Arc<Ready>, given: Given, writes: Vec<(Id, Set, Lent)>, outcome:
                     let mut line = locked(&ready.line);
                     line.broken = Some((line.started, *code, message.clone()));
                 }
-                let wait = ready.guarded(|machine| Ok(machine.rests_after())).unwrap_or(Duration::MAX);
-                // Waiting for a run does not keep the program.
-                let program = Arc::downgrade(&ready);
                 drop(ready);
                 outcome.end(match found {
                     Ok(()) => Held::nothing(),
                     Err((code, message)) => Held::new(code, message),
-                });
-                next = from.recv_timeout(wait).or_else(|x| {
-                    if x == RecvTimeoutError::Timeout
-                        && let Some(ready) = program.upgrade()
-                    {
-                        // When this fails, the next run says it.
-                        let _ = ready.guarded(|machine| {
-                            machine.rest();
-                            Ok(())
-                        });
-                    }
-                    from.recv()
                 });
             }
         });
@@ -410,9 +393,50 @@ pub unsafe extern "C" fn trognon_free_run(run: *mut Run) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::plan::room::tests::Takes;
-    use std::{ffi::CStr, sync::mpsc};
+    use crate::runtime::assembler::Code;
+    use crate::runtime::plan::backend::{Backend, Done, Failure, Kernel, Launch, Memory, Prepared};
+    use std::{ffi::CStr, sync::mpsc, time::Duration};
     use trognon_program::Writing;
+
+    /// Hardware on which a mistake of Trognon shows when a code is prepared.
+    struct Broken;
+    impl Backend for Broken {
+        fn facts(&self) -> Vec<(&'static str, String)> {
+            vec![]
+        }
+        fn longest(&self) -> Duration {
+            Duration::MAX
+        }
+        fn free_bytes(&self) -> u64 {
+            1 << 40
+        }
+        fn largest_memory(&self) -> u64 {
+            u64::MAX
+        }
+        fn new_memory(&mut self, _: u64) -> Result<Memory, Failure> {
+            Ok(Memory(0))
+        }
+        fn free_memory(&mut self, _: Memory) {}
+        fn write(&mut self, _: Memory, _: u64, _: &[u8]) -> Result<(), Failure> {
+            Ok(())
+        }
+        fn read(&mut self, _: Memory, _: u64, _: &mut [u8]) -> Result<(), Failure> {
+            Ok(())
+        }
+        fn prepare(&mut self, _: &Code) -> Result<Prepared, Failure> {
+            panic!("a mistake made on purpose")
+        }
+        fn prepare_kernel(&mut self, _: &Kernel) -> Result<Prepared, Failure> {
+            Err(Failure::Refused)
+        }
+        fn free_prepared(&mut self, _: Prepared) {}
+        fn most_groups(&self) -> [u32; 3] {
+            [1; 3]
+        }
+        fn run(&mut self, _: &[Vec<Launch>]) -> Result<Done, Failure> {
+            Err(Failure::Refused)
+        }
+    }
 
     extern "C" fn ended(error: Error, to: *mut c_void) {
         let message = if error.message.is_null() { String::new() } else { unsafe { CStr::from_ptr(error.message) }.to_string_lossy().into_owned() };
@@ -428,9 +452,7 @@ mod tests {
         let i = w.within(n);
         let result = w.for_all(i, &[i]);
         let program = w.end().unwrap();
-        let mut on = Takes::default();
-        on.panics = true;
-        let on = Counted::new(Box::new(on), Arc::default());
+        let on = Counted::new(Box::new(Broken), Arc::default());
         let machine = Sequential::new(program.clone(), Box::new(on), Duration::MAX, &HashMap::new());
         let ready = Arc::new(Ready { number: 0, program, machine: Mutex::new(machine), line: Mutex::default() });
         let mut numbers = [0u32; 4];

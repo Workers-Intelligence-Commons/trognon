@@ -16,7 +16,7 @@ pub fn compile_all() {
     for (name, more) in [("base", &[][..]), ("large", &["-DLARGE"]), ("base_drops", &["-DDROPS_SMALL"]), ("large_drops", &["-DLARGE", "-DDROPS_SMALL"])] {
         compile(Path::new(&format!("{FROM}/base/base.comp")), &out.join(name).with_extension("spv"), more);
     }
-    // A kernel is a folder, and nothing else has to name it (ADR 0059).
+    // A kernel is a folder, and nothing else has to name it (ADR 0072).
     let mut all: Vec<_> = fs::read_dir(format!("{FROM}/kernels")).unwrap().map(|x| x.unwrap().path()).filter(|x| x.is_dir()).collect();
     all.sort();
     let list = all.iter().map(|folder| {

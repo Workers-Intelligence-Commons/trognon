@@ -12,8 +12,6 @@ pub mod groups;
 pub mod kernels;
 pub mod moments;
 mod places;
-mod processor;
 pub mod room;
 pub mod screen;
 pub mod sequential;
-pub mod worth;

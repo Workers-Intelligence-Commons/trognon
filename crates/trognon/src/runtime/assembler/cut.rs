@@ -4,7 +4,7 @@
 //! goes back to that turn: lines before it are passed, and loops around it begin at the turn where they were.
 
 use crate::runtime::assembler::{Code, Given, Line, Type, Var};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// A code whose threads can stop.
 #[derive(Debug, Clone)]
@@ -13,85 +13,6 @@ pub struct Cut {
     /// What each thread holds between two launches. Each one has a table with a number for each thread, and the first
     /// table says in which loop the thread stopped, or 0 when it is done.
     pub held: Vec<Type>,
-    /// The loops of a thread. None when a number that only the calculation knows says how far one of them goes.
-    pub loops: Option<Vec<Loops>>,
-}
-
-/// Loops whose numbers of turns are known before the threads start.
-#[derive(Debug, Clone)]
-pub enum Loops {
-    Repeat { count: Count, body: Vec<Loops> },
-    Either(Vec<Loops>, Vec<Loops>),
-}
-/// A number of turns, or more than it.
-#[derive(Debug, Clone, Copy)]
-pub enum Count {
-    Is(u64),
-    /// This size of the launch.
-    Size(usize),
-}
-
-/// The most steps that a thread can do for these sizes. One that can do more than this in a launch is done at its end.
-pub fn most_steps(all: &[Loops], sizes: &[u64]) -> u64 {
-    all.iter().fold(0, |sum, x| {
-        sum.saturating_add(match x {
-            Loops::Repeat { count, body } => {
-                let count = match count {
-                    Count::Is(x) => *x,
-                    Count::Size(k) => sizes[*k],
-                };
-                count.saturating_mul(most_steps(body, sizes).saturating_add(1))
-            }
-            Loops::Either(yes, no) => most_steps(yes, sizes).max(most_steps(no, sizes)),
-        })
-    })
-}
-
-/// `known` has the numbers that never change once they are there, and `set` those that can.
-fn loops(lines: &[Line], known: &mut BTreeMap<Var, Count>, set: &BTreeSet<Var>) -> Option<Vec<Loops>> {
-    let mut all = vec![];
-    for line in lines {
-        match line {
-            Line::Call { piece, given, to: Some(to) } if piece == "size" && !set.contains(to) => {
-                if let [Given::Natural(k)] = given[..] {
-                    known.insert(*to, Count::Size(k as usize));
-                }
-            }
-            Line::Repeat { index, count, body } => {
-                let count = match count {
-                    Given::Natural(x) => Count::Is(*x),
-                    Given::Var(x) => *known.get(x)?,
-                    _ => return None,
-                };
-                // A turn is never more than how many there are.
-                let outside = if set.contains(index) { None } else { known.insert(*index, count) };
-                let body = loops(body, known, set)?;
-                known.remove(index);
-                known.extend(outside.map(|x| (*index, x)));
-                all.push(Loops::Repeat { count, body });
-            }
-            Line::If { yes, no, .. } => {
-                let (yes, no) = (loops(yes, &mut known.clone(), set)?, loops(no, &mut known.clone(), set)?);
-                if !yes.is_empty() || !no.is_empty() {
-                    all.push(Loops::Either(yes, no));
-                }
-            }
-            Line::Call { .. } | Line::Set { .. } => {}
-        }
-    }
-    Some(all)
-}
-fn sets(lines: &[Line], all: &mut BTreeSet<Var>) {
-    for line in lines {
-        match line {
-            Line::Set { to, .. } => {
-                all.insert(*to);
-            }
-            Line::Repeat { body, .. } => sets(body, all),
-            Line::If { yes, no, .. } => [yes, no].into_iter().for_each(|x| sets(x, all)),
-            Line::Call { .. } => {}
-        }
-    }
 }
 
 /// The same calculation, or none when the code has no loop. The tables of what is held come after `tables` tables. After
@@ -158,9 +79,7 @@ pub fn cut(code: &Code, tables: usize, sizes: usize) -> Option<Cut> {
     new.lines = first.to_vec();
     new.lines.push(when(*condition, lines));
     let held = std::iter::once(Type::Natural).chain(all.iter().map(|x| new.types[x.0 as usize])).collect();
-    let mut set = BTreeSet::new();
-    sets(&code.lines, &mut set);
-    Some(Cut { code: new, held, loops: loops(&code.lines, &mut BTreeMap::new(), &set) })
+    Some(Cut { code: new, held })
 }
 
 fn has_loop(line: &Line) -> bool {
@@ -459,10 +378,6 @@ mod tests {
         let mut whole = HashMap::new();
         let (_, turns) = run(&code, &[], &mut whole);
         let cut = cut(&code, 1, 0).expect("it has loops");
-        // Threads that are said to end at once do.
-        let enough = most_steps(cut.loops.as_ref().expect("numbers say how far each loop goes"), &[]);
-        assert!(enough >= turns);
-        assert!(run(&cut.code, &[enough + 1, 0], &mut HashMap::new()).0);
         for most in 1..=turns + 1 {
             let (mut tables, mut old) = (HashMap::new(), 0);
             for launches in 1.. {

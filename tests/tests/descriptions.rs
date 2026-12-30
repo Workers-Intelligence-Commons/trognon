@@ -1,5 +1,5 @@
 //! What the description of a kernel says that it calculates is what it is meant to calculate, and a description with a mistake
-//! is refused with its line (ADR 0059). Nothing here runs a kernel.
+//! is refused with its line (ADR 0072). Nothing here runs a kernel.
 
 use std::collections::{BTreeMap, HashMap};
 use trognon::runtime::assembler::description::{Description, value};
@@ -109,7 +109,7 @@ fn the_places_of_the_largest() {
     });
 }
 
-/// What a kernel calculates and how it does it are written apart, so each one shows the mistakes of the other (ADR 0066).
+/// What a kernel calculates and how it does it are written apart, so each one shows the mistakes of the other (ADR 0073).
 #[test]
 fn both_parts_of_a_description_agree() {
     let mut wrong = vec![];
@@ -237,7 +237,7 @@ const NOT_SEEN: [&str; 3] = [
     r#"["x34", "add", "i", "i"],"#,
 ];
 
-/// Each kernel with one word of how it calculates in the place of another one, chosen at random (ADR 0066).
+/// Each kernel with one word of how it calculates in the place of another one, chosen at random (ADR 0073).
 #[test]
 fn a_mistake_in_how_a_kernel_calculates_is_seen() {
     let mut random = Random(3);
