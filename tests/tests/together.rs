@@ -1,8 +1,8 @@
 //! Parts that do not need each other are sent to the hardware together, and the others are not (ADR 0063).
 
 use std::{collections::HashMap, time::Duration};
-use trognon::runtime::plan::{backend::Backend, sequential::{Given, Sequential}};
-use trognon_program::{Format, Id, Program, Set, Two, Writing};
+use trognon::kernel_selection::plan::{backend::Backend, sequential::{Given, Sequential}};
+use trognon_user_program::{Format, Id, Program, Set, Two, Writing};
 use trognon_tests::{author::numbers, machines, timed::Timed};
 
 const COUNT: usize = 1000;

@@ -2,11 +2,11 @@
 //! each code is known.
 
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
-use trognon::runtime::plan::{
+use trognon::kernel_selection::plan::{
     kernels::Compiled,
     sequential::{Choice, Sequential, Ways},
 };
-use trognon_program::{Id, Program, Step};
+use trognon_user_program::{Id, Program, Step};
 use trognon_tests::{LONGEST, invented::{Invented, largest}, products::product, shared_out};
 
 /// A kernel with this code, which nothing can run or read.

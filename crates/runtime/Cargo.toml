@@ -1,0 +1,30 @@
+[package]
+name = "trognon"
+description = "Runs the calculations of AI models on graphics cards"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "build/main.rs"
+
+[package.metadata.verus]
+verify = true
+
+[lib]
+# The last one is for the tests.
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = ["vulkan"]
+# The kinds of hardware that the library can use.
+cuda = []
+vulkan = []
+
+[dependencies]
+vstd.workspace = true
+trognon-user-program = { path = "../user_program" }
+trognon-reference = { path = "../reference" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }

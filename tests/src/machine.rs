@@ -5,13 +5,13 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
 };
-use trognon::runtime::assembler::description::{
+use trognon::kernel_selection::assembler::description::{
     Description, Values, Way,
     how::{Block, Do, How, Kind, Math, Memory, Step, Value, Where},
     value,
     words::Word,
 };
-use trognon_program::{Format, Set};
+use trognon_user_program::{Format, Set};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fault {

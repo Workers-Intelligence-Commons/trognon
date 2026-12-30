@@ -2,12 +2,12 @@
 //! the time of every plan is known and does not change, and the right choice can be found by trying them all.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use trognon::runtime::plan::{
+use trognon::kernel_selection::plan::{
     cache::Cache,
     room::{Counted, Share},
     sequential::{Choice, Sequential, Stop, Ways},
 };
-use trognon_program::{Id, Program, Step, Two, Writing};
+use trognon_user_program::{Id, Program, Step, Two, Writing};
 use trognon_tests::{LONGEST, author::{asked, written}, invented::{Invented, largest}, shared_out};
 
 /// The time of a run, and the most memory that it takes. None when it has no room.

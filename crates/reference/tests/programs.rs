@@ -1,7 +1,7 @@
 //! Whole programs, compared with loops that calculate the same thing in f64 (ADR 0065).
 
 use std::collections::HashMap;
-use trognon_program::{Format, Id, One, Program, Set, Two, Writing};
+use trognon_user_program::{Format, Id, One, Program, Set, Two, Writing};
 use trognon_reference::{
     limit::{Error, Hardware, What},
     run::{Failure, Given, Patience, Reference, Table},

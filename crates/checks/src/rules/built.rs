@@ -19,7 +19,7 @@ pub fn wanted(project: &Project, tool: &str) -> String {
 
 const LIBRARIES: [&str; 2] = if cfg!(windows) { ["trognon.dll", "trognon.lib"] } else { ["libtrognon.so", "libtrognon.a"] };
 /// What is needed to build the library.
-const SOURCES: &[&str] = &["Cargo.", "rust-toolchain.toml", "requirements.toml", "include/", "backends/", "crates/", "tests/"];
+const SOURCES: &[&str] = &["Cargo.", "rust-toolchain.toml", "requirements.toml", "include/", "kernels/", "crates/", "tests/"];
 
 /// Copies the project there, writing only what changed so that cargo builds only what changed.
 fn copy(project: &Project, to: &Path) {
@@ -314,18 +314,18 @@ pub fn the_library_works_alone(project: &Project) -> Outcome {
     Outcome::of(faults)
 }
 
-/// Kernels are added with their folders and nothing else (ADR 0072), for each kind of hardware in `backends`.
+/// Kernels are added with their folders and nothing else (ADR 0072), for each kind of hardware in `kernels`.
 pub fn a_new_folder_is_enough(project: &Project) -> Outcome {
     if !cfg!(target_os = "linux") {
         return Outcome::NotTested("the program is only built on Linux for now".into());
     }
     let to = project.root.join("target/added");
     copy(project, &to);
-    let kinds: BTreeSet<&str> = project.under(&["backends/"]).filter_map(|x| x.split('/').nth(1)).collect();
+    let kinds: BTreeSet<&str> = project.under(&["kernels/"]).filter_map(|x| x.split('/').nth(1)).collect();
     let (mut faults, mut missing) = (vec![], vec![]);
     for kind in kinds {
         // The kernels of the project leave the copy, so that only the new folders can serve.
-        for old in fs::read_dir(to.join("backends").join(kind).join("kernels")).unwrap().map(|x| x.unwrap().path()).filter(|x| x.is_dir()) {
+        for old in fs::read_dir(to.join("kernels").join(kind)).unwrap().map(|x| x.unwrap().path()).filter(|x| x.is_dir()) {
             fs::remove_dir_all(old).unwrap();
         }
         match new_folders(project, &to, kind) {
@@ -352,7 +352,7 @@ fn new_folders(project: &Project, to: &Path, kind: &str) -> Outcome {
     let name = from.trim_end_matches('/').rsplit('/').next().unwrap();
     let run = |added: &[&str]| -> Result<String, Outcome> {
         for new in added {
-            let folder = to.join("backends").join(kind).join("kernels").join(new);
+            let folder = to.join("kernels").join(kind).join(new);
             fs::create_dir_all(&folder).unwrap();
             for file in project.under(&[from]) {
                 // The functions of a kernel for CUDA have its name too. In a description, a table could have this name.

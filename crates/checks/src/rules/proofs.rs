@@ -48,7 +48,7 @@ fn assumed(file: &str, text: &str) -> Vec<String> {
 }
 
 pub fn nothing_more_is_assumed(project: &Project) -> Outcome {
-    let found: Vec<_> = project.under(&["crates/reference/src/", "crates/program/", "crates/trognon/"]).filter(|x| x.ends_with(".rs")).flat_map(|x| assumed(x, &project.text(x).unwrap_or_default())).collect();
+    let found: Vec<_> = project.under(&["crates/reference/src/", "crates/user_program/", "crates/runtime/"]).filter(|x| x.ends_with(".rs")).flat_map(|x| assumed(x, &project.text(x).unwrap_or_default())).collect();
     let new: Vec<_> = found.iter().filter(|x| !ASSUMED.contains(&x.as_str())).map(|x| format!("  {x}\n")).collect();
     let gone: Vec<_> = ASSUMED.iter().filter(|x| !found.iter().any(|y| y == *x)).map(|x| format!("{x} is proved or gone, so take it off the list in crates/checks/src/rules/proofs.rs")).collect();
     if new.is_empty() {

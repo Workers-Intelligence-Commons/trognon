@@ -1,12 +1,12 @@
 //! Whole programs with the basic operations alone, compared with the reference (ADR 0058, ADR 0073).
 
 use std::collections::HashMap;
-use trognon::runtime::assembler::parts::{Store, store};
-use trognon::runtime::plan::{
+use trognon::kernel_selection::assembler::parts::{Store, store};
+use trognon::kernel_selection::plan::{
     backend::Backend,
     sequential::{Given, Sequential, Stop},
 };
-use trognon_program::{Format, Id, One, Program, Set, Step, Two, Writing};
+use trognon_user_program::{Format, Id, One, Program, Set, Step, Two, Writing};
 use trognon_reference::{
     limit::Hardware,
     run::{Patience, Reference},

@@ -6,8 +6,8 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use trognon::runtime::assembler::Code;
-use trognon::runtime::plan::backend::{Backend, Done, Failure, Kernel, Launch, Memory, Prepared};
+use trognon::kernel_selection::assembler::Code;
+use trognon::kernel_selection::plan::backend::{Backend, Done, Failure, Kernel, Launch, Memory, Prepared};
 
 /// The time of each piece that was sent, in order.
 pub type Times = Arc<Mutex<Vec<Duration>>>;

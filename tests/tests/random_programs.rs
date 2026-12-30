@@ -2,12 +2,12 @@
 //! reference gives (ADR 0053, ADR 0058, ADR 0073).
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use trognon::runtime::assembler::parts::{Kernels, Made, Parts, Written};
-use trognon::runtime::plan::{
+use trognon::kernel_selection::assembler::parts::{Kernels, Made, Parts, Written};
+use trognon::kernel_selection::plan::{
     room::{Counted, Share},
     sequential::{Given, Sequential, Stop},
 };
-use trognon_program::Step;
+use trognon_user_program::Step;
 use trognon_reference::run::{Failure, Reference};
 use trognon_tests::{
     Random,
@@ -169,7 +169,7 @@ fn a_plan_does_not_depend_on_those_before_it() {
         let mut addresses = std::collections::HashSet::new();
         for _ in 0..6 {
             let ways: Vec<bool> = p.ids().map(|_| random.below(2) == 0).collect();
-            let is_stored = |id: trognon_program::Id, _| ways[id.at()];
+            let is_stored = |id: trognon_user_program::Id, _| ways[id.at()];
             let shown = |x: Result<Parts, _>| x.map(|x| {
                 let mut made: Vec<String> = x.made.iter().map(|x| format!("{x:?}")).collect();
                 made.sort();

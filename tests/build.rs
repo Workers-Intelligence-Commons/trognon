@@ -1,7 +1,7 @@
 //! Compiles the part of the tests that is in C, because only C can use the macros of the header.
 
 #[cfg(feature = "cuda")]
-#[path = "../crates/trognon/build/nvrtc.rs"]
+#[path = "../crates/runtime/build/nvrtc.rs"]
 mod nvrtc;
 
 use std::{env, fs, path::Path, process::Command};
@@ -56,7 +56,7 @@ fn main() {
     });
     #[cfg(feature = "cuda")]
     {
-        println!("cargo:rerun-if-changed=../crates/trognon/build/nvrtc.rs");
+        println!("cargo:rerun-if-changed=../crates/runtime/build/nvrtc.rs");
         println!("cargo:rerun-if-env-changed=TROGNON_NVRTC");
         kernels("cuda", "code.cu", &|from, text| fs::write(from.with_extension("ptx"), nvrtc::compile(from.to_str().unwrap(), text, &[])).unwrap());
     }

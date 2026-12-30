@@ -2,8 +2,8 @@
 //! is refused with its line (ADR 0072). Nothing here runs a kernel.
 
 use std::collections::{BTreeMap, HashMap};
-use trognon::runtime::assembler::description::{Description, value};
-use trognon_program::{Format, Id, Set, Step};
+use trognon::kernel_selection::assembler::description::{Description, value};
+use trognon_user_program::{Format, Id, Set, Step};
 use trognon_reference::{
     limit::{Error, Hardware, What},
     run::Reference,

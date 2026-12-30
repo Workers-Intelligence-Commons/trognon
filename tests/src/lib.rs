@@ -17,11 +17,11 @@ use std::{
     sync::atomic::{AtomicU64, Ordering::Relaxed},
     time::Duration,
 };
-use trognon::runtime::plan::backend::{Backend, Failure};
+use trognon::kernel_selection::plan::backend::{Backend, Failure};
 use lent::Lent;
 use timed::alone;
-pub use trognon::runtime::plan::cases::Random;
-use trognon_program::Format;
+pub use trognon::kernel_selection::plan::cases::Random;
+use trognon_user_program::Format;
 use trognon_reference::limit::{Error, Hardware, What};
 
 /// A picture of a screen at 60 Hz lasts this long, and no piece of work can be longer (ADR 0064).
@@ -41,13 +41,13 @@ macro_rules! hardware {
             #[cfg(feature = $feature)]
             impl Hardware for $name {
                 fn error(&self, what: What, format: Format, x: f64) -> Error {
-                    use trognon::drivers::$kind::Operation;
+                    use trognon::hardware::$kind::Operation;
                     let what = match what {
                         What::Round => Operation::Round,
                         What::One(what) => Operation::One(what),
                         What::Two(what) => Operation::Two(what),
                     };
-                    let trognon::drivers::$kind::Error { relative, absolute } = trognon::drivers::$kind::error(what, format, x);
+                    let trognon::hardware::$kind::Error { relative, absolute } = trognon::hardware::$kind::error(what, format, x);
                     Error { relative, absolute }
                 }
             }
@@ -58,7 +58,7 @@ macro_rules! hardware {
             let mut all: Vec<(Box<dyn Backend>, &'static (dyn Hardware + Sync))> = vec![];
             $(
                 #[cfg(feature = $feature)]
-                match Lent::new($feature, || Ok(Box::new(trognon::drivers::$kind::Device::open(0)?))) {
+                match Lent::new($feature, || Ok(Box::new(trognon::hardware::$kind::Device::open(0)?))) {
                     Ok(device) => all.push((alone(Box::new(device)), &$name)),
                     Err(Failure::NoDevice) => say(concat!("NOT TESTED: ", $feature, ", because this machine has no such hardware or no driver for it")),
                     // The hardware is here, so what fails is a fault to look at.
@@ -76,9 +76,9 @@ macro_rules! hardware {
 pub fn kernels_of(kind: &str) -> &'static [(&'static str, &'static str, &'static [u8])] {
     match kind {
         #[cfg(feature = "cuda")]
-        "cuda" => trognon::drivers::cuda::KERNELS,
+        "cuda" => trognon::hardware::cuda::KERNELS,
         #[cfg(feature = "vulkan")]
-        "vulkan" => trognon::drivers::vulkan::KERNELS,
+        "vulkan" => trognon::hardware::vulkan::KERNELS,
         _ => &[],
     }
 }
@@ -90,9 +90,9 @@ pub fn compiled(kind: &str) -> &'static str {
 pub fn code_in(kind: &str, folder: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
     match kind {
         #[cfg(feature = "cuda")]
-        "cuda" => trognon::drivers::cuda::code_in(folder),
+        "cuda" => trognon::hardware::cuda::code_in(folder),
         #[cfg(feature = "vulkan")]
-        "vulkan" => trognon::drivers::vulkan::code_in(folder),
+        "vulkan" => trognon::hardware::vulkan::code_in(folder),
         _ => Ok(None),
     }
 }

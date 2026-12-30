@@ -7,12 +7,12 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use trognon::runtime::assembler::Code;
-use trognon::runtime::plan::{
+use trognon::kernel_selection::assembler::Code;
+use trognon::kernel_selection::plan::{
     backend::{Backend, Done, Failure, Kernel, Launch, Memory, Prepared, Threads},
     sequential::Given,
 };
-use trognon_program::{Id, Program, Set, Step};
+use trognon_user_program::{Id, Program, Set, Step};
 
 /// Hardware that calculates nothing. What it takes to run is added in `spent`.
 pub struct Invented {

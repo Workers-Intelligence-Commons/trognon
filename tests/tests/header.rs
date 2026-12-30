@@ -11,8 +11,8 @@ use std::{
     },
     time::Duration,
 };
-use trognon::runtime::assembler::parts::{Store, store};
-use trognon_program::{Format, Id, One, Program, Set, Step, Two};
+use trognon::kernel_selection::assembler::parts::{Store, store};
+use trognon_user_program::{Format, Id, One, Program, Set, Step, Two};
 use trognon_reference::run::{Failure, Reference};
 use trognon_tests::{
     Random,
@@ -346,7 +346,7 @@ fn the_kernels_cache_serves_only_where_nothing_changed() {
     let entries = |text: &str| text.matches("[kernels]").count();
     // The same lines, with a last line that says that they are whole.
     let checked = |lines: &[String]| {
-        let check = trognon::runtime::plan::fingerprint::fingerprint(lines.iter().map(String::as_bytes));
+        let check = trognon::kernel_selection::plan::fingerprint::fingerprint(lines.iter().map(String::as_bytes));
         format!("[kernels]\n{}\ncheck = {check}\n", lines.join("\n"))
     };
 

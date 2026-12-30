@@ -9,7 +9,7 @@ use crate::{
     value::Around,
 };
 use std::collections::HashMap;
-use trognon_program::{Format, Id, Kind, One, Program, Size, Step, Two};
+use trognon_user_program::{Format, Id, Kind, One, Program, Size, Step, Two};
 
 /// The error of an operation is at most `relative` × |result| + `absolute`.
 #[derive(Debug, Clone, Copy)]

@@ -1,14 +1,14 @@
 //! The check accepts the plans that Trognon makes, and refuses those with a deliberate mistake (ADR 0063).
 
 use std::{cell::RefCell, collections::HashMap};
-use trognon::runtime::assembler::{Given, Line, Var};
-use trognon::runtime::assembler::long::cuts;
-use trognon::runtime::assembler::parts::{Counts, Does, Item, Kernels, Made, Part, Parts, Table, Written};
-use trognon::runtime::plan::{
+use trognon::kernel_selection::assembler::{Given, Line, Var};
+use trognon::kernel_selection::assembler::long::cuts;
+use trognon::kernel_selection::assembler::parts::{Counts, Does, Item, Kernels, Made, Part, Parts, Table, Written};
+use trognon::kernel_selection::plan::{
     check::{Moment, Table as Place, accepts},
     moments::Moments,
 };
-use trognon_program::{Format, Id, One, Range, Set, Two, Writing};
+use trognon_user_program::{Format, Id, One, Range, Set, Two, Writing};
 use trognon_tests::{
     Random,
     author::{asked, written},
@@ -68,7 +68,7 @@ fn right_plans_are_accepted_and_wrong_ones_refused() {
         let Some((p, wanted, ..)) = written(seed) else { continue };
         let mut random = Random(seed + 4);
         let ways: Vec<bool> = p.ids().map(|_| random.below(2) == 0).collect();
-        let is_stored = |id: trognon_program::Id, _| ways[id.at()];
+        let is_stored = |id: trognon_user_program::Id, _| ways[id.at()];
         let wanted = Made::Whole(wanted);
         let mut nothing = Written::default();
         let Ok(Parts { items, .. }) = Parts::new(&p, std::slice::from_ref(&wanted), &is_stored, Kernels::NONE, &mut nothing) else { continue };

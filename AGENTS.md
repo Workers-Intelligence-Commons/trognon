@@ -20,23 +20,22 @@ Use these words in the code and in the texts:
 
 ## Where things are
 
-The code in Rust is in `crates`, and the code that runs on the hardware is in `backends`. A program goes through these places in this order:
+The code in Rust is in `crates`, and the kernels are in `kernels`, with one folder for each kind of hardware. A program goes through these places in this order:
 
-1. `include` holds the C header, and `crates/trognon/src/api` the functions behind it.
-2. `crates/program` holds what the person wrote, as a tree.
-3. `crates/trognon/src/runtime/ir` finds the parts that a kernel can do. It asks questions about kernels and never knows one by name.
-4. `crates/trognon/src/runtime/assembler` answers these questions from the descriptions, and puts the pieces written by hand together.
-5. `crates/trognon/src/runtime/plan` measures, chooses, checks and runs.
-6. `crates/trognon/src/drivers` talks to the driver of each kind of hardware.
-7. `backends` holds, for each kind of hardware, the code of the base and the kernels.
+1. `include` holds the C header, and `crates/runtime/src/public_api` the functions behind it.
+2. `crates/user_program` holds what the person wrote, as a tree.
+3. `crates/runtime/src/kernel_selection/ir` finds the parts that a kernel can do. It asks questions about kernels and never knows one by name.
+4. `crates/runtime/src/kernel_selection/assembler` answers these questions from the descriptions, and puts the pieces written by hand together.
+5. `crates/runtime/src/kernel_selection/plan` measures, chooses, checks and runs.
+6. `crates/runtime/src/hardware` talks to the driver of each kind of hardware, and holds the code of the base for it.
 
-`crates/reference` and `tests` judge the others. `crates/reference` can use `crates/program` and no other part of what it judges. `crates/checks` is what `scripts/verify` and `scripts/test` run, and `crates/packaging` makes and signs the archives that people download. The shortcuts are in a repository of their own, `trognon-helpers`, which uses only the C header.
+`crates/reference` and `tests` judge the others. `crates/reference` can use `crates/user_program` and no other part of what it judges. The library calls it only to judge a kernel that software gives. `crates/checks` is what `scripts/verify` and `scripts/test` run, and `crates/packaging` makes and signs the archives that people download. The shortcuts are in a repository of their own, `trognon-helpers`, which uses only the C header.
 
 ## Never change a kernel to suit the rest
 
 When a kernel does not fit the description, the assembler or a check, correct the description, the assembler or the check. The code of a kernel changes only to make this kernel faster or right. The rest of Trognon knows a kernel by its description alone ([ADR 0061](docs/adr/0061-only-the-code-of-a-kernel-knows-the-code-of-a-kernel.md)).
 
-To test a change outside `backends`, look for the name of a kernel in it. If there is one, the change is wrong.
+To test a change outside `kernels`, look for the name of a kernel in it. If there is one, the change is wrong.
 
 ## Adding a kernel
 

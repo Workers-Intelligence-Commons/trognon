@@ -4,12 +4,12 @@ use crate::project::Project;
 
 /// What decides whether a mistake is seen: the tests, what is right, the errors that are allowed, and what runs the checks.
 fn judges(file: &str) -> bool {
-    let is_error_of_hardware = file.starts_with("crates/trognon/src/drivers/") && file.ends_with("/errors.rs");
+    let is_error_of_hardware = file.starts_with("crates/runtime/src/hardware/") && file.ends_with("/errors.rs");
     ["tests/", "crates/checks/", "crates/reference/", "scripts/verify", "scripts/test"].iter().any(|x| file.starts_with(x)) || is_error_of_hardware
 }
 fn is_code_of_a_kernel(file: &str) -> bool {
     let parts: Vec<_> = file.split('/').collect();
-    parts.len() > 4 && parts[0] == "backends" && parts[2] == "kernels" && !file.ends_with("/description.toml")
+    parts.len() > 3 && parts[0] == "kernels" && !file.ends_with("/description.toml")
 }
 
 /// The files with lines that were removed or changed since the last commit, and how many. New lines alone do not count.

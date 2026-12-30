@@ -3,14 +3,14 @@
 use crate::{Outcome, project::{Project, words}};
 
 /// What the library is made of, and what judges it.
-const TROGNON: &[&str] = &["crates/trognon/", "crates/program/", "crates/reference/"];
+const TROGNON: &[&str] = &["crates/runtime/", "crates/user_program/", "crates/reference/"];
 
-/// The folder of the kernels, or that of the basic operations, in a backend. A kernel that serves only the tests has its own
+/// The folder of a kernel, or that of the basic operations of a kind of hardware. A kernel that serves only the tests has its own
 /// folder in `tests/kernels/<kind of hardware>`.
 fn is_written_for_hardware(file: &str) -> bool {
     match file.split('/').collect::<Vec<_>>()[..] {
-        ["backends", _, "base" | "kernels", _, ..] => true,
-        ["tests", "kernels", _, _, _] => true,
+        ["kernels", _, _, _, ..] | ["tests", "kernels", _, _, _] => true,
+        ["crates", "runtime", "src", "hardware", _, "base", _] => true,
         _ => false,
     }
 }
@@ -50,7 +50,7 @@ pub fn no_kernel_is_named_outside_its_folder(project: &Project) -> Outcome {
         let mut places = vec![];
         for file in &project.files {
             // A kernel of another kind of hardware can have the same name, and the records can speak of anything.
-            let is_its_own = file.split('/').nth(2) == Some("kernels") && file.split('/').nth(3) == Some(&name);
+            let is_its_own = file.starts_with("kernels/") && file.split('/').nth(2) == Some(&name);
             if is_its_own || file.starts_with("docs/") || file.starts_with("examples/") {
                 continue;
             }
@@ -78,7 +78,7 @@ See docs/adr/0059-a-kernel-is-a-folder-with-its-code-and-its-description.md",
 pub fn only_two_places_open_the_code_of_a_kernel(project: &Project) -> Outcome {
     let can_open = |file: &str| {
         let parts: Vec<_> = file.split('/').collect();
-        matches!(parts[..], ["crates", "trognon", "build", _] | ["crates", "trognon", "src", "drivers", _, "join.rs"])
+        matches!(parts[..], ["crates", "runtime", "build", _] | ["crates", "runtime", "src", "hardware", _, "join.rs"])
     };
     // What the build makes of the basic operations, such as "/cuda/base.ptx".
     let is_basic = |x: &str| matches!(x.split('/').collect::<Vec<_>>()[..], ["", _, file] if file.starts_with("base") || file.starts_with("large"));
@@ -90,7 +90,7 @@ pub fn only_two_places_open_the_code_of_a_kernel(project: &Project) -> Outcome {
                 x.contains("kernels/") && !x.ends_with("description.toml") || x.starts_with("code.") || [".spv", ".ptx", ".cu", ".comp", ".glsl"].iter().any(|end| x.ends_with(end)) && !is_basic(x)
             });
             if is_wrong {
-                faults.push(format!("{file}:{} opens code written for the hardware, and only the build of the library and join.rs of a driver can", k + 1));
+                faults.push(format!("{file}:{} opens code written for the hardware, and only the build of the library and join.rs of a kind of hardware can", k + 1));
             }
         }
     }
@@ -106,9 +106,9 @@ pub fn the_reference_uses_only_the_program(project: &Project) -> Outcome {
         if line.starts_with('[') {
             is_inside = line.contains("dependencies");
         } else if let Some(name) = line.split(['=', '.', ' ']).next().filter(|x| is_inside && !x.is_empty() && !x.starts_with('#'))
-            && !["vstd", "trognon-program"].contains(&name)
+            && !["vstd", "trognon-user-program"].contains(&name)
         {
-            faults.push(format!("crates/reference/Cargo.toml uses {name}, and only crates/program can be used there"));
+            faults.push(format!("crates/reference/Cargo.toml uses {name}, and only crates/user_program can be used there"));
         }
     }
     Outcome::of(faults)
@@ -116,12 +116,15 @@ pub fn the_reference_uses_only_the_program(project: &Project) -> Outcome {
 
 /// Each part of the library, and the others that it can use. All of them can use the program that the person wrote.
 const PARTS: &[(&str, &[&str])] = &[
-    ("runtime::ir", &[]),
-    ("runtime::assembler", &[]),
-    ("runtime::plan", &["runtime::ir", "runtime::assembler"]),
-    ("drivers::cuda", &["runtime::assembler", "runtime::plan"]),
-    ("drivers::vulkan", &["runtime::assembler", "runtime::plan"]),
-    ("api", &["runtime::assembler", "runtime::plan", "drivers", "trognon_reference"]),
+    ("kernel_selection::ir", &[]),
+    ("kernel_selection::assembler", &[]),
+    ("kernel_selection::plan", &["kernel_selection::ir", "kernel_selection::assembler"]),
+    ("hardware::cuda", &["kernel_selection::assembler", "kernel_selection::plan"]),
+    ("hardware::vulkan", &["kernel_selection::assembler", "kernel_selection::plan"]),
+    // A kernel that the software gives is compared with the basic operations, and the reference says how far apart both can be.
+    ("public_api::compare", &["public_api", "kernel_selection::plan", "trognon_reference"]),
+    ("public_api::hardware", &["kernel_selection::plan", "hardware", "trognon_reference"]),
+    ("public_api", &["kernel_selection::assembler", "kernel_selection::plan", "hardware"]),
 ];
 
 /// The lines of a file that use a part of the library that this one cannot, or that hide which part they use.
@@ -141,13 +144,13 @@ fn uses_too_much(part: &str, can: &[&str], text: &str) -> Vec<usize> {
 /// A part that knows too much of the others cannot change without them. Nothing that looks for the kernels, for example, can
 /// know the hardware (ADR 0061).
 pub fn each_part_uses_only_some_others(project: &Project) -> Outcome {
-    const FROM: &str = "crates/trognon/src/";
+    const FROM: &str = "crates/runtime/src/";
     let mut faults = vec![];
     for file in project.under(&[FROM]).filter(|x| x.ends_with(".rs")) {
         let path = file[FROM.len()..].trim_end_matches(".rs").replace('/', "::");
-        let Some((part, can)) = PARTS.iter().find(|x| path.starts_with(&format!("{}::", x.0))) else {
+        let Some((part, can)) = PARTS.iter().find(|x| path.strip_prefix(x.0).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))) else {
             // These only name the parts.
-            if !["lib", "runtime::mod", "drivers::mod"].contains(&&*path) {
+            if !["lib", "kernel_selection::mod", "hardware::mod"].contains(&&*path) {
                 faults.push(format!("{file} is in no part of the library that crates/checks/src/rules/files.rs knows"));
             }
             continue;
@@ -182,25 +185,27 @@ mod tests {
             uses_too_much(part, can, line) == [1]
         };
         for (part, line) in [
-            ("runtime::ir", "use crate::drivers::cuda::Device;"),
-            ("runtime::ir", "let x = crate::runtime::assembler::Code::default();"),
-            ("runtime::ir", "use crate::{runtime::ir::graph, drivers};"),
-            ("runtime::ir", "use super::super::assembler::Code;"),
-            ("runtime::plan", "use trognon_reference::limit::Error;"),
-            ("runtime::plan", "pub(crate) fn a() { crate::api::log::say() }"),
-            ("drivers::cuda", "use crate::drivers::vulkan::Device;"),
-            ("drivers::cuda", "use crate::runtime::planner::x;"),
-            ("api", "use crate::runtime::ir::graph;"),
+            ("kernel_selection::ir", "use crate::hardware::cuda::Device;"),
+            ("kernel_selection::ir", "let x = crate::kernel_selection::assembler::Code::default();"),
+            ("kernel_selection::ir", "use crate::{kernel_selection::ir::graph, hardware};"),
+            ("kernel_selection::ir", "use super::super::assembler::Code;"),
+            ("kernel_selection::plan", "use trognon_reference::limit::Error;"),
+            ("kernel_selection::plan", "pub(crate) fn a() { crate::public_api::log::say() }"),
+            ("hardware::cuda", "use crate::hardware::vulkan::Device;"),
+            ("hardware::cuda", "use crate::kernel_selection::planner::x;"),
+            ("public_api", "use crate::kernel_selection::ir::graph;"),
+            ("public_api", "use trognon_reference::run::Reference;"),
+            ("hardware::cuda", "use trognon_reference::limit::Error;"),
         ] {
             assert!(seen(part, line), "{part}: {line}");
         }
         for (part, line) in [
-            ("runtime::ir", "use crate::runtime::ir::{graph, maths}; // not crate::drivers"),
-            ("runtime::ir", "use trognon_program::Id;"),
-            ("runtime::plan", "use crate::runtime::assembler::Code;"),
-            ("runtime::plan", "use super::sequential::Plan;"),
-            ("drivers::cuda", "use crate::runtime::plan::backend::Backend;"),
-            ("api", "crate::drivers::$kind::error(what, trognon_reference::limit::What::Round)"),
+            ("kernel_selection::ir", "use crate::kernel_selection::ir::{graph, maths}; // not crate::hardware"),
+            ("kernel_selection::ir", "use trognon_user_program::Id;"),
+            ("kernel_selection::plan", "use crate::kernel_selection::assembler::Code;"),
+            ("kernel_selection::plan", "use super::sequential::Plan;"),
+            ("hardware::cuda", "use crate::kernel_selection::plan::backend::Backend;"),
+            ("public_api::hardware", "crate::hardware::$kind::error(what, trognon_reference::limit::What::Round)"),
         ] {
             assert!(!seen(part, line), "{part}: {line}");
         }

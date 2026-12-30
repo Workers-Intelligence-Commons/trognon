@@ -2,7 +2,7 @@
 //! with it, so each rule has its case here (ADR 0065).
 
 use std::collections::HashMap;
-use trognon_program::{Format, Id, One, Set, Two, Writing};
+use trognon_user_program::{Format, Id, One, Set, Two, Writing};
 use trognon_reference::{
     limit::{Error, Hardware, What},
     run::{Failure, Given, Patience, Reference, Table},

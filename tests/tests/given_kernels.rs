@@ -8,7 +8,7 @@ use std::{
     sync::{Mutex, mpsc::{Sender, channel}},
     time::Duration,
 };
-use trognon::runtime::{assembler::description::Description, plan::kernels::settings};
+use trognon::kernel_selection::{assembler::description::Description, plan::kernels::settings};
 use trognon_tests::{Random, compiled, header::*, kernels_of, machines, say};
 
 static LOGS: Mutex<Vec<String>> = Mutex::new(vec![]);

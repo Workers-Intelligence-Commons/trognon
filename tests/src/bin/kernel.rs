@@ -1,5 +1,5 @@
 //! Runs every test of one kernel: `cargo run -p trognon-tests --bin kernel -- <folder>`. The folder holds description.toml and
-//! the compiled code. For a kernel of the project, its folder in `backends` is enough, because the build compiled it.
+//! the compiled code. For a kernel of the project, its folder in `kernels` is enough, because the build compiled it.
 
 use std::{path::Path, process::ExitCode};
 use trognon_tests::{code_in, kernels::all_tests, kernels_of, machines};

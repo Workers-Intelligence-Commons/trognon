@@ -1,17 +1,17 @@
 //! A kernel is found in the maths that a person wrote, whatever the way they wrote it (ADR 0060).
 
 use std::collections::HashMap;
-use trognon::runtime::assembler::{
+use trognon::kernel_selection::assembler::{
     description::{self, Description, Values},
     parts,
 };
-use trognon::runtime::ir::{
+use trognon::kernel_selection::ir::{
     guide::Guide,
     place::{More, Placed, Search, Wanted},
     rules::rules,
 };
-use trognon::runtime::plan::kernels::{Known, MOST};
-use trognon_program::{Format, Id, One, Program, Set, Step, Two, Writing};
+use trognon::kernel_selection::plan::kernels::{Known, MOST};
+use trognon_user_program::{Format, Id, One, Program, Set, Step, Two, Writing};
 use trognon_reference::run::{Failure, Given, Reference};
 use trognon_tests::{
     Random,
@@ -37,7 +37,7 @@ fn fits(kernel: &Known, program: &Program, value: Id, free: &[Id]) -> usize {
 /// the kernel, calculated by the reference, gives the values of the program.
 fn fits_all(kernel: &Known, program: &Program, values: &[(Id, &[Id])]) -> (usize, usize) {
     let wanted = || values.iter().map(|x| Wanted { value: x.0, along: x.1, has_any_order: false }).collect();
-    let mut search = Search::new(program, wanted(), &rules(), trognon::runtime::ir::guide::Guide::reach(&kernel.guides, MOST));
+    let mut search = Search::new(program, wanted(), &rules(), trognon::kernel_selection::ir::guide::Guide::reach(&kernel.guides, MOST));
     let mut more = More::new(program);
     let (mut found, mut count) = (vec![], 0);
     for guide in &kernel.guides {
@@ -412,7 +412,7 @@ fn chosen_rows(tokens: f64, is_by_row: bool) -> Vec<[f64; 2]> {
     });
     let along = if is_by_row { [r, t] } else { [t, r] };
     let p = end(w, value, &along);
-    let mut search = Search::new(&p, vec![Wanted { value, along: &along, has_any_order: false }], &rules(), trognon::runtime::ir::guide::Guide::reach(&kernel.guides, MOST));
+    let mut search = Search::new(&p, vec![Wanted { value, along: &along, has_any_order: false }], &rules(), trognon::kernel_selection::ir::guide::Guide::reach(&kernel.guides, MOST));
     let mut more = More::new(&p);
     let found: Vec<Placed> = kernel.guides.iter().flat_map(|guide| kernel.with(|of| search.places(of, guide, &mut more))).collect();
     let p = more.writing.end().unwrap_or_else(|x| panic!("{x:?}"));

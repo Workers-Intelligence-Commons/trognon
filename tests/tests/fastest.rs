@@ -2,11 +2,11 @@
 //! faster than the others, so that what changes between two measures of one plan cannot hide it.
 
 use std::{collections::HashMap, time::Duration};
-use trognon::runtime::plan::{
+use trognon::kernel_selection::plan::{
     backend::Backend,
     sequential::{Given, Sequential, Ways},
 };
-use trognon_program::{Id, One, Program, Two, Writing};
+use trognon_user_program::{Id, One, Program, Two, Writing};
 use trognon_tests::{machines, say, timed::{Times, Timed}};
 
 /// How many times each plan is measured, once the first runs found how large its pieces can be.

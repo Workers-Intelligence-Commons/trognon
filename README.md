@@ -15,7 +15,7 @@ A program describes a calculation with three ideas: calculate on numbers, read a
 ```c
 #include "trognon.h"
 
-trognon_program *program = trognon_begin();
+trognon_user_program *program = trognon_begin();
 trognon_let a = trognon_given(TROGNON_REAL_32, 256, 256);
 trognon_let b = trognon_given(TROGNON_REAL_32, 256, 256);
 trognon_let i = trognon_in(256), j = trognon_in(256), k = trognon_in(256);
@@ -58,7 +58,7 @@ The library is then in `target/release`.
 
 To add a kernel, you write one folder with its code and a description of what it calculates and how. Trognon finds where the kernel fits in a program, and uses it when it is the fastest. [tests/kernels](tests/kernels) holds an example for each kind of hardware.
 
-The folder of a kernel of the project goes in `kernels`, under its kind of hardware in [backends](backends). Software can also give its own kernel while it runs, with `trognon_add_kernel`. The code of this kernel must already be compiled.
+The folder of a kernel of the project goes in [kernels](kernels), under its kind of hardware. Software can also give its own kernel while it runs, with `trognon_add_kernel`. The code of this kernel must already be compiled.
 
 ## Changing Trognon
 
