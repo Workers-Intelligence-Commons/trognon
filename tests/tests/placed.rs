@@ -4,8 +4,9 @@ use std::{borrow::Cow, collections::HashMap, sync::Arc};
 use trognon::kernel_selection::plan::{
     backend::Failure,
     kernels::Compiled,
-    sequential::{Choice, Given, Sequential, Stop, Ways},
+    sequential::{Given, Sequential, Stop},
 };
+use trognon::kernel_selection::assembler::parts::{Origin, To};
 use trognon_user_program::{Format, Id, One, Program, Set, Step, Two, Writing};
 use trognon_reference::run::Reference;
 use trognon_tests::{
@@ -57,18 +58,18 @@ fn a_kernel_gives_the_right_results_wherever_it_is_put() {
             };
             let first = machine.choices(&[wanted]).unwrap();
             let (mut ran, mut lacks) = (0, None);
-            for (rank, (choice, _)) in first.iter().enumerate().filter(|x| matches!(x.1.0, Choice::Kernel(_))) {
-                for setting in 1..=machine.settings_of(*choice) {
-                    let mut ways: Ways = first.clone();
-                    ways[rank].1 = setting;
+            for (k, &(id, _)) in first.iter().enumerate() {
+                for origin in machine.origins_of(id).into_iter().filter(|x| matches!(x, Origin::Kernel { to: To::Table, .. })) {
+                    let mut ways = first.clone();
+                    ways[k].1 = origin;
                     match machine.run_with(&here, &[wanted], &ways) {
                         Ok(found) => {
-                            judge(&format!("{choice:?} with its settings {setting}"), &found);
+                            judge(&format!("{id:?} from {origin:?}"), &found);
                             ran += 1;
                         }
                         Err(Stop::Unfit(_)) => {}
                         Err(Stop::Hardware(Failure::Lacks(what))) => lacks = Some(what),
-                        Err(stop) => panic!("{name}, {choice:?} with its settings {setting}: {stop:?}"),
+                        Err(stop) => panic!("{name}, {id:?} from {origin:?}: {stop:?}"),
                     }
                 }
             }
@@ -80,7 +81,7 @@ fn a_kernel_gives_the_right_results_wherever_it_is_put() {
             for run in 0..2 {
                 judge(&format!("run {run}"), &machine.run(&here, &[wanted]).unwrap());
             }
-            println!("{name}: {ran} plans with a kernel are right, and Trognon takes {:?}", machine.taken().iter().filter(|x| x.1 > 0).collect::<Vec<_>>());
+            println!("{name}: {ran} plans with a kernel are right, and Trognon takes {:?}", machine.taken());
         }
     }
 }
@@ -161,34 +162,30 @@ fn a_kernel_joined_with_what_reads_it_gives_the_right_results() {
             let first = machine.choices(&wanted).unwrap();
             let has_to_join = matches!(reader, Reader::Same | Reader::Sometimes);
             let (mut ran, mut lacks) = (0, None);
-            for (at, (choice, _)) in first.iter().enumerate() {
-                let Choice::Kernel(rank) = *choice else { continue };
-                let together = first.iter().position(|x| x.0 == Choice::Joined(rank)).expect("each kernel of the tests can be joined");
-                for setting in 1..=machine.settings_of(*choice) {
-                    let mut found = vec![];
-                    for is_joined in [0, 1] {
-                        let mut ways = first.clone();
-                        (ways[at].1, ways[together].1) = (setting, is_joined);
-                        let before = machine.joined();
-                        match machine.run_with(&given, &wanted, &ways) {
-                            Ok(x) => found.push(x),
-                            Err(Stop::Unfit(_)) => break,
-                            Err(Stop::Hardware(Failure::Lacks(what))) => {
-                                lacks = Some(what);
-                                break;
-                            }
-                            Err(stop) => panic!("{reader:?}, {choice:?} with its settings {setting}, joined: {is_joined}: {stop:?}"),
-                        }
+            for (at, &(id, _)) in first.iter().enumerate() {
+                for origin in machine.origins_of(id) {
+                    let Origin::Kernel { to, .. } = origin else { continue };
+                    let mut ways = first.clone();
+                    ways[at].1 = origin;
+                    let before = machine.joined();
+                    let found = match machine.run_with(&given, &wanted, &ways) {
+                        Ok(x) => x,
+                        Err(Stop::Unfit(_)) => continue,
                         // Not every place of a kernel can be joined, for example when it writes its table in another order.
-                        let is_open = machine.joined() > before;
-                        assert!(!is_open || is_joined == 1, "{reader:?}, {choice:?}: joined when nobody asked for it");
-                        for (k, right) in right.iter().enumerate() {
-                            let found = numbers(&p, wanted[k], &found[is_joined as usize][k]);
-                            let wrong = (0..found.len()).find(|&i| !right.accepts(i, found[i]));
-                            assert!(found.len() == right.numbers.len() && wrong.is_none(), "{reader:?}, {choice:?} with its settings {setting}, joined: {is_joined}: the number {wrong:?} is wrong");
+                        Err(Stop::NotYet(_)) if to == To::Next => continue,
+                        Err(Stop::Hardware(Failure::Lacks(what))) => {
+                            lacks = Some(what);
+                            continue;
                         }
-                        ran += is_open as usize;
+                        Err(stop) => panic!("{reader:?}, {id:?} from {origin:?}: {stop:?}"),
+                    };
+                    assert_eq!(machine.joined() > before, to == To::Next, "{reader:?}, {id:?} from {origin:?}: another plan ran");
+                    for (k, right) in right.iter().enumerate() {
+                        let found = numbers(&p, wanted[k], &found[k]);
+                        let wrong = (0..found.len()).find(|&i| !right.accepts(i, found[i]));
+                        assert!(found.len() == right.numbers.len() && wrong.is_none(), "{reader:?}, {id:?} from {origin:?}: the number {wrong:?} is wrong");
                     }
+                    ran += (to == To::Next) as usize;
                 }
             }
             match lacks {
@@ -203,7 +200,7 @@ fn a_kernel_joined_with_what_reads_it_gives_the_right_results() {
                     assert_eq!((0..found.len()).find(|&i| !right.accepts(i, found[i])), None, "{reader:?}, run {run}: a number is wrong");
                 }
             }
-            println!("{reader:?}: {ran} plans with a joined kernel are right, and Trognon takes {:?}", machine.taken().iter().filter(|x| x.1 > 0).collect::<Vec<_>>());
+            println!("{reader:?}: {ran} plans with a joined kernel are right, and Trognon takes {:?}", machine.taken());
         }
     }
 }
@@ -287,7 +284,7 @@ fn a_kernel_that_the_hardware_lacks_is_not_used() {
             let found = numbers(&p, wanted, &machine.run(&here, &[wanted]).unwrap()[0]);
             assert_eq!((0..found.len()).find(|&i| !right.accepts(i, found[i])), None, "a number is wrong");
         }
-        let has_kernel = machine.taken().iter().any(|x| matches!(x.0, Choice::Kernel(_)) && x.1 > 0);
+        let has_kernel = machine.taken().iter().any(|x| matches!(x.1, Origin::Kernel { .. }));
         assert!(!has_kernel, "{kind}: a kernel that cannot run was taken");
     }
 }

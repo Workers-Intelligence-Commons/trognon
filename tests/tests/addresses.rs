@@ -4,6 +4,7 @@
 use std::{collections::HashMap, sync::{Arc, atomic::{AtomicU64, Ordering}}, time::Duration};
 use trognon::kernel_selection::assembler::base::PIECES;
 use trognon::kernel_selection::plan::sequential::{Given, Sequential, Stop};
+use trognon::kernel_selection::assembler::parts::Origin;
 use trognon_user_program::{Id, Kind, One, Program, Range, Set, Step, Two, Writing};
 use trognon_tests::{
     Random,
@@ -25,7 +26,7 @@ fn run(p: &Program, wanted: Id, given: &Given) -> Option<Vec<f64>> {
     // Only programs that keep nothing between two runs can be asked to take a plan.
     let keeps = p.ids().any(|id| matches!(p.step(id), Step::Before { .. }) && p.is_along_runs(id));
     let mut all = vec![];
-    for way in [None, Some(1), Some(0)].into_iter().take(if keeps { 1 } else { 3 }) {
+    for way in [None, Some(Origin::Table), Some(Origin::Again)].into_iter().take(if keeps { 1 } else { 3 }) {
         let (mut machine, wrong) = new();
         let found = match way {
             None => machine.run(&given, &[wanted]),

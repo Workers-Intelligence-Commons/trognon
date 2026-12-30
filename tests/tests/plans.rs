@@ -3,12 +3,12 @@
 use std::{cell::RefCell, collections::HashMap};
 use trognon::kernel_selection::assembler::{Given, Line, Var};
 use trognon::kernel_selection::assembler::long::cuts;
-use trognon::kernel_selection::assembler::parts::{Counts, Does, Item, Kernels, Made, Part, Parts, Table, Written};
+use trognon::kernel_selection::assembler::parts::{Does, Item, Origin, Origins, Made, Part, Parts, Table, Written};
 use trognon::kernel_selection::plan::{
     check::{Moment, Table as Place, accepts},
     moments::Moments,
 };
-use trognon_user_program::{Format, Id, One, Range, Set, Two, Writing};
+use trognon_user_program::{Format, One, Range, Set, Two, Writing};
 use trognon_tests::{
     Random,
     author::{asked, written},
@@ -68,10 +68,11 @@ fn right_plans_are_accepted_and_wrong_ones_refused() {
         let Some((p, wanted, ..)) = written(seed) else { continue };
         let mut random = Random(seed + 4);
         let ways: Vec<bool> = p.ids().map(|_| random.below(2) == 0).collect();
-        let is_stored = |id: trognon_user_program::Id, _| ways[id.at()];
+        let chosen = |id: trognon_user_program::Id| Some(if ways[id.at()] { Origin::Table } else { Origin::Again });
+        let origins = Origins { chosen: &chosen, ..Origins::FIRST };
         let wanted = Made::Whole(wanted);
         let mut nothing = Written::default();
-        let Ok(Parts { items, .. }) = Parts::new(&p, std::slice::from_ref(&wanted), &is_stored, Kernels::NONE, &mut nothing) else { continue };
+        let Ok(Parts { items, .. }) = Parts::new(&p, std::slice::from_ref(&wanted), origins, &mut nothing) else { continue };
         // Each table in a memory of its own.
         let known = RefCell::new(HashMap::<Table, usize>::new());
         let apart = |table: &Table| {
@@ -126,8 +127,8 @@ fn looks_at_its_places(most: Option<usize>) -> Vec<bool> {
     let p = w.end().unwrap();
     let mut written = Written::default();
     written.cuts = most.map(|most| cuts(&p, most)).unwrap_or_default();
-    let is_stored = |_: Id, counts: Counts| counts.is_written;
-    let parts = Parts::new(&p, &[Made::Whole(result)], &is_stored, Kernels::NONE, &mut written).unwrap_or_else(|_| panic!("it can be written"));
+    let origins = Origins { has_table: |counts| counts.is_written, ..Origins::FIRST };
+    let parts = Parts::new(&p, &[Made::Whole(result)], origins, &mut written).unwrap_or_else(|_| panic!("it can be written"));
     let parts = parts.items.iter().map(|x| if let Item::Part(part) = x { part } else { panic!("there is no recursion") });
     let reads = parts.filter(|x| x.tables.contains(&Table::Numbers(a)));
     reads.map(|x| x.tables.iter().any(|x| matches!(x, Table::Faults(..)))).collect()
@@ -224,7 +225,7 @@ fn a_thread_that_failed_still_reads_inside() {
     let p = w.end().unwrap();
     assert!(p.is_always_inside()[read.at()], "nobody looks at the second place, so this test sees something");
     let mut written = Written::default();
-    let parts = Parts::new(&p, &[Made::Whole(result)], &|_, _| false, Kernels::NONE, &mut written).unwrap_or_else(|_| panic!("it can be written"));
+    let parts = Parts::new(&p, &[Made::Whole(result)], Origins { has_table: |_| false, ..Origins::FIRST }, &mut written).unwrap_or_else(|_| panic!("it can be written"));
     let [Item::Part(part)] = &parts.items[..] else { panic!("one part makes it") };
     let Does::Code(code) = &part.does else { panic!("there is no kernel") };
     for number in 0..THREADS {

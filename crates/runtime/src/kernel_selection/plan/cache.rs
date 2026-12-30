@@ -3,7 +3,7 @@
 //! It has one part for each machine and each program, with one name and one value on each line. A person can read it, and
 //! what is wrong in it can make a run slower but never false, because every way gives the right result.
 
-use crate::kernel_selection::plan::{chosen::{Choice, Chosen}, facts::Facts, fingerprint::fingerprint};
+use crate::kernel_selection::plan::{chosen::{Chosen, Origin, To}, facts::Facts, fingerprint::fingerprint};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -30,22 +30,15 @@ impl Entry {
         let bytes = |x: u64| if x == u64::MAX { "any".into() } else { format!("{x} bytes") };
         lines.push(format!("plan.memory.from = {}", bytes(chosen.memory.0)));
         lines.push(format!("plan.memory.to = {}", bytes(chosen.memory.1)));
-        for (choice, all) in &chosen.ways {
-            let way = |x: u32| match (choice, x) {
-                (Choice::Table(_), 0) => "again".into(),
-                (Choice::Table(_), _) => "table".into(),
-                (Choice::Joined(_), 0) => "apart".into(),
-                (Choice::Joined(_), _) => "together".into(),
-                (Choice::Kernel(_), 0) => "none".into(),
-                (Choice::Kernel(_), x) => format!("settings {x}"),
-            };
+        let way = |x: Origin| match x {
+            Origin::Again => "again".into(),
+            Origin::Table => "table".into(),
+            Origin::Kernel { rank, setting, to: To::Table } => format!("kernel {rank} settings {setting}"),
+            Origin::Kernel { rank, setting, to: To::Next } => format!("kernel {rank} settings {setting} together"),
+        };
+        for (id, all) in &chosen.ways {
             let all: Vec<String> = all.iter().map(|&(from, x)| if from == 0 { way(x) } else { format!("{} from {from}", way(x)) }).collect();
-            let name = match choice {
-                Choice::Table(id) => format!("value.{}", id.0),
-                Choice::Kernel(rank) => format!("kernel.{rank}"),
-                Choice::Joined(rank) => format!("joined.{rank}"),
-            };
-            lines.push(format!("plan.{name} = {}", all.join(", ")));
+            lines.push(format!("plan.value.{} = {}", id.0, all.join(", ")));
         }
         Entry { lines }
     }
@@ -75,10 +68,12 @@ impl Entry {
         if others.len() != facts.len() || !facts.iter().all(|(name, x)| others.contains(&(name, x))) {
             return None;
         }
-        let way = |x: &str| match x {
-            "table" | "together" => Some(1),
-            "again" | "none" | "apart" => Some(0),
-            _ => x.strip_prefix("settings ")?.parse().ok(),
+        let way = |x: &str| match x.split(' ').collect::<Vec<_>>()[..] {
+            ["again"] => Some(Origin::Again),
+            ["table"] => Some(Origin::Table),
+            ["kernel", rank, "settings", setting] => Some(Origin::Kernel { rank: rank.parse().ok()?, setting: setting.parse().ok()?, to: To::Table }),
+            ["kernel", rank, "settings", setting, "together"] => Some(Origin::Kernel { rank: rank.parse().ok()?, setting: setting.parse().ok()?, to: To::Next }),
+            _ => None,
         };
         let bytes = |x: &str| if x == "any" { Some(u64::MAX) } else { x.strip_suffix(" bytes")?.parse().ok() };
         let mut chosen = Chosen::default();
@@ -91,14 +86,8 @@ impl Entry {
                         Some((x, from)) => Some((from.parse().ok()?, way(x)?)),
                         None => Some((0, way(x)?)),
                     };
-                    let (kind, rank) = name.strip_prefix("plan.")?.split_once('.')?;
-                    let choice = match kind {
-                        "kernel" => Choice::Kernel(rank.parse().ok()?),
-                        "joined" => Choice::Joined(rank.parse().ok()?),
-                        "value" => Choice::Table(Id(rank.parse().ok()?)),
-                        _ => return None,
-                    };
-                    chosen.ways.push((choice, x.split(", ").map(from).collect::<Option<_>>()?));
+                    let id = Id(name.strip_prefix("plan.value.")?.parse().ok()?);
+                    chosen.ways.push((id, x.split(", ").map(from).collect::<Option<_>>()?));
                 }
             }
         }

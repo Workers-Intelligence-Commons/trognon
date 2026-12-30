@@ -9,7 +9,7 @@ use crate::{
     solver::solve,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use trognon::kernel_selection::assembler::after::only_writes;
+use trognon::kernel_selection::assembler::{Code, Given, Line, Type};
 use trognon::kernel_selection::assembler::description::{Description, Values, What, Way, how::How, value};
 use trognon::kernel_selection::plan::{
     backend::{After, Backend, Failure as Refusal, Kernel, Launch, Memory, Prepared, Threads},
@@ -235,6 +235,16 @@ const STOPS: &str = "the kernel does not run";
 /// What sits around each table, to see when a kernel writes outside.
 const AROUND: usize = 256;
 const MARK: u8 = 0xA5;
+
+/// What only writes each number that a kernel gives at its place, in its first table.
+fn only_writes() -> Code {
+    let mut code = Code::default();
+    let [place, number, to] = [Type::Natural, Type::Real, Type::Address].map(|of| code.var(of));
+    let call = |piece: &str, given: Vec<Given>, to| Line::Call { piece: piece.into(), given, to };
+    code.given = Some([place, number]);
+    code.lines = vec![call("table", vec![Given::Natural(0)], Some(to)), call("write_real_32", [to, place, number].map(Given::Var).to_vec(), None)];
+    code
+}
 
 /// Runs the code of a kernel for these cases, then for the frozen ones, and compares it with the reference (ADR 0073). One
 /// launch at a time goes to the hardware. When the code `is_joined`, what comes next only writes each number at its place.

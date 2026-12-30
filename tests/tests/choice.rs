@@ -5,8 +5,9 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use trognon::kernel_selection::plan::{
     cache::Cache,
     room::{Counted, Share},
-    sequential::{Choice, Sequential, Stop, Ways},
+    sequential::{Sequential, Stop, Ways},
 };
+use trognon::kernel_selection::assembler::parts::Origin;
 use trognon_user_program::{Id, Program, Step, Two, Writing};
 use trognon_tests::{LONGEST, author::{asked, written}, invented::{Invented, largest}, shared_out};
 
@@ -44,12 +45,12 @@ fn the_fastest_plan_that_fits_is_taken() {
             return (wrong, compared, varied);
         }
         let ways = Sequential::new(p.clone(), Box::new(on), LONGEST, &HashMap::new()).unwrap().choices(&[wanted]);
-        let Ok(ways) = ways.map(|x| x.into_iter().map(|x| x.0).collect::<Vec<Choice>>()) else { return (wrong, compared, varied) };
+        let Ok(ways) = ways.map(|x| x.into_iter().map(|x| x.0).collect::<Vec<Id>>()) else { return (wrong, compared, varied) };
         // All of them are tried, so there cannot be many.
         if ways.is_empty() || ways.len() > 7 {
             return (wrong, compared, varied);
         }
-        let every: Vec<Ways> = (0..1u32 << ways.len()).map(|x| ways.iter().enumerate().map(|(k, &id)| (id, x >> k & 1)).collect()).collect();
+        let every: Vec<Ways> = (0..1u32 << ways.len()).map(|x| ways.iter().enumerate().map(|(k, &id)| (id, if x >> k & 1 == 1 { Origin::Table } else { Origin::Again })).collect()).collect();
         for limit in [u64::MAX, 2048, 1024, 512, 256] {
             let times: Vec<Duration> = every.iter().filter_map(|x| time(&p, seed, limit, wanted, Some(x))).collect();
             let found = time(&p, seed, limit, wanted, None);
@@ -108,13 +109,13 @@ fn the_parts_of_a_large_program_share_the_memory() {
             (Sequential::new(p.clone(), Box::new(Counted::new(Box::new(on), share)), LONGEST, &HashMap::new()).unwrap(), spent)
         };
         let given = largest(&p);
-        let ways: Vec<Choice> = ready(u64::MAX).0.choices(&wanted).unwrap().into_iter().map(|x| x.0).collect();
+        let ways: Vec<Id> = ready(u64::MAX).0.choices(&wanted).unwrap().into_iter().map(|x| x.0).collect();
         let mut found = vec![];
         for limit in [u64::MAX, 4000, 2500, 2000, 1800, 1700, 1600] {
             let (mut machine, spent) = ready(limit);
             let mut best: Option<Duration> = None;
             for x in 0..1u32 << ways.len() {
-                let ways: Ways = ways.iter().enumerate().map(|(k, &id)| (id, x >> k & 1)).collect();
+                let ways: Ways = ways.iter().enumerate().map(|(k, &id)| (id, if x >> k & 1 == 1 { Origin::Table } else { Origin::Again })).collect();
                 *spent.lock().unwrap() = Duration::ZERO;
                 match machine.run_with(&given, &wanted, &ways) {
                     Ok(_) => {

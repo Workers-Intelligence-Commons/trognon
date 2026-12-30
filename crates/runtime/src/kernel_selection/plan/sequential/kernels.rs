@@ -1,11 +1,11 @@
 //! Puts the kernels in the program, and says whether one serves for the sizes of a run.
 
-use super::{Extent, Given, Made, Plan, Room, Sequential, Stop, Table, Written, first_choice};
+use super::{Extent, Given, Made, Plan, Room, Sequential, Stop, Table, Written};
 use crate::kernel_selection::plan::{cases::encoded, kernels::{Compiled, MOST}};
 use std::{collections::HashSet, sync::Arc};
 use crate::kernel_selection::assembler::{
     description::{Values, Way, value},
-    parts::{self, Does, Item, Kernels, Part, Parts, Placed, Store},
+    parts::{self, Does, Item, Origins, Part, Parts, Placed, Store},
 };
 use crate::kernel_selection::ir::{
     guide::Guide,
@@ -105,7 +105,7 @@ impl Sequential {
         let x = place::Placed { sizes: what.sizes.values().map(itself).collect(), tables: what.tables.values().map(itself).collect(), from: Default::default(), same: vec![], at_least: vec![], orders: vec![] };
         let wish = Wish { made: Made::Whole(result.all), value: result.value, along: result.along.clone() };
         let Some((placed, used)) = whole(&self.program, &wish, kernel, &x) else { return false };
-        (self.placed, self.used, self.written, self.is_alone) = (vec![placed], vec![used], Written::default(), true);
+        (self.placed, self.used, self.written) = (vec![placed], vec![used], Written::default());
         true
     }
 
@@ -116,7 +116,7 @@ impl Sequential {
         // A table that depends on an index around it is never made whole.
         for id in p.ids().filter(|x| !p.known(*x).sizes.is_empty() && p.known(*x).free.is_empty() && !matches!(p.step(*x), Step::Given { .. } | Step::Constant { .. } | Step::Before { .. })) {
             // What the base cannot do yet, a kernel is not asked for.
-            let Ok(Parts { made, choices, .. }) = Parts::new(p, &[Made::Whole(id)], &first_choice, Kernels::NONE, &mut self.written) else { continue };
+            let Ok(Parts { made, choices, .. }) = Parts::new(p, &[Made::Whole(id)], Origins::FIRST, &mut self.written) else { continue };
             let once = |id: &Id| if p.known(*id).sizes.is_empty() { Made::Once { value: *id, conditions: vec![], fixed: vec![], order: vec![] } } else { Made::Whole(*id) };
             all.extend(made.into_keys().chain(choices.keys().map(once)));
         }

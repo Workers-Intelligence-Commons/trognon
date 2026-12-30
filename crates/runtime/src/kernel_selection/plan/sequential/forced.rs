@@ -1,6 +1,7 @@
 //! What only the tests ask for: to run a plan that Trognon would not choose, and to make a wrong one.
 
-use super::{Choice, Given, Made, Sequential, Stop, Ways};
+use super::{Given, Made, Sequential, Stop, Ways};
+use crate::kernel_selection::assembler::parts::Origin;
 use trognon_user_program::{Id, Step};
 
 impl Sequential {
@@ -15,9 +16,9 @@ impl Sequential {
         self.written.forget();
         Ok(found)
     }
-    /// How many choices of its settings a kernel has.
-    pub fn settings_of(&self, choice: Choice) -> u32 {
-        if let Choice::Kernel(rank) = choice { self.used[rank].kernel.settings.len() as u32 } else { 1 }
+    /// Everything that this value can come from, with every choice of the settings of each kernel.
+    pub fn origins_of(&self, id: Id) -> Vec<Origin> {
+        self.origins(id, |rank| (1..=self.used[rank].kernel.settings.len() as u32).collect())
     }
     /// The code of each of these kernels, in the order of their bytes.
     pub fn codes_of(&self, used: &[(usize, u32)]) -> Vec<Vec<u8>> {

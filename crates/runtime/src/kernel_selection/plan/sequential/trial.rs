@@ -4,10 +4,10 @@
 //! with the sizes at their minimum, in the middle and at their maximum. Between two of them the time follows a straight
 //! line. A part runs alone, with tables full of one number, and is measured for all the places where it is the same.
 
-use super::{Choice, Does, Extent, Kernels, Given, Item, Made, Parts, Plan, Ready, Room, Sequential, Step, Stop, Table, Ways, Work, first_choice, longest_of};
+use super::{Does, Extent, Given, Item, Made, Parts, Plan, Ready, Room, Sequential, Step, Stop, Table, Ways, Work, longest_of};
 use crate::kernel_selection::plan::{
     backend::Failure,
-    chosen::{Chosen, changes, ways as ways_from},
+    chosen::{Chosen, changes},
     facts::{self, Facts},
     fingerprint::fingerprint,
 };
@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use crate::kernel_selection::assembler::parts::{self, Store};
+use crate::kernel_selection::assembler::parts::{self, Origin, Origins, Store, To};
 use trognon_user_program::{Id, Set};
 
 /// A part with these sizes and this number of threads: always the same work.
@@ -57,15 +57,11 @@ fn size_of(given: &Given) -> u64 {
 /// A faster plan: its ways, its seconds, the addresses of its items, and the values whose way changed.
 type Better = (Ways, f64, HashSet<usize>, Vec<usize>);
 
-/// Whether trying every way of this many values asks for no more trials than changing them by one and by two after each
-/// improvement, which is about the cube of how many they are.
-fn is_small(count: usize) -> bool {
-    1u64.checked_shl(count as u32).is_some_and(|x| x <= (count as u64 + 1).pow(3))
-}
-
-/// Whether a kernel is joined says nothing while it is not used, so both choices are judged together.
-fn are_one(a: Choice, b: Choice) -> bool {
-    matches!((a, b), (Choice::Kernel(x), Choice::Joined(y)) | (Choice::Joined(y), Choice::Kernel(x)) if x == y)
+/// Whether trying every way of these values, when each one can change to this many others, asks for no more trials than changing
+/// them by one and by two after each improvement, which is about the cube of how many changes there are.
+fn is_small(others: &[usize]) -> bool {
+    let most = (others.iter().sum::<usize>() as u64 + 1).saturating_pow(3);
+    others.iter().try_fold(1u64, |all, &x| all.checked_mul(x as u64 + 1)).is_some_and(|x| x <= most)
 }
 
 /// Forgets what was judged with a value whose parts are among those that changed from `before` to `after`.
@@ -84,6 +80,7 @@ impl Sequential {
         found.push(("program", fingerprint([format!("{:?}", self.program.steps()).as_bytes()])));
         found.push(("results", fingerprint([format!("{all:?}").as_bytes()])));
         let kernels: Vec<&[u8]> = self.used.iter().map(|x| x.kernel.content.as_bytes()).collect();
+        found.push(("kernels.places", kernels.len().to_string()));
         found.push(("kernels", fingerprint(kernels)));
         found.push(("launch.longest", format!("{} us", self.longest.as_micros())));
         facts::cleaned(found)
@@ -133,10 +130,10 @@ impl Sequential {
     /// calculated again each time, so the tables that spare the fewest calculations for their size leave first.
     pub(super) fn leaner(&mut self, given: &Given, all: &[Made]) -> Result<Option<Ways>, Stop> {
         let mut x = Try { given: given.clone(), ..Try::default() };
-        let Parts { choices, .. } = Parts::new(&self.program, all, &first_choice, Kernels::NONE, &mut self.written)?;
-        let mut stored: Vec<(Id, f64)> = choices.into_iter().filter(|&(id, counts)| first_choice(id, counts)).map(|(id, counts)| (id, counts.times / counts.cells)).collect();
+        let Parts { choices, .. } = Parts::new(&self.program, all, Origins::FIRST, &mut self.written)?;
+        let mut stored: Vec<(Id, f64)> = choices.into_iter().filter(|x| x.1.has_table_at_first()).map(|(id, counts)| (id, counts.times / counts.cells)).collect();
         stored.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        let without = |count: usize| -> Ways { stored[..count].iter().map(|x| (Choice::Table(x.0), 0)).collect() };
+        let without = |count: usize| -> Ways { stored[..count].iter().map(|x| (x.0, Origin::Again)).collect() };
         let mut is_fit = |new: &mut Sequential, count: usize| match new.plan(all, &without(count)) {
             Ok(mut plan) => new.fits(&mut plan, &mut x, all, &mut { u64::MAX }),
             // This way cannot be prepared.
@@ -166,7 +163,7 @@ impl Sequential {
         if self.fits(&mut plan, &mut of_this_run(), all, &mut { u64::MAX })?
             && let Some(found) = self.search(&ways, &ways, &mut of_this_run(), all, &mut { u64::MAX })?
         {
-            ways = found.0;
+            ways = found;
         }
         self.smallest.insert((all.to_vec(), size_of(given)), (ways.clone(), self.available()));
         Ok(ways)
@@ -182,9 +179,9 @@ impl Sequential {
     /// The fastest settings of each kernel for these sizes, each one measured alone: they change neither what it reads nor what
     /// it gives.
     fn settle(&mut self, x: &mut Try, ways: &Ways) -> Result<(), Stop> {
-        for (choice, _) in ways {
-            if let Choice::Kernel(rank) = choice {
-                self.settle_one(x, *rank)?;
+        for rank in 0..self.placed.len() {
+            if ways.iter().any(|x| self.placed[rank].gives.value() == Some(x.0)) {
+                self.settle_one(x, rank)?;
             }
         }
         Ok(())
@@ -257,7 +254,7 @@ impl Sequential {
                 tries.truncate(k);
                 break;
             };
-            fastest = found.0;
+            fastest = found;
             plans.push(fastest.clone());
         }
         let Some(last) = tries.last_mut() else { return Ok(Chosen::default()) };
@@ -280,13 +277,8 @@ impl Sequential {
             };
             starts.push(start);
         }
-        let of = |k: usize, (choice, way): (Choice, u32)| {
-            let others: Vec<(u64, bool)> = starts.iter().zip(&plans).map(|(start, plan)| (*start, (plan[k].1 > 0) != (way > 0))).collect();
-            let used: Vec<u32> = plans.iter().map(|x| x[k].1).collect();
-            (choice, ways_from(&starts, &others, way > 0, &used))
-        };
-        let ways = ways.iter().enumerate().map(|(k, x)| of(k, *x)).collect();
-        Ok(Chosen { ways, memory: (least, most) })
+        let plans: Vec<(u64, Ways)> = starts.into_iter().zip(plans).collect();
+        Ok(Chosen::new(&plans, (least, most)))
     }
 
     /// The minimum, the middle and the maximum. The maximum is that of the program, or the largest that fits. `most` is
@@ -321,21 +313,32 @@ impl Sequential {
         Ok(found)
     }
 
-    /// The same ways, but for this choice. A kernel that begins to serve takes the place of those that make the same table.
-    fn other(&self, ways: &Ways, k: usize, settings: &HashMap<usize, u32>) -> Ways {
-        let mut ways = ways.clone();
-        let new = match ways[k] {
-            (Choice::Table(_) | Choice::Joined(_), 0) => 1,
-            // One that does not serve has settings that are refused.
-            (Choice::Kernel(rank), 0) => {
-                let gives = &self.placed[rank].gives;
-                ways.iter_mut().filter(|x| matches!(x.0, Choice::Kernel(other) if self.placed[other].gives == *gives)).for_each(|x| x.1 = 0);
-                settings[&rank].max(1)
+    /// Everything that this value can come from, when `settings` says which ones of each kernel serve.
+    pub(super) fn origins(&self, id: Id, settings: impl Fn(usize) -> Vec<u32>) -> Vec<Origin> {
+        let is_written = matches!(self.program.step(id), Step::ForAll { .. }) || self.written.cuts.contains(&id);
+        let mut all = if is_written { vec![Origin::Table] } else { vec![Origin::Again, Origin::Table] };
+        for (rank, _) in self.placed.iter().enumerate().filter(|x| x.1.gives.value() == Some(id)) {
+            for setting in settings(rank) {
+                let to: &[To] = if self.used[rank].kernel.joined.is_some() { &[To::Table, To::Next] } else { &[To::Table] };
+                all.extend(to.iter().map(|&to| Origin::Kernel { rank, setting, to }));
             }
-            _ => 0,
+        }
+        all
+    }
+    /// The same ways, but for this value, which comes from each of its other origins.
+    fn others(&self, ways: &Ways, k: usize, settings: &HashMap<usize, u32>) -> Vec<Ways> {
+        let (id, now) = ways[k];
+        // A kernel that does not serve has no settings.
+        let all = self.origins(id, |rank| settings.get(&rank).copied().filter(|x| *x > 0).into_iter().collect());
+        let with = |origin: Origin| {
+            let mut ways = ways.clone();
+            ways[k].1 = origin;
+            ways
         };
-        ways[k].1 = new;
-        ways
+        all.into_iter().filter(|x| *x != now).map(with).collect()
+    }
+    fn is_small(&self, ways: &Ways, values: &[usize], settings: &HashMap<usize, u32>) -> bool {
+        is_small(&values.iter().map(|&k| self.others(ways, k, settings).len()).collect::<Vec<_>>())
     }
 
     /// The bytes that a plan needs, with room for what one part reads and never changes. None when a size has no answer.
@@ -364,15 +367,17 @@ impl Sequential {
         Ok(is_fit)
     }
 
-    /// The fastest ways found at these sizes, and how much longer the other way of each value takes than the first one. It is
-    /// below 0 when the other way is taken, and infinite when it is refused. The search starts from `near`, the fastest ways
-    /// at other sizes, because few of them change with the size.
-    fn search(&mut self, first: &Ways, near: &Ways, x: &mut Try, all: &[Made], most: &mut u64) -> Result<Option<(Ways, Vec<f64>)>, Stop> {
+    /// The fastest ways found at these sizes. The search starts from `near`, the fastest ways at other sizes, because few of them
+    /// change with the size.
+    fn search(&mut self, first: &Ways, near: &Ways, x: &mut Try, all: &[Made], most: &mut u64) -> Result<Option<Ways>, Stop> {
         self.settle(x, first)?;
         // The settings of a kernel are those of these sizes, and it does not serve when none is accepted.
-        let of_these_sizes = |&(choice, way): &(Choice, u32)| match choice {
-            Choice::Kernel(rank) if way > 0 => (choice, x.settings[&rank]),
-            _ => (choice, way),
+        let of_these_sizes = |&(id, origin): &(Id, Origin)| match origin {
+            Origin::Kernel { rank, to, .. } => match x.settings[&rank] {
+                0 => (id, Origin::Table),
+                setting => (id, Origin::Kernel { rank, setting, to }),
+            },
+            _ => (id, origin),
         };
         let near: Ways = near.iter().map(of_these_sizes).collect();
         let mut now = first.clone();
@@ -385,7 +390,6 @@ impl Sequential {
         {
             (now, best, items) = (near, time, new);
         }
-        let mut more = vec![f64::INFINITY; now.len()];
         // The items that change with each value. Two values that change the same one have to be judged together.
         let mut changed: Vec<HashSet<usize>> = vec![HashSet::new(); now.len()];
         // Those that would be faster with more memory. Any other one can make room for them.
@@ -408,39 +412,32 @@ impl Sequential {
                 };
                 is_whole = false;
                 forget(&mut judged, &changed, &items, &new, &pair);
-                for &k in &pair {
-                    more[k] = if (ways[k].1 > 0) == (first[k].1 > 0) { time - best } else { best - time };
-                }
                 waiting.extend((0..now.len()).filter(|i| !pair.contains(i) && pair.iter().any(|&k| !changed[*i].is_disjoint(&changed[k]))));
                 (now, best, items) = (ways, time, new);
                 continue;
             };
-            let ways = self.other(&now, k, &x.settings);
-            let Some((time, new)) = self.total(all, &ways, x, best)? else { continue };
-            changed[k] = items.symmetric_difference(&new).copied().collect();
-            let Some(time) = time else { continue };
-            let is_first = (now[k].1 > 0) == (first[k].1 > 0);
-            if time >= best {
-                more[k] = if is_first { time - best } else { best - time };
-                continue;
+            let mut touched: Option<HashSet<usize>> = None;
+            let mut better: Option<(Ways, f64, HashSet<usize>)> = None;
+            for ways in self.others(&now, k, &x.settings) {
+                let least = better.as_ref().map_or(best, |x| x.1);
+                let Some((time, new)) = self.total(all, &ways, x, least)? else { continue };
+                touched.get_or_insert_default().extend(items.symmetric_difference(&new));
+                let Some(time) = time.filter(|x| *x < least) else { continue };
+                let Ok(mut plan) = self.plan(all, &ways) else { continue };
+                if !self.fits(&mut plan, x, all, most)? {
+                    refused.insert(k);
+                    continue;
+                }
+                better = Some((ways, time, new));
             }
-            let Ok(mut plan) = self.plan(all, &ways) else { continue };
-            if !self.fits(&mut plan, x, all, most)? {
-                refused.insert(k);
-                continue;
-            }
-            more[k] = if is_first { time - best } else { best - time };
+            changed[k] = touched.unwrap_or_else(|| std::mem::take(&mut changed[k]));
+            let Some((ways, time, new)) = better else { continue };
             is_whole &= judged.is_empty();
             forget(&mut judged, &changed, &items, &new, &[k]);
             (now, best, items) = (ways, time, new);
             waiting.extend((0..now.len()).filter(|&i| i != k && !waiting.contains(&i) && !changed[i].is_disjoint(&changed[k])).collect::<Vec<_>>());
         }
-        // The last time that a value was judged can be before others changed, so only the ways say which one is taken.
-        for ((more, now), first) in more.iter_mut().zip(&now).zip(first) {
-            let far = if more.is_finite() { more.abs() } else { f64::MAX };
-            *more = if (now.1 > 0) != (first.1 > 0) { -far.max(f64::MIN_POSITIVE) } else if more.is_finite() { far } else { *more };
-        }
-        Ok(Some((now, more)))
+        Ok(Some(now))
     }
 
     /// A faster plan that fits, where the ways of several values change.
@@ -453,20 +450,20 @@ impl Sequential {
             let mut k = 0;
             while k < group.len() {
                 let i = group[k];
-                let is_tied = |j: &usize| !changed[i].is_disjoint(&changed[*j]) || !refused.is_empty() || are_one(now[i].0, now[*j].0);
+                let is_tied = |j: &usize| !changed[i].is_disjoint(&changed[*j]) || !refused.is_empty();
                 group.extend(left.iter().copied().filter(is_tied));
                 left.retain(|j| !group.contains(j));
                 k += 1;
             }
             group.sort_unstable();
-            if is_small(group.len()) && !judged.contains(&group) {
+            if self.is_small(now, &group, &x.settings) && !judged.contains(&group) {
                 if let Some(better) = self.every(now, &group, x, all, most, best)? {
                     return Ok(Some(better));
                 }
                 judged.insert(group);
             }
         }
-        if is_small(now.len()) {
+        if self.is_small(now, &(0..now.len()).collect::<Vec<_>>(), &x.settings) {
             return Ok(None);
         }
         match self.pair(now, x, all, most, best, changed, refused, judged)? {
@@ -478,9 +475,15 @@ impl Sequential {
     /// The fastest plan that fits among all those where only these values change, when it is faster.
     fn every(&mut self, now: &Ways, group: &[usize], x: &mut Try, all: &[Made], most: &mut u64, best: f64) -> Result<Option<Better>, Stop> {
         let mut faster = vec![];
-        for some in 1..1u64 << group.len() {
-            let values: Vec<usize> = group.iter().enumerate().filter(|(k, _)| some >> k & 1 == 1).map(|x| *x.1).collect();
-            let ways = values.iter().fold(now.clone(), |ways, &k| self.other(&ways, k, &x.settings));
+        let mut every = vec![(now.clone(), vec![])];
+        for &k in group {
+            let more: Vec<(Ways, Vec<usize>)> = every.iter().flat_map(|(ways, values)| {
+                let values = [&values[..], &[k]].concat();
+                self.others(ways, k, &x.settings).into_iter().map(move |x| (x, values.clone()))
+            }).collect();
+            every.extend(more);
+        }
+        for (ways, values) in every.into_iter().skip(1) {
             // When no plan fits yet, most of these do not either. A plan that needs little memory can be very slow, so only
             // those that fit are measured.
             if best.is_infinite() {
@@ -512,20 +515,23 @@ impl Sequential {
     fn pair(&mut self, now: &Ways, x: &mut Try, all: &[Made], most: &mut u64, best: f64, changed: &[HashSet<usize>], refused: &HashSet<usize>, judged: &mut HashSet<Vec<usize>>) -> Result<Option<Better>, Stop> {
         for i in 0..now.len() {
             for j in i + 1..now.len() {
-                if changed[i].is_disjoint(&changed[j]) && !refused.contains(&i) && !refused.contains(&j) && !are_one(now[i].0, now[j].0) {
+                if changed[i].is_disjoint(&changed[j]) && !refused.contains(&i) && !refused.contains(&j) {
                     continue;
                 }
                 if judged.contains(&vec![i, j]) {
                     continue;
                 }
-                let ways = self.other(&self.other(now, i, &x.settings), j, &x.settings);
-                let Some((Some(time), items)) = self.total(all, &ways, x, best)?.filter(|x| x.0.is_some_and(|time| time < best)) else {
+                let mut is_faster = false;
+                for ways in self.others(now, i, &x.settings).iter().flat_map(|ways| self.others(ways, j, &x.settings)).collect::<Vec<_>>() {
+                    let Some((Some(time), items)) = self.total(all, &ways, x, best)?.filter(|x| x.0.is_some_and(|time| time < best)) else { continue };
+                    is_faster = true;
+                    let Ok(mut plan) = self.plan(all, &ways) else { continue };
+                    if self.fits(&mut plan, x, all, most)? {
+                        return Ok(Some((ways, time, items, vec![i, j])));
+                    }
+                }
+                if !is_faster {
                     judged.insert(vec![i, j]);
-                    continue;
-                };
-                let Ok(mut plan) = self.plan(all, &ways) else { continue };
-                if self.fits(&mut plan, x, all, most)? {
-                    return Ok(Some((ways, time, items, vec![i, j])));
                 }
             }
         }
@@ -539,33 +545,34 @@ impl Sequential {
         let (mut ways, mut done): (Ways, Vec<usize>) = (now.clone(), vec![]);
         let (mut time, mut items) = (best, items.clone());
         // How much longer the plan takes with each value changed, and the parts that change. It is the same while they stay.
-        let mut known: HashMap<usize, (Time, HashSet<usize>)> = HashMap::new();
+        let mut known: HashMap<(Id, Origin), (Time, HashSet<usize>)> = HashMap::new();
         while done.len() < now.len() {
-            let mut next: Option<(f64, usize)> = None;
-            for k in (0..now.len()).filter(|k| !done.contains(k) && (done.is_empty() || done.iter().any(|&i| !changed[i].is_disjoint(&changed[*k]) || are_one(now[i].0, now[*k].0)))) {
-                let most = next.map_or(2.0 * best, |x| x.0);
-                let more = match known.get(&k) {
+            let mut next: Option<(f64, usize, Ways)> = None;
+            let left = (0..now.len()).filter(|k| !done.contains(k) && (done.is_empty() || done.iter().any(|&i| !changed[i].is_disjoint(&changed[*k]))));
+            for (k, new) in left.flat_map(|k| self.others(&ways, k, &x.settings).into_iter().map(move |x| (k, x))).collect::<Vec<_>>() {
+                let most = next.as_ref().map_or(2.0 * best, |x| x.0);
+                let more = match known.get(&new[k]) {
                     Some((Time::Is(more), _)) => *more,
                     Some((Time::Over(more), _)) if time + more >= most => continue,
                     _ => {
-                        let found = self.total(all, &self.other(&ways, k, &x.settings), x, most)?;
+                        let found = self.total(all, &new, x, most)?;
                         let touched = found.as_ref().map_or_else(|| changed[k].clone(), |x| items.symmetric_difference(&x.1).copied().collect());
                         let more = match found {
                             Some((Some(found), _)) => Time::Is(found - time),
                             Some((None, _)) => Time::Over(most - time),
                             None => Time::Over(f64::INFINITY),
                         };
-                        known.insert(k, (more, touched));
+                        known.insert(new[k], (more, touched));
                         let Time::Is(more) = more else { continue };
                         more
                     }
                 };
                 if time + more < most {
-                    next = Some((time + more, k));
+                    next = Some((time + more, k, new));
                 }
             }
-            let Some((_, k)) = next else { break };
-            ways = self.other(&ways, k, &x.settings);
+            let Some((_, k, faster)) = next else { break };
+            ways = faster;
             let Some((Some(found), new)) = self.total(all, &ways, x, f64::INFINITY)? else { break };
             known.retain(|_, x| items.symmetric_difference(&new).all(|item| !x.1.contains(item)));
             (time, items) = (found, new);
@@ -589,14 +596,13 @@ impl Sequential {
             Err(_) => Ok(u64::MAX),
         };
         let mut least = bytes(self, &ways)?;
-        if least > self.available() && is_small(ways.len()) {
-            let group: Vec<usize> = (0..ways.len()).collect();
+        let group: Vec<usize> = (0..ways.len()).collect();
+        if least > self.available() && self.is_small(&ways, &group, &settings) {
             return Ok(self.every(&ways, &group, &mut x, all, &mut { u64::MAX }, f64::INFINITY)?.map_or(ways, |x| x.0));
         }
         while least > self.available() {
             let mut better = None;
-            for k in 0..ways.len() {
-                let ways = self.other(&ways, k, &settings);
+            for ways in (0..ways.len()).flat_map(|k| self.others(&ways, k, &settings)).collect::<Vec<_>>() {
                 let found = bytes(self, &ways)?;
                 if found < least {
                     (least, better) = (found, Some(ways));

@@ -99,7 +99,7 @@ fn software_gives_its_own_kernels() {
     let file = top.join("fastest");
     // The project can have kernels for the same product, so what the file says of the kernels has to stay the same when one is
     // refused.
-    let known = |text: &str| text.lines().filter(|x| x.starts_with("kernels = ")).map(str::to_owned).chain([text.matches("plan.kernel.").count().to_string()]).collect::<Vec<_>>();
+    let known = |text: &str| text.lines().filter(|x| x.starts_with("kernels")).map(str::to_owned).collect::<Vec<_>>();
     fs::create_dir_all(&top).unwrap();
     let before = known(&product(&file));
 
@@ -156,7 +156,7 @@ fn software_gives_its_own_kernels() {
     let others = kernels_of(&kind).into_iter().map(|(name, text, ..)| count(name, text)).max().unwrap_or(0);
     let own = count(name.to_str().unwrap(), &fs::read_to_string(kernel.join("description.toml")).unwrap());
     assert!(others < own, "this test cannot tell its kernel from those of the project any more");
-    let chosen = text.lines().filter(|x| x.starts_with("plan.kernel.")).filter_map(|x| x.split("settings ").nth(1)?.split([' ', ',']).next()?.parse().ok());
+    let chosen = text.lines().filter(|x| x.starts_with("plan.value.")).flat_map(|x| x.split("settings ").skip(1)).filter_map(|x| x.split([' ', ',']).next()?.parse().ok());
     assert!(chosen.max().is_some_and(|x: usize| x > others), "the kernel does not serve:\n{text}");
     fs::remove_dir_all(&top).unwrap();
 }

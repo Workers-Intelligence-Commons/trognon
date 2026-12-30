@@ -6,6 +6,7 @@ use trognon::kernel_selection::plan::{
     backend::Backend,
     sequential::{Given, Sequential, Ways},
 };
+use trognon::kernel_selection::assembler::parts::Origin;
 use trognon_user_program::{Id, One, Program, Two, Writing};
 use trognon_tests::{machines, say, timed::{Times, Timed}};
 
@@ -52,7 +53,7 @@ fn compared(name: &str, p: &Program, wanted: &[Id], k: usize) -> Result<(), Stri
     assert!((1..=4).contains(&first.len()), "{name}: {} values can have a table or not", first.len());
     let mut plans: Vec<(Ways, Vec<Duration>)> = vec![];
     for which in 0..1usize << first.len() {
-        let ways: Ways = first.iter().enumerate().map(|(k, &(id, _))| (id, (which >> k & 1) as u32)).collect();
+        let ways: Ways = first.iter().enumerate().map(|(k, &(id, _))| (id, if which >> k & 1 == 1 { Origin::Table } else { Origin::Again })).collect();
         let found = measured(&times, || drop(machine.run_with(&given, wanted, &ways).unwrap()));
         plans.push((ways, found));
     }

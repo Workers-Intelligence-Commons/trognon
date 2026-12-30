@@ -389,8 +389,9 @@ fn new_folders(project: &Project, to: &Path, kind: &str) -> Outcome {
             other => Err(Outcome::Fails(vec![format!("with the folders {added:?}, the program ends with {other:?}")])),
         }
     };
-    // The places where a kernel was judged, and where one serves.
-    let places = |text: &str| text.lines().filter(|x| x.starts_with("plan.kernel.")).count();
+    // The places where a kernel was judged, and whether one serves.
+    let places = |text: &str| text.lines().find_map(|x| x.strip_prefix("kernels.places = ")?.parse::<usize>().ok()).expect("the file says it");
+    let serves = |text: &str| text.lines().any(|x| x.starts_with("plan.value.") && x.contains("= kernel "));
     let mut found = vec![];
     for added in [&[][..], &["added_one"], &["added_one", "added_two"]] {
         match run(added) {
@@ -402,7 +403,7 @@ fn new_folders(project: &Project, to: &Path, kind: &str) -> Outcome {
     if places(&found[0]) != 0 {
         faults.push("a kernel is there before any folder was added".into());
     }
-    if places(&found[1]) == 0 || !found[1].contains("= settings") {
+    if places(&found[1]) == 0 || !serves(&found[1]) {
         faults.push(format!("the folder is there and its kernel does not serve:\n{}", found[1]));
     }
     if places(&found[2]) != 2 * places(&found[1]) {

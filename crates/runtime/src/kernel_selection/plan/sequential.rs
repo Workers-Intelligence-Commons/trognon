@@ -16,20 +16,20 @@ use crate::kernel_selection::plan::{
     moments::Moments,
     places::{Life, places},
 };
-pub use crate::kernel_selection::plan::chosen::{Choice, Ways};
+pub use crate::kernel_selection::plan::chosen::{Origin, To, Ways};
 use kernels::{Used, next_groups};
 use rows::Rows;
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
     time::Duration,
 };
 use crate::kernel_selection::assembler::{
-    Code, Given as Value, Line, Type, after,
+    Code, Given as Value, Line, Type,
     base::PIECES,
     cut::cut,
-    parts::{self, Counts, Does, Extent, Item, Kernels, Made, NotYet, Part, Parts, Placed, Store, Table, Written},
+    parts::{self, Does, Extent, Item, Made, NotYet, Origins, Part, Parts, Placed, Store, Table, Written},
 };
 use trognon_user_program::{Id, Program, Step};
 
@@ -192,8 +192,6 @@ pub struct Sequential {
     /// Each place where a kernel fits, and what has to be true for it to serve.
     placed: Vec<Placed>,
     used: Vec<Used>,
-    /// Whether the program is what the only kernel calculates, which is then compared with the base.
-    is_alone: bool,
     /// The settings of a kernel for the runs of this size, where those that were chosen do not serve.
     others: HashMap<(usize, u64), u32>,
     /// By what they give, and by the ways that were chosen.
@@ -233,17 +231,6 @@ pub struct Sequential {
     wary: HashSet<usize>,
     /// How many times a run had to start again.
     restarts: usize,
-}
-
-/// The value whose numbers this table holds.
-fn value_of(made: &Made) -> Option<Id> {
-    if let Made::Whole(id) | Made::Once { value: id, .. } = made { Some(*id) } else { None }
-}
-
-/// Which values get a table of their own before anything is measured: the tables that the program wrote, and the values
-/// that would otherwise be calculated more times than they have numbers.
-fn first_choice(_: Id, counts: Counts) -> bool {
-    counts.is_written || counts.cells < counts.times
 }
 
 /// Says the first fault that three tables of faults hold.
@@ -376,7 +363,7 @@ fn bytes(numbers: u64, bits: u64) -> u64 {
 
 impl Sequential {
     pub fn new(program: Program, backend: Box<dyn Backend>, longest: Duration, constants: &HashMap<Id, &[u8]>) -> Result<Sequential, Stop> {
-        let mut new = Sequential { program, backend, longest, constants: Constants::default(), kept: HashMap::new(), placed: vec![], used: vec![], is_alone: false, others: HashMap::new(), plans: HashMap::new(), written: Written::default(), cuts: HashMap::new(), found: HashMap::new(), cache: None, trial: None, runs: 0, codes: vec![], ranks: HashMap::new(), ranks_of_kernels: HashMap::new(), is_always_large: false, smallest: HashMap::new(), is_cut: false, at_once: PIECES.len(), is_wrong: false, refused: 0, side_by_side: 0, joined: 0, wary: HashSet::new(), restarts: 0 };
+        let mut new = Sequential { program, backend, longest, constants: Constants::default(), kept: HashMap::new(), placed: vec![], used: vec![], others: HashMap::new(), plans: HashMap::new(), written: Written::default(), cuts: HashMap::new(), found: HashMap::new(), cache: None, trial: None, runs: 0, codes: vec![], ranks: HashMap::new(), ranks_of_kernels: HashMap::new(), is_always_large: false, smallest: HashMap::new(), is_cut: false, at_once: PIECES.len(), is_wrong: false, refused: 0, side_by_side: 0, joined: 0, wary: HashSet::new(), restarts: 0 };
         let none = Given::default();
         for id in new.program.ids().filter(|&id| matches!(new.program.step(id), Step::Constant { .. })).collect::<Vec<_>>() {
             let numbers = constants.get(&id).ok_or(Stop::NotGiven(id))?;
@@ -596,46 +583,18 @@ impl Sequential {
         Ok(())
     }
 
-    /// The items of a plan, the tables that they make, and the values that can have one.
-    fn write(&mut self, wanted: &[Made], ways: &[(Choice, u32)]) -> Result<(Vec<Item>, HashMap<Made, bool>, Ways), Stop> {
-        // When two kernels could make the same table, the first one that is used does.
-        let mut kernels: HashMap<&Made, (usize, u32)> = HashMap::new();
-        for (choice, way) in ways {
-            if let Choice::Kernel(rank) = choice
-                && *way > 0
-            {
-                let first = kernels.entry(&self.placed[*rank].gives).or_insert((*rank, *way));
-                *first = (*rank, *way).min(*first);
-            }
-        }
-        let ways: HashMap<Choice, u32> = ways.iter().copied().collect();
-        // A kernel writes a table, so its value has one.
-        let made_by: HashSet<Id> = kernels.keys().filter_map(|x| value_of(x)).collect();
-        let is_stored = |id, counts| made_by.contains(&id) || ways.get(&Choice::Table(id)).map_or_else(|| first_choice(id, counts), |x| *x > 0);
-        let kernels = Kernels { all: &self.placed, of: &|made| kernels.get(made).copied() };
-        let Parts { mut items, mut made, choices, .. } = Parts::new(&self.program, wanted, &is_stored, kernels, &mut self.written)?;
-        let is_joined = |rank: usize| self.used[rank].kernel.joined.is_some() && ways.get(&Choice::Joined(rank)).is_some_and(|x| *x > 0);
-        for table in after::join(&self.program, &mut items, wanted, &is_joined, &mut self.written.joined) {
-            made.remove(&table);
-        }
-        if self.is_alone && is_joined(0) {
-            for item in &mut items {
-                if let Item::Part(part) = item
-                    && let Some(open) = after::only_written(&self.program, part)
-                {
-                    *item = Item::Part(Arc::new(open));
-                }
-            }
-        }
-        let there: HashSet<Made> = made.keys().map(Made::in_any_order).collect();
-        let kernels = self.placed.iter().enumerate().filter(|x| there.contains(&x.1.gives) || value_of(&x.1.gives).is_some_and(|x| choices.contains_key(&x)));
-        let kernels: Vec<usize> = kernels.map(|x| x.0).collect();
-        let joined = kernels.iter().filter(|x| self.used[**x].kernel.joined.is_some()).map(|x| (Choice::Joined(*x), 0));
-        let kernels: Ways = kernels.iter().map(|x| (Choice::Kernel(*x), 0)).chain(joined).collect();
+    /// The items of a plan, the tables that they make, and the first origin of each value that can have several.
+    fn write(&mut self, wanted: &[Made], ways: &[(Id, Origin)]) -> Result<(Vec<Item>, HashMap<Made, bool>, Ways), Stop> {
+        let ways: HashMap<Id, Origin> = ways.iter().copied().collect();
+        let origins = Origins { chosen: &|id| ways.get(&id).copied(), placed: &self.placed, ..Origins::FIRST };
+        let Parts { items, made, choices, .. } = Parts::new(&self.program, wanted, origins, &mut self.written)?;
+        let of_kernels: HashSet<Id> = self.placed.iter().filter_map(|x| x.gives.value()).collect();
         // The tables that the program wrote leave only when there is no room. Without several of them, a value is calculated
         // again for each number of each one, and measures of one at a time do not show it.
-        let choices = choices.into_iter().filter(|x| !x.1.is_written);
-        Ok((items, made, choices.map(|(id, counts)| (Choice::Table(id), first_choice(id, counts) as u32)).chain(kernels).collect()))
+        let asked = choices.into_iter().filter(|(id, counts)| !counts.is_written || of_kernels.contains(id));
+        let mut all: BTreeMap<Id, Origin> = made.keys().filter_map(Made::value).filter(|x| of_kernels.contains(x)).map(|x| (x, Origin::Table)).collect();
+        all.extend(asked.map(|(id, counts)| (id, Origins::FIRST.of(id, counts))));
+        Ok((items, made, all.into_iter().collect()))
     }
 
     /// The sizes that these items use, and the tables whose numbers say some of them.
@@ -668,7 +627,7 @@ impl Sequential {
         (sizes, asked)
     }
 
-    fn plan(&mut self, wanted: &[Made], ways: &[(Choice, u32)]) -> Result<Plan, Stop> {
+    fn plan(&mut self, wanted: &[Made], ways: &[(Id, Origin)]) -> Result<Plan, Stop> {
         let (items, made, choices) = self.write(wanted, ways)?;
         let (extents, asked) = self.sizes_of(&items, made.keys());
         let work = self.ready(&items);
@@ -734,14 +693,19 @@ impl Sequential {
     /// Runs these ways. A kernel that does not serve for the sizes of this run has its other settings, or is not used.
     fn run_so(&mut self, given: &Given, all: &[Made], mut ways: Ways, kept: &[(Id, Id)]) -> Result<Vec<Vec<u8>>, Stop> {
         let mut off = self.wary.clone();
-        let without = |ways: &mut Ways, off: &HashSet<usize>| ways.iter_mut().filter(|x| matches!(x.0, Choice::Kernel(rank) if off.contains(&rank))).for_each(|x| x.1 = 0);
+        let without = |ways: &mut Ways, off: &HashSet<usize>| ways.iter_mut().filter(|x| matches!(x.1, Origin::Kernel { rank, .. } if off.contains(&rank))).for_each(|x| x.1 = Origin::Table);
         without(&mut ways, &off);
         loop {
             match self.run_all(given, all, &ways, kept, true) {
                 Err(Stop::Unfit(rank)) => {
                     let other = self.other_settings(rank, given)?;
-                    let way = ways.iter_mut().find(|x| x.0 == Choice::Kernel(rank)).expect("only a way uses a kernel");
-                    way.1 = if way.1 == other { 0 } else { other };
+                    for (_, origin) in &mut ways {
+                        if let Origin::Kernel { rank: mine, setting, .. } = origin
+                            && *mine == rank
+                        {
+                            if other == 0 || *setting == other { *origin = Origin::Table } else { *setting = other }
+                        }
+                    }
                 }
                 Err(Stop::Faulty) => {
                     let items = self.write(all, &ways)?.0;
@@ -762,7 +726,7 @@ impl Sequential {
 
     /// Calculates these tables. When `is_strict` is not, a number that could not be calculated is not one of the results,
     /// because perhaps nobody reads it.
-    fn run_all(&mut self, given: &Given, all: &[Made], ways: &[(Choice, u32)], kept: &[(Id, Id)], is_strict: bool) -> Result<Vec<Vec<u8>>, Stop> {
+    fn run_all(&mut self, given: &Given, all: &[Made], ways: &[(Id, Origin)], kept: &[(Id, Id)], is_strict: bool) -> Result<Vec<Vec<u8>>, Stop> {
         let key = (all.to_vec(), ways.to_vec());
         let mut plan = match self.plans.remove(&key) {
             Some(plan) => plan,

@@ -1,10 +1,11 @@
 //! Trognon knows a kernel by its description, and never by its code (ADR 0061). The hardware here is invented, so the time of
 //! each code is known.
 
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::{HashMap, HashSet}, sync::Arc};
+use trognon::kernel_selection::assembler::parts::Origin;
 use trognon::kernel_selection::plan::{
     kernels::Compiled,
-    sequential::{Choice, Sequential, Ways},
+    sequential::{Sequential, Ways},
 };
 use trognon_user_program::{Id, Program, Step};
 use trognon_tests::{LONGEST, invented::{Invented, largest}, products::product, shared_out};
@@ -19,7 +20,7 @@ fn table(p: &Program, value: Id) -> Id {
 }
 /// The place and the settings of each kernel that a plan uses.
 fn used(ways: &Ways) -> Vec<(usize, u32)> {
-    ways.iter().filter_map(|x| if let (Choice::Kernel(rank), setting @ 1..) = x { Some((*rank, *setting)) } else { None }).collect()
+    ways.iter().filter_map(|x| if let Origin::Kernel { rank, setting, .. } = x.1 { Some((rank, setting)) } else { None }).collect()
 }
 
 const CODES: [&[u8]; 2] = [b"\x00not a code\xFF\n\r\n", b"another one, that is longer"];
@@ -50,6 +51,7 @@ fn only_the_times_choose_between_two_kernels_with_one_description() {
             let mut machine = Sequential::new(p.clone(), Box::new(on), LONGEST, &HashMap::new()).unwrap();
             machine.use_kernels(&codes.map(kernel));
             let first = machine.choices(&wanted).unwrap();
+            let every: Vec<Vec<Origin>> = first.iter().map(|x| machine.origins_of(x.0)).collect();
             machine.run(&given, &wanted).unwrap();
             // The time of the run after the one that measures, and of every plan with one kernel.
             let mut time = |ways: Option<&Ways>| {
@@ -59,15 +61,15 @@ fn only_the_times_choose_between_two_kernels_with_one_description() {
             };
             let mine = time(None).unwrap();
             let mut all: Vec<(_, usize, u32)> = vec![];
-            for (k, (choice, _)) in first.iter().enumerate() {
-                let Choice::Kernel(rank) = choice else { continue };
-                for setting in 1..=12 {
-                    let mut ways = first.clone();
-                    ways[k].1 = setting;
-                    all.extend(time(Some(&ways)).map(|x| (x, *rank, setting)));
-                }
+            let mut ranks = HashSet::new();
+            for (k, origin) in every.iter().enumerate().flat_map(|(k, all)| all.iter().map(move |x| (k, *x))) {
+                let Origin::Kernel { rank, setting, .. } = origin else { continue };
+                ranks.insert(rank);
+                let mut ways = first.clone();
+                ways[k].1 = origin;
+                all.extend(time(Some(&ways)).map(|x| (x, rank, setting)));
             }
-            let ranks = first.iter().filter(|x| matches!(x.0, Choice::Kernel(_))).count();
+            let ranks = ranks.len();
             assert!(ranks > 0 && ranks % 2 == 0, "both kernels do not have the same places: {ranks}");
             assert!(all.iter().all(|x| mine <= x.0), "with the speeds {seed}, {mine:?} is taken and {:?} is faster", all.iter().min());
             (mine, machine.codes_of(&used(&machine.taken())))

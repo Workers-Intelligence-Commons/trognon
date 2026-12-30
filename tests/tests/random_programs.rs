@@ -2,7 +2,7 @@
 //! reference gives (ADR 0053, ADR 0058, ADR 0073).
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use trognon::kernel_selection::assembler::parts::{Kernels, Made, Parts, Written};
+use trognon::kernel_selection::assembler::parts::{Origin, Origins, Made, Parts, Written};
 use trognon::kernel_selection::plan::{
     room::{Counted, Share},
     sequential::{Given, Sequential, Stop},
@@ -169,15 +169,16 @@ fn a_plan_does_not_depend_on_those_before_it() {
         let mut addresses = std::collections::HashSet::new();
         for _ in 0..6 {
             let ways: Vec<bool> = p.ids().map(|_| random.below(2) == 0).collect();
-            let is_stored = |id: trognon_user_program::Id, _| ways[id.at()];
+            let chosen = |id: trognon_user_program::Id| Some(if ways[id.at()] { Origin::Table } else { Origin::Again });
+            let origins = Origins { chosen: &chosen, ..Origins::FIRST };
             let shown = |x: Result<Parts, _>| x.map(|x| {
                 let mut made: Vec<String> = x.made.iter().map(|x| format!("{x:?}")).collect();
                 made.sort();
                 (format!("{:?} {:?}", x.items, x.choices), made, x.items)
             });
             let mut nothing = Written::default();
-            let alone = shown(Parts::new(&p, &[Made::Whole(wanted)], &is_stored, Kernels::NONE, &mut nothing));
-            let after = shown(Parts::new(&p, &[Made::Whole(wanted)], &is_stored, Kernels::NONE, &mut kept));
+            let alone = shown(Parts::new(&p, &[Made::Whole(wanted)], origins, &mut nothing));
+            let after = shown(Parts::new(&p, &[Made::Whole(wanted)], origins, &mut kept));
             match (alone, after) {
                 (Ok(alone), Ok(after)) => {
                     assert!(alone.0 == after.0 && alone.1 == after.1, "program {seed}: the plan is not the same after others\n{}\n{}", alone.0, after.0);

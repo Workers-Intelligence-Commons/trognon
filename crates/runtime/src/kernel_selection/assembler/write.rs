@@ -1,7 +1,7 @@
 //! Writes the lines of a part from the maths of the program.
 
 use crate::kernel_selection::assembler::{Code, Given, Line, Type, Var, base, parts::*};
-use std::collections::{HashMap, HashSet};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 use trognon_user_program::{Format, Id, Kind, One, Program, Size, Step, Two};
 
 type Result<T> = std::result::Result<T, NotYet>;
@@ -57,6 +57,23 @@ struct Known {
     lasts: HashMap<Id, Given>,
 }
 
+/// The kernel that gives a number to each thread of this part.
+struct Giver {
+    rank: usize,
+    setting: u32,
+    part: Part,
+    number: Var,
+}
+
+/// Whether these lines have a loop.
+fn has_loop(lines: &[Line]) -> bool {
+    lines.iter().any(|x| match x {
+        Line::Repeat { .. } => true,
+        Line::If { yes, no, .. } => has_loop(yes) || has_loop(no),
+        _ => false,
+    })
+}
+
 pub(crate) struct Writer<'w, 'a> {
     p: &'a Program,
     parts: &'w mut Parts<'a>,
@@ -83,6 +100,10 @@ pub(crate) struct Writer<'w, 'a> {
     whole: Option<Id>,
     /// The value whose table this part makes.
     makes: Option<Id>,
+    thread: Var,
+    /// The place that each thread calculates, along each direction. None when no kernel can give it its number.
+    here: Option<Vec<(Given, Extent)>>,
+    giver: Option<Giver>,
     /// How many times what is written now is calculated, for the largest sizes.
     times: f64,
     /// The step that read outside plus 1, the place and the size.
@@ -104,13 +125,15 @@ impl<'w, 'a> Writer<'w, 'a> {
         let fixed = parts.fixed(level);
         let can_fail = parts.known(made);
         let mut w = Writer {
-            p, parts, code: Code::default(), head: vec![], lines: vec![], tables: vec![], addresses: vec![], sizes: vec![],
+            p, parts, thread: Var(0), here: None, giver: None, code: Code::default(), head: vec![], lines: vec![], tables: vec![], addresses: vec![], sizes: vec![],
             extents: vec![], places: HashMap::new(), held: HashMap::new(), level, now: HashMap::new(), known: Known::default(), around: vec![], of_table: vec![], times: 1.0, fault: None, uncertain: HashMap::new(), doubtful: HashSet::new(),
             whole: if let Made::Whole(id) = made { Some(*id) } else { None },
             makes: if let Made::Once { value, .. } = made { Some(*value) } else { None },
         };
         w.times = threads.iter().map(|x| w.most(*x)).product();
-        let thread = w.call("thread", &[]);
+        w.thread = w.code.var(Type::Natural);
+        w.lines.push(Line::Call { piece: "thread".into(), given: vec![], to: Some(w.thread) });
+        let thread = Given::Var(w.thread);
         let count = w.call("count", &[]);
         let is_inside = w.call("less_natural", &[thread, count]);
         let first = std::mem::take(&mut w.lines);
@@ -132,6 +155,9 @@ impl<'w, 'a> Writer<'w, 'a> {
             let size = w.extent(threads[k]);
             all[k] = w.call("remainder_natural", &[left, size]);
             left = w.call("quotient_natural", &[left, size]);
+        }
+        if level == 0 && !matches!(made, Made::Steps { .. }) {
+            w.here = Some(all.iter().copied().zip(threads.iter().copied()).collect());
         }
         let mut place = thread;
         let (of, value) = match made {
@@ -189,9 +215,23 @@ impl<'w, 'a> Writer<'w, 'a> {
                 w.call("write_wide", &[to, place, x.into()]);
             }
         }
-        let Writer { mut code, head, lines, tables, sizes, .. } = w;
+        let Writer { mut code, head, lines, tables, sizes, giver, thread, .. } = w;
+        let lines: Vec<Line> = head.into_iter().chain(lines).collect();
+        if let Some(Giver { rank, setting, part: kernel, number }) = giver {
+            let given = Table::Made(kernel.makes.clone());
+            // Only threads of the base can stop and go on later (ADR 0064).
+            if has_loop(&lines) {
+                return Err(NotYet(of, "a loop after a kernel"));
+            }
+            (code.lines, code.given) = (lines, Some([thread, number]));
+            let place = kernel.tables.iter().position(|x| *x == given).expect("a kernel has the table that it gives");
+            let next = Next { code: Arc::new(code), place, tables: kernel.tables.len() - 1, sizes: kernel.sizes.len() };
+            let tables = kernel.tables.into_iter().filter(|x| *x != given).chain(tables).collect();
+            let sizes = kernel.sizes.into_iter().chain(sizes).collect();
+            return Ok((Part { makes: made.clone(), does: Does::Kernel { rank, setting, next: Some(next) }, tables, sizes, threads: vec![] }, can_fail));
+        }
         code.lines = first;
-        code.lines.push(Line::If { condition: is_inside, yes: head.into_iter().chain(lines).collect(), no: vec![] });
+        code.lines.push(Line::If { condition: is_inside, yes: lines, no: vec![] });
         Ok((Part { makes: made.clone(), does: Does::Code(code), tables, sizes, threads }, can_fail))
     }
 
@@ -340,7 +380,7 @@ impl<'w, 'a> Writer<'w, 'a> {
                 self.make_below(step)?;
             }
             if self.parts.is_cut(step) && !self.is_made_here(step)
-                && let Some(x) = self.in_a_table(step)?
+                && let Some(x) = self.already(step)?
             {
                 waiting.pop();
                 self.known.values.insert(step, x);
@@ -496,17 +536,49 @@ impl<'w, 'a> Writer<'w, 'a> {
         self.parts.fixed(level).iter().all(is_now).then_some(level)
     }
 
-    /// The level of the table of this value, when it has one.
-    fn has_table(&mut self, id: Id) -> Option<usize> {
+    /// Where this value comes from, and the level where it is known.
+    fn origin(&mut self, id: Id) -> Option<(usize, Origin)> {
         let level = self.level_of(id)?;
         let (p, fixed) = (self.p, self.parts.fixed(level));
         let cells: f64 = p.known(id).free.iter().filter(|i| !fixed.contains(i)).map(|&i| self.most(Extent::Of(limit(p, i)))).product();
         let is_asked = !self.is_made_here(id);
-        self.parts.has_table(id, cells, self.times, is_asked).then_some(level)
+        Some((level, self.parts.origin(id, cells, self.times, is_asked)))
     }
-    /// Reads this value from a table of its own, when it has one.
-    fn in_a_table(&mut self, id: Id) -> Result<Option<Given>> {
-        self.has_table(id).map(|level| self.once(id, level)).transpose()
+    /// This value, when something else than this thread calculates it.
+    fn already(&mut self, id: Id) -> Result<Option<Given>> {
+        let Some((level, origin)) = self.origin(id) else { return Ok(None) };
+        match origin {
+            Origin::Again => Ok(None),
+            Origin::Table | Origin::Kernel { to: To::Table, .. } => self.once(id, level).map(Some),
+            Origin::Kernel { rank, setting, to: To::Next } => {
+                let made = self.parts.origins.placed[rank].part(rank, setting).makes;
+                let at: Vec<Given> = indices(self.p, &made).iter().map(|i| self.places[i]).collect();
+                self.given_by(rank, setting, &at).map(Some)
+            }
+        }
+    }
+    /// The number that this kernel has at this place, which has to be the one of this thread.
+    fn given_by(&mut self, rank: usize, setting: u32, at: &[Given]) -> Result<Given> {
+        let made = self.parts.origins.placed[rank].part(rank, setting).makes;
+        let id = made.value().expect("a kernel gives a value");
+        if let Some(giver) = &self.giver
+            && giver.rank != rank
+        {
+            return Err(NotYet(id, "a calculation after two kernels"));
+        }
+        let there: Vec<(Given, Extent)> = at.iter().copied().zip(directions(self.p, &made)).collect();
+        // What a kernel gives is a real number of 32 bits, so nothing is rounded when it goes through no table.
+        if self.here.as_ref() != Some(&there) || store(self.p, id) != Store::Real(Format::Real32) {
+            return Err(NotYet(id, "a number of a kernel for another place"));
+        }
+        if let Some(giver) = &self.giver {
+            return Ok(giver.number.into());
+        }
+        let part = self.parts.part_of_kernel(rank, setting)?;
+        let number = self.code.var(Type::Real);
+        self.uncertain.insert(number, false);
+        self.giver = Some(Giver { rank, setting, part, number });
+        Ok(number.into())
     }
     /// Makes the tables of the cuts under a value, the first one first, so that none is written inside another one.
     fn make_below(&mut self, id: Id) -> Result<()> {
@@ -514,7 +586,7 @@ impl<'w, 'a> Writer<'w, 'a> {
         while let Some((x, is_ready)) = waiting.pop() {
             let made = |level| Made::Once { value: x, conditions: vec![], fixed: level, order: vec![] };
             if is_ready {
-                if let Some(level) = self.has_table(x) {
+                if let Some((level, Origin::Table | Origin::Kernel { to: To::Table, .. })) = self.origin(x) {
                     let made = self.parts.named(made(self.parts.fixed(level)));
                     self.parts.need(&made, level)?;
                 }
@@ -537,7 +609,7 @@ impl<'w, 'a> Writer<'w, 'a> {
         if let Some(&x) = self.known.lasts.get(&before) {
             return Ok(x);
         }
-        if let Some(x) = self.in_a_table(id)? {
+        if let Some(x) = self.already(id)? {
             return Ok(x);
         }
         let along = index(p, before);
@@ -905,11 +977,17 @@ impl<'w, 'a> Writer<'w, 'a> {
                 let known: Vec<Dim> = indices.iter().map(|&i| Dim::Of(limit(p, i))).collect();
                 let cells = indices.iter().map(|&i| self.most(Extent::Of(limit(p, i)))).product();
                 self.checked(by, table, at, &known, |w, places| {
-                    if p.known(table).free.is_empty() && w.level_of(table) == Some(0) && w.parts.has_table(table, cells, w.times, true) {
-                        let made = Made::Whole(table);
-                        let can_fail = w.parts.need(&made, 0)?;
-                        let place = w.flat(places, &sizes(p, table));
-                        return w.read(Table::Made(made.clone()), place, of, can_fail.then_some(made));
+                    if p.known(table).free.is_empty() && w.level_of(table) == Some(0) {
+                        match w.parts.origin(table, cells, w.times, true) {
+                            Origin::Again => {}
+                            Origin::Table | Origin::Kernel { to: To::Table, .. } => {
+                                let made = Made::Whole(table);
+                                let can_fail = w.parts.need(&made, 0)?;
+                                let place = w.flat(places, &sizes(p, table));
+                                return w.read(Table::Made(made.clone()), place, of, can_fail.then_some(made));
+                            }
+                            Origin::Kernel { rank, setting, to: To::Next } => return w.given_by(rank, setting, places),
+                        }
                     }
                     let all: Vec<_> = indices.iter().copied().zip(places.iter().copied()).collect();
                     w.with_places(&all, |w| w.value(*value))

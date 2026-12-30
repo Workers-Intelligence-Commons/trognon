@@ -7,9 +7,9 @@ use crate::kernel_selection::plan::{
     cases::{ASKED, Case, Draw, Random, Work, candidates, case, encoded, limit, read_back, shown_values},
     kernels::Compiled,
     room::Counted,
-    sequential::{Choice, Given, Sequential, Stop, Ways},
+    sequential::{Given, Origin, Sequential, Stop, To},
 };
-use trognon_user_program::Id;
+use trognon_user_program::{Id, Program, Writing};
 use trognon_reference::{limit::near, run::{Patience, Reference}};
 
 pub enum Compared {
@@ -44,12 +44,22 @@ pub fn compare(kernel: &Arc<Compiled>, kind: &Kind) -> Compared {
 }
 
 /// Fails only when the basic operations do.
+/// The maths of this kernel, and a table that reads each number of its result, so that this one can receive them.
+fn followed(kernel: &Compiled) -> Option<(Program, Id)> {
+    let what = &kernel.known.what;
+    let mut w = Writing::after(&what.program);
+    let number = w.read(what.results[0].all, &what.results[0].along);
+    let next = w.for_all(number, &what.results[0].along);
+    Some((w.end().ok()?, next))
+}
+
 fn try_all(kernel: &Arc<Compiled>, kind: &Kind) -> Result<Compared, Stop> {
     let (of, what) = (&kernel.known.of, &kernel.known.what);
+    let Some((program, next)) = followed(kernel) else { return Ok(Compared::Not("nothing can read its result".into())) };
     let machine = || -> Result<Sequential, Stop> {
         let on = (kind.open)(0)?;
         let longest = on.longest();
-        Sequential::new(what.program.clone(), Box::new(Counted::new(on, share(0))), longest, &HashMap::new())
+        Sequential::new(program.clone(), Box::new(Counted::new(on, share(0))), longest, &HashMap::new())
     };
     // Each one has its own memory, so a kernel that writes nothing cannot give what the other one wrote.
     let (mut base, mut other) = (machine()?, machine()?);
@@ -58,10 +68,6 @@ fn try_all(kernel: &Arc<Compiled>, kind: &Kind) -> Result<Compared, Stop> {
     }
     let result = &what.results[0];
     let wanted = [result.all];
-    let without = other.choices(&wanted)?;
-    let place = without.iter().position(|x| matches!(x.0, Choice::Kernel(_))).expect("it is the only kernel");
-    let joined = without.iter().position(|x| matches!(x.0, Choice::Joined(_)));
-    let base_ways = base.choices(&wanted)?;
     let work = Work::new(what);
     let set = of.tables[&result.table].set;
     let (mut compared, mut lacks) = (0, None);
@@ -72,23 +78,19 @@ fn try_all(kernel: &Arc<Compiled>, kind: &Kind) -> Result<Compared, Stop> {
                 let Some(case) = case(of, what, &values, draw, rank == 2, &mut random) else { continue };
                 let given = given(kernel, &case);
                 // It comes first, because it says when these sizes ask for a place outside of a table.
-                let right = match base.run_with(&given, &wanted, &base_ways) {
+                let right = match base.run_with(&given, &wanted, &vec![]) {
                     Ok(x) => read_back(set, &x[0]),
                     Err(Stop::Outside(_)) => continue,
                     Err(stop) => return Err(stop),
                 };
-                let mut ways: Ways = without.clone();
-                ways[place].1 = setting as u32 + 1;
                 // The code that writes its result, and the one that gives it to what comes next.
-                for way in 0..=joined.is_some() as u32 {
-                    if let Some(joined) = joined {
-                        ways[joined].1 = way;
-                    }
-                    let found = match other.run_with(&given, &wanted, &ways) {
+                for (to, wanted) in [(To::Table, wanted), (To::Next, [next])].into_iter().take(1 + kernel.joined.is_some() as usize) {
+                    let origin = Origin::Kernel { rank: 0, setting: setting as u32 + 1, to };
+                    let found = match other.run_with(&given, &wanted, &vec![(result.all, origin)]) {
                         Ok(x) => read_back(set, &x[0]),
                         Err(Stop::Unfit(_)) => continue 'values,
                         // The kernel then serves alone.
-                        Err(Stop::Hardware(Failure::Lacks(_))) if way > 0 => break,
+                        Err(Stop::NotYet(_) | Stop::Hardware(Failure::Lacks(_))) if to == To::Next => break,
                         Err(Stop::Hardware(Failure::Lacks(what))) => {
                             lacks = Some(what);
                             continue 'settings;
@@ -98,7 +100,7 @@ fn try_all(kernel: &Arc<Compiled>, kind: &Kind) -> Result<Compared, Stop> {
                     };
                     match wrong(kernel, kind, &case, &right, &found) {
                         None => continue 'values,
-                        Some(Some(why)) => return Ok(Compared::Wrong(if way == 0 { why } else { format!("when something is joined to it, {why}") })),
+                        Some(Some(why)) => return Ok(Compared::Wrong(if to == To::Table { why } else { format!("when something is joined to it, {why}") })),
                         Some(None) => compared += 1,
                     }
                 }

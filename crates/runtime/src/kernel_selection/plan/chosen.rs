@@ -1,32 +1,33 @@
 //! What the trials chose (ADR 0062).
 
+pub use crate::kernel_selection::assembler::parts::{Origin, To};
 use trognon_user_program::Id;
 
-/// What a plan can do in several ways.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Choice {
-    /// Whether this value has a table of its own, 1, or is calculated each time that it is needed, 0.
-    Table(Id),
-    /// Which choice of its settings this kernel has, from 1, or 0 when it is not used. When two kernels could make the same
-    /// table, the first one that is used does.
-    Kernel(usize),
-    /// Whether what this kernel gives goes from its threads to the part that reads it, 1, or through a table, 0.
-    Joined(usize),
-}
-pub type Ways = Vec<(Choice, u32)>;
+/// Where each value comes from. A value that is not here has its first origin.
+pub type Ways = Vec<(Id, Origin)>;
 
 /// The fastest ways for each size of a run.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Chosen {
-    /// For each choice, the way from each of these sizes up. The first one starts at 0.
-    pub ways: Vec<(Choice, Vec<(u64, u32)>)>,
+    /// For each value, its origin from each of these sizes up. The first one starts at 0.
+    pub ways: Vec<(Id, Vec<(u64, Origin)>)>,
     /// The bytes for which this choice is right: what it needs, and what a faster way that was refused would need.
     pub memory: (u64, u64),
 }
 
 impl Chosen {
+    /// These ways, each one from this size up.
+    pub fn new(plans: &[(u64, Ways)], memory: (u64, u64)) -> Chosen {
+        let of = |k: usize, id: Id| {
+            let mut all: Vec<(u64, Origin)> = plans.iter().map(|(from, ways)| (*from, ways[k].1)).collect();
+            all.dedup_by_key(|x| x.1);
+            (id, all)
+        };
+        let ways = plans.first().map_or(&[][..], |x| &x.1).iter().enumerate().map(|(k, x)| of(k, x.0)).collect();
+        Chosen { ways, memory }
+    }
     pub fn at(&self, size: u64) -> Ways {
-        self.ways.iter().map(|(id, all)| (*id, all.iter().take_while(|x| x.0 <= size).last().map_or(0, |x| x.1))).collect()
+        self.ways.iter().filter_map(|(id, all)| Some((*id, all.iter().take_while(|x| x.0 <= size).last()?.1))).collect()
     }
 }
 
@@ -45,24 +46,6 @@ pub fn changes(sizes: &[u64], more: &[f64]) -> Vec<(u64, bool)> {
             _ => size[0] + ((size[1] - size[0]) as f64 / (1.0 - more[1] / more[0])).ceil() as u64,
         };
         all.push((from.clamp(size[0] + 1, size[1]), more[1] < 0.0));
-    }
-    all
-}
-
-/// The way from each size up, when `others` says from which sizes it is not the first one. The way that is used has a value
-/// for each size tried, because the best settings of a kernel can change with the size.
-pub fn ways(sizes: &[u64], others: &[(u64, bool)], first: bool, used: &[u32]) -> Vec<(u64, u32)> {
-    let mut from: Vec<u64> = others.iter().map(|x| x.0).chain(sizes.iter().skip(1).copied()).collect();
-    from.sort_unstable();
-    from.dedup();
-    let mut all: Vec<(u64, u32)> = vec![];
-    for from in from {
-        let is_other = others.iter().take_while(|x| x.0 <= from).last().is_some_and(|x| x.1);
-        let near = sizes.iter().take_while(|x| **x <= from).count().saturating_sub(1);
-        let way = if is_other != first { used[near] } else { 0 };
-        if all.last().is_none_or(|x| x.1 != way) {
-            all.push((from, way));
-        }
     }
     all
 }
@@ -88,9 +71,12 @@ mod tests {
         // A way is taken without knowing how much longer the other one is.
         assert_eq!(changes(&sizes, &[-f64::MAX, 1.0, 1.0]), [(0, true), (1000, false)]);
         assert_eq!(changes(&sizes, &[1.0, -f64::MAX, f64::MAX]), [(0, false), (2, true), (500_500, false)]);
-        let chosen = Chosen { ways: vec![(Choice::Table(Id(4)), ways(&sizes, &changes(&sizes, &[-1.0, 1.0, -1.0]), false, &[1; 3]))], memory: (0, 0) };
-        assert_eq!([0, 500, 501, 500_499, 500_500, u64::MAX].map(|x| chosen.at(x)[0].1), [1, 1, 0, 0, 1, 1]);
+        let (id, again) = (Id(4), Origin::Again);
+        let kernel = |setting| Origin::Kernel { rank: 2, setting, to: To::Next };
         // A kernel that serves from the start, with other settings from the size 1000 and not at the largest one.
-        assert_eq!(ways(&sizes, &changes(&sizes, &[-1.0, -1.0, NO]), false, &[3, 5, 0]), [(0, 3), (1000, 5), (1001, 0)]);
+        let plans = [(0, kernel(3)), (1000, kernel(5)), (1001, again), (5000, again)].map(|(from, x)| (from, vec![(id, x)]));
+        let chosen = Chosen::new(&plans, (0, 0));
+        assert_eq!(chosen.ways, [(id, vec![(0, kernel(3)), (1000, kernel(5)), (1001, again)])]);
+        assert_eq!([0, 999, 1000, 1001, u64::MAX].map(|x| chosen.at(x)[0].1), [kernel(3), kernel(3), kernel(5), again, again]);
     }
 }
