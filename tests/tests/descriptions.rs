@@ -153,7 +153,7 @@ does = [
     ["is_read", "less", 0, "chosen"],
     ["if", "is_read"],
     ["mine", "read", "numbers", "row", "lane"],
-    ["all", "add_together", "mine", 4],
+    ["all", "add_together_alone", "mine", 4],
     ["before_it", "load", "sum"],
     ["with_it", "add", "before_it", "all"],
     ["store", "sum", "with_it"],
@@ -197,21 +197,36 @@ what = [
 ]
 "#;
 
-/// Threads that add together wait for each other, and not for the rest of their group. When one of them does not come, or
+/// Threads that add together alone wait for each other, and not for the rest of their group. When one of them does not come, or
 /// when the whole group is awaited, the group never ends.
 #[test]
-fn only_the_threads_that_add_together_are_awaited() {
+fn a_description_says_which_threads_a_sum_waits_for() {
     let faults = |text: &str| agree(&Description::read(text, "added_by_crews").unwrap_or_else(|x| panic!("{x}")), 0, Reaching::Usual).faults;
     let right = faults(ADDED_BY_CREWS);
     assert!(right.is_empty(), "{}", right.join("\n"));
     for (old, new) in [
         (r#"["is_read", "less", 0, "chosen"],"#, r#"["is_read", "less", "lane", "chosen"],"#),
         (r#"["store", "sum", "with_it"],"#, r#"["store", "sum", "with_it"], ["wait"],"#),
+        (r#""add_together_alone""#, r#""add_together""#),
     ] {
         assert_eq!(ADDED_BY_CREWS.matches(old).count(), 1, "{old}");
         let found = faults(&ADDED_BY_CREWS.replace(old, new));
         assert!(found.iter().any(|x| x.contains("the others are awaited")), "{new}: {found:?}");
     }
+    // With one crew in each group, nobody is ever elsewhere. Nothing would then show whether the code waits for the whole group.
+    let one_crew = [
+        (r#"["threads", "thread", 8],"#, r#"["threads", "thread", 4],"#),
+        (r#"["repeat", "row", "crew", "rows", 2],"#, r#"["repeat", "row", "crew", "rows", 1],"#),
+        (r#"["b", "load", "found", 1],"#, r#"["b", "number", 0],"#),
+    ];
+    let one_crew = one_crew.iter().fold(ADDED_BY_CREWS.to_owned(), |text, (old, new)| {
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        text.replace(old, new)
+    });
+    let found = faults(&one_crew);
+    assert!(found.len() == 1 && found[0].contains("leaves a thread elsewhere"), "{found:?}");
+    let found = faults(&one_crew.replace("add_together_alone", "add_together"));
+    assert!(found.is_empty(), "{found:?}");
 }
 
 /// Mistakes that no case shows. The first two need a rare case: a number chosen after the first 64, and −0 beside 0. The

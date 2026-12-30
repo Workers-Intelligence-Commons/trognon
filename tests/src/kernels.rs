@@ -159,6 +159,7 @@ pub fn agree(of: &Description, seed: u64, reaching: Reaching) -> Agreed {
             Reached::Step(line) => (*line, "no size that was tried does this step".into()),
             Reached::Again(line) => (*line, "no size that was tried repeats this twice".into()),
             Reached::Not(line) => (*line, "no size that was tried makes this condition false".into()),
+            Reached::Alone(line) => (*line, "no size that was tried leaves a thread elsewhere, so the code was not seen to wait only for the threads of a sum".into()),
         }));
     }
     // One line for each fault: the same one at the same place breaks many cases.

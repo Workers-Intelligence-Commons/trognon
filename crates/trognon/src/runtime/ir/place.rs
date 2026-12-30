@@ -552,11 +552,7 @@ impl<'a> Search<'a> {
             if sizes.len() == 2 && p.known(there).sizes.len() > 2 {
                 // It is read by rows. The plan refuses the kernel when the table has fewer rows than this.
                 let row = self.rows.iter().find(|x| x.table == there)?;
-                let count = match (p.known(there).sizes[0], &row.places[0]) {
-                    (Size::Of(size), _) => size,
-                    (Size::Endless, Shape::Node { op: Op::Index, args, .. }) if let Inside::Name(name) = args[0] => self.far(name, more)?,
-                    _ => return None,
-                };
+                let count = self.first_size(row, more)?;
                 let count = row.each.iter().fold(count, |all, x| more.two(Two::Multiply, all, *x));
                 known.is(of.length(sizes[0]), count);
                 let Some(Size::Of(size)) = p.known(there).sizes.last() else { return None };
@@ -722,8 +718,18 @@ impl<'a> Search<'a> {
         Some((more.table(value, &indices), Some(piece.step)))
     }
 
-    /// A table with the number of each row that the program reads. Each of its numbers first reads the start of its row, so that the
-    /// base says when this row is not there (ADR 0053): a kernel does not look at it.
+    /// How far the first place of a table goes, as a kernel that reads it by rows is told. When nothing limits the table, it is how
+    /// far the program reads, and the plan refuses the kernel when the table has fewer.
+    fn first_size(&self, row: &Row, more: &mut More) -> Option<Id> {
+        match (self.program.known(row.table).sizes[0], &row.places[0]) {
+            (Size::Of(size), _) => Some(size),
+            (Size::Endless, Shape::Node { op: Op::Index, args, .. }) if let Inside::Name(name) = args[0] => self.far(name, more),
+            _ => None,
+        }
+    }
+
+    /// A table with the number of each row that the program reads. The base looks at each place that says the row, because a
+    /// kernel does not (ADR 0053).
     fn table_of_rows(&self, hole: &Use, order: &Order, slots: &BTreeMap<Name, Vec<Slot>>, more: &mut More, known: &mut Known) -> Option<(Id, Option<Id>)> {
         let (row, to) = self.rows.iter().find_map(|x| Some((x, self.graph.between(&x.at, hole)?)))?;
         let read = self.pieces.iter().find(|x| x.0.shape == row.read && matches!(self.program.step(x.0.step), Step::At { table, .. } if *table == row.table))?.0.step;
@@ -738,21 +744,19 @@ impl<'a> Search<'a> {
         let limits: BTreeMap<Slot, Id> = all.iter().map(|slot| Some((*slot, self.far(*at.iter().chain(&self.slots).find(|x| x.1 == slot)?.0, more)?))).collect::<Option<_>>()?;
         let mine: BTreeMap<Slot, Id> = limits.iter().enumerate().map(|(k, (slot, limit))| (*slot, more.index(*limit, k))).collect();
         let names: BTreeMap<Name, Id> = at.iter().map(|(name, slot)| (*name, mine[slot])).collect();
+        // The kernel knows one size for this table, so every read of it is looked at with this one.
+        let told = self.rows.iter().find(|x| x.table == row.table)?;
+        let sizes: Vec<Id> = [self.first_size(told, more)?].into_iter().chain(row.each.iter().copied()).collect();
         let mut places = vec![];
-        for x in &row.places {
+        for (x, size) in row.places.iter().zip(sizes) {
             let piece = &self.pieces.iter().find(|y| y.0.shape == *x)?.0;
-            places.push(more.copy(piece, &names)?);
+            let place = more.copy(piece, &names)?;
+            places.push(more.under(place, size));
         }
-        let number = row.each.iter().zip(&places[1..]).fold(places[0], |all, (each, x)| {
+        let value = row.each.iter().zip(&places[1..]).fold(places[0], |all, (each, x)| {
             let before = more.two(Two::Multiply, all, *each);
             more.two(Two::Add, before, *x)
         });
-        places.push(more.number(0.0));
-        let first = more.writing.read(row.table, &places);
-        // A number is never less than itself.
-        let never = more.two(Two::Less, first, first);
-        let zero = more.number(0.0);
-        let value = more.writing.choose(never, zero, number);
         for (length, indices) in order {
             let mut counts = vec![];
             for (name, limit) in indices {
@@ -1047,19 +1051,23 @@ impl<'a> More<'a> {
     fn table(&mut self, value: Id, indices: &[Id]) -> Id {
         *self.tables.entry((value, indices.to_vec())).or_insert_with(|| self.writing.for_all(value, indices))
     }
-    /// This table of whole numbers, where one that is larger than `most` is a fault like any place outside of a table: its
-    /// numbers are read again in the table of the numbers from 0 to `most`.
+    /// This whole number, where one that is not under `size` is a fault like any place outside of a table: it is read in the table
+    /// of the numbers under `size`.
+    fn under(&mut self, number: Id, size: Id) -> Id {
+        let place = self.index(size, 0);
+        let all = self.table(place, &[place]);
+        self.writing.read(all, &[number])
+    }
+    /// This table of whole numbers, where one that is larger than `most` is a fault.
     pub fn at_most(&mut self, table: Id, sizes: &[Id], most: u64) -> Id {
         let count = self.number(most as f64 + 1.0);
-        let place = self.index(count, 0);
-        let all = self.table(place, &[place]);
         // One that was added is written once, with this check in it.
         let added = self.tables.iter().find(|x| *x.1 == table).map(|x| x.0.clone());
         let (there, indices) = added.unwrap_or_else(|| {
             let indices: Vec<Id> = sizes.iter().enumerate().map(|(k, x)| self.index(*x, k + 1)).collect();
             (self.writing.read(table, &indices), indices)
         });
-        let there = self.writing.read(all, &[there]);
+        let there = self.under(there, count);
         self.table(there, &indices)
     }
     /// The sizes of a table that was added, or that the program makes.

@@ -67,12 +67,15 @@ pub enum Reached {
     Again(usize),
     /// A condition is false.
     Not(usize),
+    /// Some threads of a group add together while the others are elsewhere.
+    Alone(usize),
 }
 /// Everything that can be reached.
 pub fn all(how: &How) -> BTreeSet<Reached> {
     let mut code = vec![];
     flat(&how.body, &mut code);
-    code.iter().filter_map(reached).collect()
+    let alone = code.iter().filter_map(|x| if let Code::Do(Step { line, does: Do::AddTogether { is_alone: true, .. } }) = x { Some(Reached::Alone(*line)) } else { None });
+    code.iter().filter_map(reached).chain(alone).collect()
 }
 fn reached(code: &Code) -> Option<Reached> {
     match code {
@@ -355,7 +358,7 @@ impl<'a> Group<'a> {
         let how = self.how;
         match &step.does {
             Do::Wait => self.round += 1,
-            Do::AddTogether { to, value, among } => {
+            Do::AddTogether { to, value, among, .. } => {
                 let first = threads.iter().map(|x| x.at).min().expect("a group has threads");
                 let is_there = |x: &Thread| x.at == first;
                 let many = threads.iter().find(|x| is_there(x)).map(|x| get(&x.vars, *among) as usize).expect("a thread arrived");
@@ -545,9 +548,11 @@ pub fn run(of: &Description, how: &How, values: &Values, given: &BTreeMap<String
             let first = threads.iter().map(|x| x.at).min().expect("a group has threads");
             let Some(Code::Do(step)) = code.get(first) else { break };
             let wrong = |fault| Wrong { line: step.line, fault };
-            // Only the threads that add together wait for each other there.
-            if !matches!(step.does, Do::AddTogether { .. }) && threads.iter().any(|x| x.at != first) {
-                return Err(wrong(Fault::NotAllThere));
+            if threads.iter().any(|x| x.at != first) {
+                if !matches!(step.does, Do::AddTogether { is_alone: true, .. }) {
+                    return Err(wrong(Fault::NotAllThere));
+                }
+                seen.insert(Reached::Alone(step.line));
             }
             done[first] = true;
             group.together(step, &mut threads, &mut tables).map_err(wrong)?;

@@ -98,8 +98,9 @@ pub enum Do {
     If { condition: Value, yes: Vec<Step>, no: Vec<Step> },
     /// Each thread waits here for all the others.
     Wait,
-    /// The sum of this value in `among` threads that follow each other, in their order.
-    AddTogether { to: Var, value: Value, among: Value },
+    /// The sum of this value in `among` threads that follow each other, in their order. Each thread waits here for all the others
+    /// of its group, or only for those of its sum when `is_alone`.
+    AddTogether { to: Var, value: Value, among: Value, is_alone: bool },
     /// The sum of this value in the threads before.
     AddBefore { to: Var, value: Value },
     ClearBlock(Block),
@@ -504,10 +505,10 @@ impl Reader<'_> {
                 let places = self.places(item, table, places, sizes)?;
                 Do::Read { to: self.declare(item, name, kind)?, table: table.clone(), places }
             }
-            ("add_together", [value, among]) => {
+            ("add_together" | "add_together_alone", [value, among]) => {
                 let kind = self.kind(value);
                 let (value, among) = (self.value(item, value, kind)?, self.value(item, among, Kind::Whole)?);
-                Do::AddTogether { to: self.declare(item, name, kind)?, value, among }
+                Do::AddTogether { to: self.declare(item, name, kind)?, value, among, is_alone: how == "add_together_alone" }
             }
             ("add_before", [value]) => {
                 let value = self.value(item, value, Kind::Whole)?;

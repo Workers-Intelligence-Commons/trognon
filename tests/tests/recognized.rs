@@ -12,7 +12,7 @@ use trognon::runtime::ir::{
 };
 use trognon::runtime::plan::kernels::{Known, MOST};
 use trognon_program::{Format, Id, One, Program, Set, Step, Two, Writing};
-use trognon_reference::run::{Given, Reference};
+use trognon_reference::run::{Failure, Given, Reference};
 use trognon_tests::{
     Random,
     author::{PATIENCE, shown},
@@ -500,6 +500,65 @@ fn an_index_with_a_single_place_does_not_change_the_order_of_a_table() {
 fn an_index_with_more_places_changes_the_order_of_a_table() {
     let found = chosen_rows(3.0, true);
     assert!(!found.contains(&[3.0, 24.0]), "{found:?}");
+}
+
+/// A kernel that reads a table of pages by rows takes the number of each row, and does not look at it. So a page or a line that is
+/// not there is a fault of the table of these numbers (ADR 0053), also when the number is the one of another row. When `is_kept`, the
+/// program keeps the pages from run to run, and reads each of them.
+#[test]
+fn a_row_that_is_not_there_is_a_fault_before_a_kernel_reads_it() {
+    const PAGES: usize = 3;
+    const LINES: usize = 4;
+    let kernel = Known::new(Description::read(CHOSEN_ROWS, "chosen_rows").unwrap_or_else(|x| panic!("{x}"))).unwrap_or_else(|x| panic!("{x}"));
+    for is_kept in [false, true] {
+        let mut w = Writing::new();
+        let [tokens, pages, lines, terms, zero] = [2.0, PAGES as f64, LINES as f64, 5.0, 0.0].map(|x| w.number(x));
+        let (left, new) = (w.given(REAL, &[tokens, terms]), w.given(REAL, &[pages, lines, terms]));
+        let [page, line] = [(); 2].map(|_| w.given(Set::Natural, &[tokens, pages]));
+        let [t, r, n, k] = [tokens, pages, terms, pages].map(|x| w.within(x));
+        let all = if is_kept {
+            let runs = w.runs();
+            let run = w.within(runs);
+            let old = w.before(run, zero);
+            let places = w.for_all(k, &[k]);
+            let all = w.replace(old, new, &[places]);
+            w.next(old, all);
+            all
+        } else {
+            new
+        };
+        let there = if is_kept { r } else { w.read(page, &[t, r]) };
+        let here = w.read(line, &[t, r]);
+        let value = sum(&mut w, n, |w| {
+            let (x, y) = (w.read(left, &[t, n]), w.read(all, &[there, here, n]));
+            times(w, x, y)
+        });
+        let along = [t, r];
+        let p = end(w, value, &along);
+        let mut search = Search::new(&p, vec![Wanted { value, along: &along, has_any_order: false }], &rules(), Guide::reach(&kernel.guides, MOST));
+        let mut more = More::new(&p);
+        let mut found: Vec<Placed> = kernel.guides.iter().flat_map(|guide| kernel.with(|of| search.places(of, guide, &mut more))).collect();
+        found.retain(|x| x.tables[&kernel.what.tables["right"]] == all);
+        assert!(!found.is_empty(), "the kernel does not read the pages by rows, is kept {is_kept}");
+        let p = more.writing.end().unwrap_or_else(|x| panic!("{x:?}"));
+        for placed in found {
+            let rows = placed.tables[&kernel.what.tables["row"]];
+            let run = |pages: [usize; 2 * PAGES], lines: [usize; 2 * PAGES]| {
+                let numbers = |x: [usize; 2 * PAGES]| x.map(|x| x as f64).to_vec();
+                let given: Given = [(left, vec![1.0; 10]), (new, vec![1.0; PAGES * LINES * 5]), (page, numbers(pages)), (line, numbers(lines))].into();
+                Reference::new(&p, &Float, PATIENCE, HashMap::new()).run(&given, &[rows]).map(|x| x[0].numbers.iter().map(shown).collect::<Vec<f64>>())
+            };
+            let (pages, lines) = ([0, 1, 2, 0, 1, 2], [0, 3, 1, 2, 0, 3]);
+            assert_eq!(run(pages, lines), Ok((0..2 * PAGES).map(|k| (pages[k] * LINES + lines[k]) as f64).collect()), "is kept {is_kept}");
+            // This number is the one of the first line of the next page.
+            let far = run(pages, [LINES, 3, 1, 2, 0, 3]);
+            assert!(matches!(far, Err(Failure::Outside(_))), "a line that is not there is accepted, is kept {is_kept}: {far:?}");
+            if !is_kept {
+                let far = run([PAGES, 1, 2, 0, 1, 2], lines);
+                assert!(matches!(far, Err(Failure::Outside(_))), "a page that is not there is accepted: {far:?}");
+            }
+        }
+    }
 }
 
 /// Each of them turns over k with the same two tables, and is no sum of products, wherever the tables of the kernel sit.
