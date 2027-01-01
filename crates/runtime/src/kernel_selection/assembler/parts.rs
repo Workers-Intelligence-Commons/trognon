@@ -391,8 +391,17 @@ impl<'a> Parts<'a> {
         Ok(can_fail)
     }
 
+    /// A kernel that gives its result to what comes next writes no table, even where a plan before this one had it.
+    fn has_table(&self, made: &Made) -> Result<(), NotYet> {
+        match made.value() {
+            Some(id) if matches!((self.origins.chosen)(id), Some(Origin::Kernel { to: To::Next, .. })) => Err(NotYet(id, "a table of what a kernel gives to the next calculation")),
+            _ => Ok(()),
+        }
+    }
+
     /// Takes what was already written for this table, when everything that it depends on is the same.
     fn again(&mut self, made: &Made) -> Result<Option<bool>, NotYet> {
+        self.has_table(made)?;
         // A plan is nearly the same as the one before it, so what served last comes first.
         let known = self.written.all.get(made).cloned().unwrap_or_default();
         for (k, piece) in known.into_iter().enumerate().rev() {
@@ -478,11 +487,7 @@ impl<'a> Parts<'a> {
         if let Made::Steps { before, .. } = made {
             return self.steps(*before, level);
         }
-        if let Some(id) = made.value()
-            && let Some(Origin::Kernel { to: To::Next, .. }) = (self.origins.chosen)(id)
-        {
-            return Err(NotYet(id, "a table of what a kernel gives to the next calculation"));
-        }
+        self.has_table(made)?;
         if level == 0
             && let Some((rank, setting)) = self.kernel_of(made)
         {

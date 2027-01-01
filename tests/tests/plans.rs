@@ -3,7 +3,7 @@
 use std::{cell::RefCell, collections::HashMap};
 use trognon::kernel_selection::assembler::{Given, Line, Var};
 use trognon::kernel_selection::assembler::long::cuts;
-use trognon::kernel_selection::assembler::parts::{Does, Item, Origin, Origins, Made, Part, Parts, Table, Written};
+use trognon::kernel_selection::assembler::parts::{Does, Item, Origin, Origins, Made, Part, Parts, Table, To, Written};
 use trognon::kernel_selection::plan::{
     check::{Moment, Table as Place, accepts},
     moments::Moments,
@@ -57,6 +57,33 @@ fn reads(item: &Item, table: &Table) -> bool {
 }
 fn makes(item: &Item) -> Option<Table> {
     if let Item::Part(part) = item { Some(Table::Made(part.makes.clone())) } else { None }
+}
+
+/// A plan takes again what the plans before it wrote. It is then the same as when it is written from nothing, and a plan that is
+/// refused from nothing is refused there too.
+#[test]
+fn what_was_written_before_changes_no_plan() {
+    let (first, count) = asked();
+    let (mut same, mut refused) = (0, 0);
+    for seed in first..first + count {
+        let Some((p, wanted, ..)) = written(seed) else { continue };
+        let mut random = Random(seed + 9);
+        let mut before = Written::default();
+        for _ in 0..6 {
+            let mut ways: Vec<Origin> = p.ids().map(|_| if random.below(2) == 0 { Origin::Table } else { Origin::Again }).collect();
+            // A kernel gives this one to what comes next, and nothing comes next, so it has no table and the plan cannot be.
+            if random.below(3) == 0 {
+                ways[wanted.at()] = Origin::Kernel { rank: 0, setting: 1, to: To::Next };
+            }
+            let chosen = |id: trognon_user_program::Id| Some(ways[id.at()]);
+            let plan = |from: &mut Written| Parts::new(&p, &[Made::Whole(wanted)], Origins { chosen: &chosen, ..Origins::FIRST }, from).map(|x| format!("{:?}", x.items)).ok();
+            let (alone, after) = (plan(&mut Written::default()), plan(&mut before));
+            assert!(alone == after, "program {seed}: a plan is {} because of those before it", if alone.is_some() == after.is_some() { "another one" } else if alone.is_some() { "refused" } else { "accepted" });
+            *if alone.is_some() { &mut same } else { &mut refused } += 1;
+        }
+    }
+    println!("{same} plans are the same, and {refused} are refused both times");
+    assert!(same > count as usize && refused > count as usize, "the plans are not varied enough: {same}, {refused}");
 }
 
 #[test]
