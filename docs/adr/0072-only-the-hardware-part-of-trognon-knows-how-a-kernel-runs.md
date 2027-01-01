@@ -1,6 +1,6 @@
 # 0072. Only the hardware part of Trognon knows how a kernel runs
 
-Status: not yet followed, 2026-12-30.
+Status: superseded by [ADR 0075](0075-the-description-of-a-kernel-says-what-it-needs-and-what-it-gives.md), 2027-01-01.
 
 ## Decision
 

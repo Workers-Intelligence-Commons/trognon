@@ -20,7 +20,7 @@ pub fn compile_all() {
         // For what comes after a kernel.
         compile(Path::new(&base), &out.join(format!("{name}_joined.spv")), &[more, &["-DJOINED"]].concat());
     }
-    // A kernel is a folder, and nothing else has to name it (ADR 0072).
+    // A kernel is a folder, and nothing else has to name it (ADR 0075).
     let mut all: Vec<_> = fs::read_dir(KERNELS).unwrap().map(|x| x.unwrap().path()).filter(|x| x.is_dir()).collect();
     all.sort();
     let list = all.iter().map(|folder| {

@@ -16,7 +16,7 @@ pub fn compile_all() {
     fs::write(out.join("base.ptx"), base).unwrap();
     // The same with naturals of 64 bits.
     fs::write(out.join("large.ptx"), compile("base.cu", &text, &[c"--define-macro=LARGE"])).unwrap();
-    // A kernel is a folder, and nothing else has to name it (ADR 0072).
+    // A kernel is a folder, and nothing else has to name it (ADR 0075).
     let mut all: Vec<_> = fs::read_dir(KERNELS).unwrap().map(|x| x.unwrap().path()).filter(|x| x.is_dir()).collect();
     all.sort();
     let list = all.iter().map(|folder| {

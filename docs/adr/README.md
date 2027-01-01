@@ -53,9 +53,10 @@ A new record starts from [template.md](template.md).
 | [0069](0069-software-can-give-its-own-kernels-to-trognon.md) | Software can give its own kernels to Trognon |
 | [0070](0070-a-change-is-accepted-only-when-both-scripts-pass.md) | A change is accepted only when both scripts pass |
 | [0071](0071-the-name-of-what-people-download-says-its-version-and-its-system.md) | The name of what people download says its version and its system |
-| [0072](0072-only-the-hardware-part-of-trognon-knows-how-a-kernel-runs.md) | Only the hardware part of Trognon knows how a kernel runs |
+| [0072](0072-only-the-hardware-part-of-trognon-knows-how-a-kernel-runs.md) | Only the hardware part of Trognon knows how a kernel runs. Superseded by 0075 |
 | [0073](0073-a-solver-looks-for-the-cases-that-a-kernel-has-to-pass.md) | A solver looks for the cases that a kernel has to pass |
 | [0074](0074-the-inside-of-trognon-decides-and-only-the-hardware-part-acts.md) | The inside of Trognon decides, and only the hardware part acts |
+| [0075](0075-the-description-of-a-kernel-says-what-it-needs-and-what-it-gives.md) | The description of a kernel says what it needs and what it gives |
 
 ## Open questions
 

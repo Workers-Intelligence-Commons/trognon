@@ -85,17 +85,17 @@ pub const LIST: &[Check] = &[
     test("0069", "software gives its own kernels, and wrong ones are refused", How::Tests(&["tests/given_kernels::"])),
     verify("0070", "every record has a check", How::Rule(every_record_has_a_check)),
     verify("0071", "there is one archive for each system, and its name says which", How::Rule(built::an_archive_for_each_system)),
-    verify("0072", "no kernel is named outside its folder", How::Rule(files::no_kernel_is_named_outside_its_folder)),
-    test("0072", "a new folder is enough to add a kernel", How::Rule(built::a_new_folder_is_enough)),
     verify("0073", "both parts of a description agree, and the solver speaks for every size", How::Tests(&["tests/descriptions::", "tests/solved::"])),
     test("0073", "every kernel passes its tests, and mistakes are refused", How::Tests(&["tests/kernels::"])),
     verify("0074", "a run is always in a state that has a name, whatever the hardware answers", How::Tests(&["tests/states::"])),
     verify("0074", "what decides does not act by itself", How::Rule(files::what_decides_does_not_act)),
     verify("0074", "a passage that is not written does not compile", How::Rule(passages::the_others_do_not_compile)),
+    verify("0075", "no kernel is named outside its folder", How::Rule(files::no_kernel_is_named_outside_its_folder)),
+    test("0075", "a new folder is enough to add a kernel", How::Rule(built::a_new_folder_is_enough)),
 ];
 
 /// The records with nothing to check: a promise between people, questions, and what another record replaced.
-const NOTHING_TO_CHECK: &[&str] = &["0019", "0021", "0045", "0059", "0066", "0068"];
+const NOTHING_TO_CHECK: &[&str] = &["0019", "0021", "0045", "0059", "0066", "0068", "0072"];
 
 fn every_record_has_a_check(project: &Project) -> Outcome {
     let records: Vec<_> = project.under(&["docs/adr/0"]).filter_map(|x| x.strip_prefix("docs/adr/")?.get(..4)).collect();

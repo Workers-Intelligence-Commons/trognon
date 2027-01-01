@@ -38,7 +38,7 @@ pub fn each_language_is_in_its_place(project: &Project) -> Outcome {
     Outcome::of(faults.collect())
 }
 
-/// Nothing outside the folder of a kernel can name it (ADR 0072).
+/// Nothing outside the folder of a kernel can name it (ADR 0075).
 pub fn no_kernel_is_named_outside_its_folder(project: &Project) -> Outcome {
     let mut faults = vec![];
     for (name, folder) in project.kernels() {
@@ -65,7 +65,7 @@ pub fn no_kernel_is_named_outside_its_folder(project: &Project) -> Outcome {
 The rest of Trognon knows a kernel only by its description. If you are an
 agent, do not add an exception for this kernel: correct the description or
 the part that reads it.
-See docs/adr/0059-a-kernel-is-a-folder-with-its-code-and-its-description.md",
+See docs/adr/0075-the-description-of-a-kernel-says-what-it-needs-and-what-it-gives.md",
                 places.concat()
             ));
         }

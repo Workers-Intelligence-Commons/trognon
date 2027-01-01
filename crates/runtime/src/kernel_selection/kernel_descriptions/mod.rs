@@ -1,4 +1,4 @@
-//! Reads the description of a kernel, which says what the kernel calculates and how (ADR 0072). Everything that Trognon
+//! Reads the description of a kernel, which says what the kernel calculates and how (ADR 0075). Everything that Trognon
 //! knows of a kernel comes from here, and its code is never read (ADR 0061).
 //!
 //! `before` declares the settings, the sizes and the tables, `does` says how, and `what` says what.

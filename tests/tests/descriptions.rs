@@ -1,5 +1,5 @@
 //! What the description of a kernel says that it calculates is what it is meant to calculate, and a description with a mistake
-//! is refused with its line (ADR 0072). Nothing here runs a kernel.
+//! is refused with its line (ADR 0075). Nothing here runs a kernel.
 
 use std::collections::{BTreeMap, HashMap};
 use trognon::kernel_selection::kernel_descriptions::{Description, value};
