@@ -10,6 +10,7 @@ mod join;
 pub use device::Device;
 pub use errors::{Error, Operation, error};
 pub use join::code_in;
+pub use crate::hardware::groups::check_needs;
 
 /// Each kernel of the project for this hardware: its name, its description, its compiled code, and the one to which something can be joined.
 #[allow(clippy::type_complexity)]

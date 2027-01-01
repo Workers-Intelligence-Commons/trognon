@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 use crate::kernel_selection::basic_operations::Code;
-use crate::kernel_selection::requests::{Failure, Launch, Memory, Outside, Prepared};
+use crate::kernel_selection::kernel_descriptions::Values;
+use crate::kernel_selection::requests::{Failure, KernelWork, Launch, Memory, Outside, Prepared};
+use crate::kernel_selection::trees::Tree;
 
 /// A code that a person wrote and compiled whole. It is given to the driver as it is, unless something comes after it (ADR 0061).
 ///
@@ -17,15 +19,12 @@ use crate::kernel_selection::requests::{Failure, Launch, Memory, Outside, Prepar
 pub struct Kernel<'a> {
     pub name: &'a str,
     pub code: &'a [u8],
-    pub settings: &'a [u32],
+    /// The value of each setting, by its name.
+    pub settings: &'a Values,
     pub tables: usize,
     pub sizes: usize,
-    /// How many threads each group has.
-    pub threads: u32,
-    /// The bytes that the threads of a group share.
-    pub shared: u64,
-    /// How many threads the hardware has to run as one, when the kernel needs it.
-    pub together: Option<u32>,
+    /// What its description says for the hardware.
+    pub needs: &'a [Tree],
     /// What is calculated from each number that it gives.
     pub next: Option<&'a Code>,
 }
@@ -57,8 +56,10 @@ pub trait Backend: Send {
     /// It fails with [`Failure::Lacks`] when this hardware does not have what the kernel needs.
     fn prepare_kernel(&mut self, kernel: &Kernel) -> Result<Prepared, Failure>;
     fn free_prepared(&mut self, code: Prepared);
-    /// The most groups that one launch can have in each direction.
-    fn most_groups(&self) -> [u32; 3];
+    /// In how many pieces this work of a kernel can be cut. None when this hardware cannot do it.
+    fn pieces(&self, of: &KernelWork) -> Option<u64>;
+    /// How many of these pieces, from `first`, one launch can do: at least one, and at most `most`, which is not 0.
+    fn at_once(&self, of: &KernelWork, first: u64, most: u64) -> u64;
     /// Runs the stages one after the other, and returns when all are done. The launches of a stage can run at
     /// the same time.
     fn run(&mut self, stages: &[Vec<Launch>]) -> Result<Done, Failure>;

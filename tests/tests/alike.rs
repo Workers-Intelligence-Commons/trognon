@@ -4,6 +4,7 @@
 use std::{borrow::Cow, collections::{HashMap, HashSet}, sync::Arc};
 use trognon::kernel_selection::basic_operations::parts::Origin;
 use trognon::kernel_selection::fastest_plan::kernels::Compiled;
+use trognon::hardware::groups::check_needs;
 use trognon::hardware::run::Sequential;
 use trognon::kernel_selection::fastest_plan::planner::Ways;
 use trognon_user_program::{Id, Program, Step};
@@ -11,7 +12,7 @@ use trognon_tests::{LONGEST, invented::{Invented, largest}, products::product, s
 
 /// A kernel with this code, which nothing can run or read.
 fn kernel(code: &'static [u8]) -> Arc<Compiled> {
-    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/descriptions/matrix_product/description.toml")).unwrap();
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/descriptions/matrix_product/description.lisp")).unwrap();
     Arc::new(Compiled::new("matrix_product", &text, Cow::Borrowed(code)).unwrap_or_else(|x| panic!("{x}")))
 }
 fn table(p: &Program, value: Id) -> Id {
@@ -35,6 +36,25 @@ fn the_code_of_a_kernel_arrives_as_it_was_compiled() {
     let sent = sent.lock().unwrap();
     assert!(CODES.iter().all(|x| sent.iter().any(|y| x == y)), "a kernel was not tried");
     assert!(sent.iter().all(|x| CODES.contains(&&x[..])), "the hardware received something else than what the author compiled");
+}
+
+/// A new kind of hardware can start its kernels in its own way, with words of its own, and the part that chooses does not change
+/// (ADR 0075). Here a piece is some rows, and nothing has groups or threads.
+#[test]
+fn hardware_that_starts_its_kernels_otherwise_runs_them() {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/descriptions/matrix_product/description.lisp")).unwrap();
+    let own: Vec<&str> = text.lines().map(|x| if x.contains("(groups ") { "  (rows_at_a_time height)" } else { x }).filter(|x| !x.contains("(threads ")).collect();
+    let kernel = Arc::new(Compiled::new("matrix_product", &own.join("\n"), Cow::Borrowed(CODES[0])).unwrap_or_else(|x| panic!("{x}")));
+    assert!(check_needs(&kernel.known.of).is_err(), "the hardware of the project does not know this word");
+    let (p, value, _) = product(0, [48.0, 20.0]);
+    let wanted = [table(&p, value)];
+    let taken = (0..10).filter(|seed| {
+        let mut machine = Sequential::new(p.clone(), Box::new(Invented::new(*seed)), LONGEST, &HashMap::new()).unwrap();
+        machine.use_kernels(&[kernel.clone()]);
+        machine.run(&largest(&p), &wanted).unwrap();
+        !used(&machine.taken()).is_empty()
+    });
+    assert!(taken.count() > 0, "the kernel never serves");
 }
 
 /// Two kernels with one description have the same places and the same settings, and only their times choose between them.

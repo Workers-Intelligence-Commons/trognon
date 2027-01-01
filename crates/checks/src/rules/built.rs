@@ -343,7 +343,7 @@ fn new_folders(project: &Project, to: &Path, kind: &str) -> Outcome {
     // One kernel of the tests is enough, because the names are what changes.
     let place = format!("tests/kernels/{kind}/");
     let place = [place.as_str()];
-    let Some(from) = project.under(&place).find_map(|x| x.strip_suffix("description.toml")) else {
+    let Some(from) = project.under(&place).find_map(|x| x.strip_suffix("description.lisp")) else {
         return Outcome::NotTested("the tests have no kernel to add".into());
     };
     if kind == "cuda" && env::var_os("TROGNON_NVRTC").is_none() {
@@ -355,9 +355,9 @@ fn new_folders(project: &Project, to: &Path, kind: &str) -> Outcome {
             let folder = to.join("kernels").join(kind).join(new);
             fs::create_dir_all(&folder).unwrap();
             for file in project.under(&[from]) {
-                // The functions of a kernel for CUDA have its name too. In a description, a table could have this name.
-                let (old, new) = if file.ends_with(".toml") { (format!("kernel = \"{name}\""), format!("kernel = \"{new}\"")) } else { (name.to_owned(), new.to_string()) };
-                let text = project.text(file).unwrap_or_default().replace(&old, &new);
+                // The functions of a kernel for CUDA have its name too. A description does not say it, and a table could have this name.
+                let text = project.text(file).unwrap_or_default();
+                let text = if file.ends_with(".lisp") { text } else { text.replace(name, new) };
                 fs::write(folder.join(&file[from.len()..]), text).unwrap();
             }
         }

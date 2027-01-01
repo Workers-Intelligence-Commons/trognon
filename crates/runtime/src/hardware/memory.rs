@@ -2,7 +2,7 @@
 
 use crate::hardware::backend::{Backend, Done, Kernel};
 use crate::kernel_selection::basic_operations::Code;
-use crate::kernel_selection::requests::{Failure, Launch, Memory, Prepared};
+use crate::kernel_selection::requests::{Failure, KernelWork, Launch, Memory, Prepared};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{
@@ -90,8 +90,11 @@ impl Backend for Counted {
     fn prepare_kernel(&mut self, kernel: &Kernel) -> Result<Prepared, Failure> {
         self.on.prepare_kernel(kernel)
     }
-    fn most_groups(&self) -> [u32; 3] {
-        self.on.most_groups()
+    fn pieces(&self, of: &KernelWork) -> Option<u64> {
+        self.on.pieces(of)
+    }
+    fn at_once(&self, of: &KernelWork, first: u64, most: u64) -> u64 {
+        self.on.at_once(of, first, most)
     }
     fn free_prepared(&mut self, code: Prepared) {
         self.on.free_prepared(code);

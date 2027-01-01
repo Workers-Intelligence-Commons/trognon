@@ -2,6 +2,7 @@
 
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 use trognon::kernel_selection::requests::Failure;
+use trognon::kernel_selection::trees::Tree;
 use trognon::kernel_selection::fastest_plan::kernels::Compiled;
 use trognon::kernel_selection::fastest_plan::planner::{Given, Stop};
 use trognon::hardware::run::Sequential;
@@ -24,7 +25,7 @@ fn kernels(kind: &str) -> Vec<Arc<Compiled>> {
     let Ok(folders) = std::fs::read_dir(format!("{}/kernels/{kind}", env!("OUT_DIR"))) else { return vec![] };
     let read = |folder: std::fs::DirEntry| {
         let name = folder.file_name().into_string().unwrap();
-        let text = std::fs::read_to_string(folder.path().join("description.toml")).unwrap();
+        let text = std::fs::read_to_string(folder.path().join("description.lisp")).unwrap();
         let code = std::fs::read(folder.path().join(format!("code.{}", compiled(kind)))).unwrap();
         let joined = std::fs::read(folder.path().join(format!("joined.{}", compiled(kind)))).ok().map(Cow::Owned);
         Arc::new(Compiled::new(&name, &text, Cow::Owned(code)).unwrap_or_else(|x| panic!("{x}")).with_joined(joined))
@@ -271,7 +272,9 @@ fn a_kernel_that_the_hardware_lacks_is_not_used() {
         let kind = on.facts().iter().find(|x| x.0 == "gpu.interface").unwrap().1.clone();
         let mut kernels = kernels(&kind);
         for kernel in &mut kernels {
-            Arc::get_mut(kernel).unwrap().how.together = Some(1 << 31);
+            let needs = Arc::make_mut(&mut Arc::get_mut(kernel).unwrap().known.of.needs);
+            needs.retain(|x| x.call().is_none_or(|x| x.0 != "threads_as_one"));
+            needs.push(Tree::read("(threads_as_one 2147483648)").unwrap());
         }
         let (p, value, indices) = product(0, [48.0, 20.0]);
         let wanted = p.ids().find(|x| matches!(p.step(*x), Step::ForAll { value: v, indices: i } if *v == value && *i == indices)).unwrap();

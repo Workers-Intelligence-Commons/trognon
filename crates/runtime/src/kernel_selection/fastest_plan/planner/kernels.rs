@@ -4,9 +4,10 @@ use super::{Extent, Given, Made, Room, Planner, Stop, Table, Written};
 use crate::kernel_selection::fastest_plan::cases::encoded;
 use crate::kernel_selection::fastest_plan::kernels::{Compiled, MOST};
 use std::{collections::HashSet, sync::Arc};
-use crate::kernel_selection::kernel_descriptions::{Values, Way, value};
+use crate::kernel_selection::kernel_descriptions::{Values, Way, sizes::size};
 use crate::kernel_selection::basic_operations::parts::{self, Does, Item, Origins, Parts, Placed, Store};
 use crate::kernel_selection::matching::guide::Guide;
+use crate::kernel_selection::requests::KernelWork;
 use crate::kernel_selection::matching::place::{self, More, Search, Wanted};
 use crate::kernel_selection::matching::rules::rules;
 use trognon_user_program::{Id, Inside, Set, Size, Step};
@@ -24,11 +25,11 @@ pub(super) struct Used {
 
 /// What the description of a kernel says for sizes that it accepts.
 pub(super) struct Accepted {
-    /// The value of everything that it names.
-    pub values: Values,
-    pub groups: [u32; 3],
-    /// How many numbers each table has at least. None when nobody can say it.
-    counts: Vec<Option<u64>>,
+    /// The value of everything that it names, with what the kernel needs.
+    pub work: KernelWork,
+    /// How many pieces there are, and whether one launch can do them all.
+    pub count: u64,
+    pub is_one: bool,
 }
 
 /// A table of the program that a kernel could make.
@@ -143,39 +144,41 @@ impl Planner {
 
     /// Asks the kernels of these items whether they serve for the sizes of this run, and keeps what they answer. It fails with
     /// the first one that does not.
-    pub(super) fn accept(&self, items: &[Item], room: &mut Room, given: &Given) -> Result<(), Stop> {
+    pub(super) async fn accept(&self, items: &[Item], room: &mut Room, given: &Given) -> Result<(), Stop> {
         for item in items {
             let Item::Part(part) = item else { continue };
             let Does::Kernel { rank, setting, next } = &part.does else { continue };
             // A kernel says a place in 32 bits to what comes next.
             let is_said = next.is_none() || self.size_of(&Table::Made(self.placed[*rank].gives.clone()), room, given)?.0 <= u32::MAX as u64 + 1;
-            let accepted = if is_said { self.values_of(*rank, *setting, room, given)? } else { None };
+            let accepted = if is_said { self.values_of(*rank, *setting, room, given).await? } else { None };
             room.accepted.insert((*rank, *setting), accepted.ok_or(Stop::Unfit(*rank))?);
         }
         Ok(())
     }
 
     /// What the description of this kernel says for the sizes of this run. None when it cannot do them.
-    fn values_of(&self, rank: usize, setting: u32, room: &Room, given: &Given) -> Result<Option<Accepted>, Stop> {
+    async fn values_of(&self, rank: usize, setting: u32, room: &Room, given: &Given) -> Result<Option<Accepted>, Stop> {
         let (placed, used) = (&self.placed[rank], &self.used[rank]);
         let all = placed.sizes.iter().map(|&x| self.extent(x, room, given)).collect::<Result<Vec<u64>, Stop>>()?;
         let of = &used.kernel.known.of;
-        let Some(accepted) = used.accepts(setting, &all) else { return Ok(None) };
+        let Some((values, counts)) = used.accepts(setting, &all) else { return Ok(None) };
         // The kernel stays inside of the tables that its description has, so each table here has at least as many numbers.
-        for ((name, table), &count) in of.order.iter().zip(&placed.tables).zip(&accepted.counts) {
+        for ((name, table), &count) in of.order.iter().zip(&placed.tables).zip(&counts) {
             // A kernel can read what is not there when it has nothing to give.
             let is_for_nothing = count == Some(0) && of.tables[name].way == Way::Give;
             if is_for_nothing || count.is_none_or(|x| self.size_of(table, room, given).map_or(true, |y| x > y.0)) {
                 return Ok(None);
             }
         }
-        Ok(Some(accepted))
+        let work = KernelWork { needs: of.needs.clone(), values: Arc::new(values) };
+        Ok(self.asks.pieces(work.clone()).await.map(|(count, is_one)| Accepted { work, count, is_one }))
     }
 }
 
 impl Used {
-    /// What the description says for these sizes alone, which are in the order of [`Placed::sizes`].
-    fn accepts(&self, setting: u32, all: &[u64]) -> Option<Accepted> {
+    /// What the description says for these sizes alone, which are in the order of [`Placed::sizes`]: the value of everything that it
+    /// names, and how many numbers each table has at least, or None when nobody can say it.
+    fn accepts(&self, setting: u32, all: &[u64]) -> Option<(Values, Vec<Option<u64>>)> {
         let of = &self.kernel.known.of;
         let (sizes, rest) = all.split_at(of.sizes.len());
         let (named, rest) = rest.split_at(self.names.len());
@@ -183,15 +186,14 @@ impl Used {
         if all.iter().any(|x| *x > u32::MAX as u64) || same.chunks(2).any(|x| x[0] != x[1]) || at_least.chunks(2).any(|x| x[0] < x[1]) {
             return None;
         }
-        let sizes: Values = of.sizes.iter().zip(sizes).map(|(x, y)| (x.0.clone(), *y)).collect();
+        let sizes: Values = of.sizes.iter().zip(sizes).map(|(x, y)| (x.clone(), *y)).collect();
         let chosen = self.kernel.settings.get((setting as usize).checked_sub(1)?)?;
         let values = of.accepted_with(&sizes, chosen)?;
         if self.names.iter().zip(named).any(|(name, y)| values[name] != *y) {
             return None;
         }
-        let groups = self.kernel.how.groups_for(&values)?;
-        let counts = of.order.iter().map(|name| of.tables[name].sizes.iter().try_fold(1u64, |all, x| all.checked_mul(value(x, &values)?))).collect();
-        Some(Accepted { values, groups, counts })
+        let counts = of.order.iter().map(|name| of.tables[name].sizes.iter().try_fold(1u64, |all, x| all.checked_mul(size(x, &values).ok()?))).collect();
+        Some((values, counts))
     }
 }
 
@@ -218,7 +220,7 @@ fn whole(p: &trognon_user_program::Program, wish: &Wish, kernel: &Arc<Compiled>,
         tables.push(mine);
     }
     let mut sizes: Vec<Extent> = vec![];
-    for (name, _) in &of.sizes {
+    for name in &of.sizes {
         sizes.push(Extent::Of(*x.sizes.get(&what.sizes[name])?));
     }
     let names: Vec<(&String, Id)> = what.sizes.iter().filter_map(|(name, id)| Some((name, *x.sizes.get(id)?))).collect();

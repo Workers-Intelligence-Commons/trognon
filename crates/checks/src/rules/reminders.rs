@@ -9,7 +9,7 @@ fn judges(file: &str) -> bool {
 }
 fn is_code_of_a_kernel(file: &str) -> bool {
     let parts: Vec<_> = file.split('/').collect();
-    parts.len() > 3 && parts[0] == "kernels" && !file.ends_with("/description.toml")
+    parts.len() > 3 && parts[0] == "kernels" && !file.ends_with("/description.lisp")
 }
 
 /// The files with lines that were removed or changed since the last commit, and how many. New lines alone do not count.

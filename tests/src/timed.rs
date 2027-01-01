@@ -8,7 +8,7 @@ use std::{
 };
 use trognon::kernel_selection::basic_operations::Code;
 use trognon::hardware::backend::{Backend, Done, Kernel};
-use trognon::kernel_selection::requests::{Failure, Launch, Memory, Prepared};
+use trognon::kernel_selection::requests::{Failure, KernelWork, Launch, Memory, Prepared};
 
 /// The time of each piece that was sent, in order.
 pub type Times = Arc<Mutex<Vec<Duration>>>;
@@ -66,8 +66,11 @@ impl Backend for Timed {
     fn prepare_kernel(&mut self, kernel: &Kernel) -> Result<Prepared, Failure> {
         self.on.prepare_kernel(kernel)
     }
-    fn most_groups(&self) -> [u32; 3] {
-        self.on.most_groups()
+    fn pieces(&self, of: &KernelWork) -> Option<u64> {
+        self.on.pieces(of)
+    }
+    fn at_once(&self, of: &KernelWork, first: u64, most: u64) -> u64 {
+        self.on.at_once(of, first, most)
     }
     fn free_prepared(&mut self, code: Prepared) {
         self.on.free_prepared(code);

@@ -9,7 +9,6 @@ use std::{
     time::Duration,
 };
 use trognon::kernel_selection::kernel_descriptions::Description;
-use trognon::kernel_selection::fastest_plan::kernels::settings;
 use trognon_tests::{Random, compiled, header::*, kernels_of, machines, say};
 
 static LOGS: Mutex<Vec<String>> = Mutex::new(vec![]);
@@ -20,7 +19,7 @@ extern "C" fn log(_: c_int, message: *const c_char, _: *mut c_void) {
 /// A folder as an author gives it: its description, and its code once compiled.
 fn folder(from: &Path, code: &str, to: PathBuf) -> PathBuf {
     fs::create_dir_all(&to).unwrap();
-    fs::copy(from.join("description.toml"), to.join("description.toml")).unwrap();
+    fs::copy(from.join("description.lisp"), to.join("description.lisp")).unwrap();
     fs::copy(from.join(code), to.join("code").with_extension(Path::new(code).extension().unwrap())).unwrap();
     // What the same author compiled to be joined, when they did.
     let (stem, end) = code.split_once('.').unwrap();
@@ -111,16 +110,14 @@ fn software_gives_its_own_kernels() {
     let no_code = folder(&kernel, &code, top.join("no_code"));
     fs::remove_file(no_code.join(&code)).unwrap();
     let broken = folder(&kernel, &code, top.join("broken"));
-    fs::write(broken.join("description.toml"), "kernel = [").unwrap();
-    for (wrong, why) in [(top.join("nowhere"), "description.toml"), (empty, "description.toml"), (no_code, "no compiled code"), (broken, "description.toml")] {
+    fs::write(broken.join("description.lisp"), "(kernel").unwrap();
+    for (wrong, why) in [(top.join("nowhere"), "description.lisp"), (empty, "description.lisp"), (no_code, "no compiled code"), (broken, "description.lisp")] {
         let (code, text) = add(&wrong);
         assert!(code == 1 && text.contains(why) && text.contains(wrong.to_str().unwrap()), "{code} {text}");
     }
     // The functions of a kernel for CUDA have its name, so this one has none. The message says which one was looked for.
     if kind == "cuda" {
         let other = folder(&kernel, &code, top.join("other_name"));
-        let text = fs::read_to_string(other.join("description.toml")).unwrap();
-        fs::write(other.join("description.toml"), text.replace(&format!("kernel = \"{}\"", name.to_str().unwrap()), "kernel = \"other_name\"")).unwrap();
         let (code, text) = add(&other);
         assert!(code == 1 && text.contains("no function named other_name_"), "{code} {text}");
     }
@@ -153,9 +150,9 @@ fn software_gives_its_own_kernels() {
     let text = product(&file);
     assert_ne!(known(&text), before, "the kernel is not known:\n{text}");
     // The file names a kernel by its rank only, but no kernel of the project has as many settings as this one.
-    let count = |name: &str, text: &str| settings(&Description::read(text, name).unwrap_or_else(|x| panic!("{x}"))).len();
+    let count = |name: &str, text: &str| Description::read(text, name).unwrap_or_else(|x| panic!("{x}")).choices().len();
     let others = kernels_of(&kind).into_iter().map(|(name, text, ..)| count(name, text)).max().unwrap_or(0);
-    let own = count(name.to_str().unwrap(), &fs::read_to_string(kernel.join("description.toml")).unwrap());
+    let own = count(name.to_str().unwrap(), &fs::read_to_string(kernel.join("description.lisp")).unwrap());
     assert!(others < own, "this test cannot tell its kernel from those of the project any more");
     let chosen = text.lines().filter(|x| x.starts_with("plan.value.")).flat_map(|x| x.split("settings ").skip(1)).filter_map(|x| x.split([' ', ',']).next()?.parse().ok());
     assert!(chosen.max().is_some_and(|x: usize| x > others), "the kernel does not serve:\n{text}");

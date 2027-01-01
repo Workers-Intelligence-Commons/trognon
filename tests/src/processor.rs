@@ -6,7 +6,7 @@
 use std::{collections::HashMap, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant}};
 use trognon::kernel_selection::basic_operations::{Code, Given, Line, Type};
 use trognon::hardware::backend::{Backend, Done, Kernel};
-use trognon::kernel_selection::requests::{Failure, Launch, Memory, Outside, Prepared, Threads};
+use trognon::kernel_selection::requests::{Failure, KernelWork, Launch, Memory, Outside, Prepared, Threads};
 
 /// What was read or written outside of its memory.
 pub type Wrong = Arc<Mutex<Vec<String>>>;
@@ -263,8 +263,11 @@ impl Backend for Processor {
         Err(Failure::Lacks("kernels"))
     }
     fn free_prepared(&mut self, _: Prepared) {}
-    fn most_groups(&self) -> [u32; 3] {
-        [u32::MAX; 3]
+    fn pieces(&self, _: &KernelWork) -> Option<u64> {
+        None
+    }
+    fn at_once(&self, _: &KernelWork, _: u64, most: u64) -> u64 {
+        most
     }
     fn run(&mut self, stages: &[Vec<Launch>]) -> Result<Done, Failure> {
         let mut done = Done { times: vec![], outside: None, is_finished: true };

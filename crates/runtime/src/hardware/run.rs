@@ -9,7 +9,7 @@ use crate::kernel_selection::fastest_plan::chosen::{Chosen, Facts};
 use crate::kernel_selection::fastest_plan::kernels::Compiled;
 use crate::kernel_selection::fastest_plan::planner::{Given, Planner, Start, Stop, Ways};
 use crate::kernel_selection::life::{After, Fusion, Ready, Search, Unusable};
-use crate::kernel_selection::requests::{Aim, Answers, Failure, Launch, Limits, Memory, Pace, Prepared, Source, Threads};
+use crate::kernel_selection::requests::{Aim, Answers, Failure, KernelWork, Launch, Limits, Memory, Pace, Prepared, Source, Threads};
 use std::{
     collections::HashMap,
     mem::replace,
@@ -169,7 +169,7 @@ impl OnHardware {
     /// What never changes of it.
     pub fn limits(&self) -> Limits {
         let facts = self.backend.facts().into_iter().chain(system::facts()).collect();
-        Limits { longest: self.longest, largest_memory: self.backend.largest_memory(), most_groups: self.backend.most_groups(), facts }
+        Limits { longest: self.longest, largest_memory: self.backend.largest_memory(), facts }
     }
 
     /// Does this again with less on the hardware, as long as there is no room and something can leave.
@@ -255,16 +255,13 @@ impl Answers for OnHardware {
             Source::Kernel { kernel, setting, next } => {
                 let next = next.as_ref().map(|x| Code { is_large, ..Code::clone(x) });
                 let (of, k) = (&kernel.known.of, *setting as usize - 1);
-                let settings: Vec<u32> = kernel.settings[k].values().map(|x| *x as u32).collect();
                 self.backend.prepare_kernel(&backend::Kernel {
                     name: &of.kernel,
                     code: if next.is_some() { kernel.joined.as_ref().expect("only a kernel that can be joined is") } else { &kernel.code },
-                    settings: &settings,
+                    settings: &kernel.settings[k],
                     tables: of.order.len(),
                     sizes: of.sizes.len(),
-                    threads: kernel.how.threads,
-                    shared: kernel.shared[k],
-                    together: kernel.how.together,
+                    needs: &of.needs,
                     next: next.as_ref(),
                 })?
             }
@@ -291,19 +288,25 @@ impl Answers for OnHardware {
             _ => Ok((done.times.iter().sum(), done.is_finished)),
         }
     }
+    /// How many pieces this kernel has, and whether one launch can do them all. None when it cannot do these sizes.
+    fn pieces(&mut self, of: KernelWork) -> Option<(u64, bool)> {
+        let count = self.backend.pieces(&of)?;
+        Some((count, count == 0 || self.backend.at_once(&of, 0, count) == count))
+    }
     /// Sends pieces that grow until each one takes between a quarter and a half of the longest time. Gives the time of all.
     /// A trial stops at the first piece of that length, and calculates the time from it.
-    fn in_pieces(&mut self, launch: Launch, (count, groups): (u64, Option<[u32; 3]>), mut pace: Pace, aim: Aim) -> Result<(Duration, Pace), Stop> {
+    fn in_pieces(&mut self, launch: Launch, mut pace: Pace, aim: Aim) -> Result<(Duration, Pace), Stop> {
         let (mut first, mut all) = (0, Duration::ZERO);
+        let count = match &launch.threads {
+            Threads::Each { end, .. } | Threads::Kernel { end, .. } => *end,
+        };
         while first < count {
-            let (threads, end) = match groups {
-                Some(groups) => {
-                    let (from, many) = next_groups(groups, first, pace.threads as u64, self.backend.most_groups());
-                    (Threads::Groups { first: from, count: many }, first + many.iter().map(|x| *x as u64).product::<u64>())
-                }
-                None => {
-                    let end = first.saturating_add(pace.threads as u64).min(count);
-                    (Threads::Each { first, end }, end)
+            let most = (pace.threads as u64).min(count - first);
+            let (threads, end) = match &launch.threads {
+                Threads::Each { .. } => (Threads::Each { first, end: first + most }, first + most),
+                Threads::Kernel { of, .. } => {
+                    let end = first + self.backend.at_once(of, first, most);
+                    (Threads::Kernel { of: of.clone(), first, end }, end)
                 }
             };
             let (time, _) = self.once(Launch { threads, ..launch.clone() }, aim)?;
@@ -313,7 +316,7 @@ impl Answers for OnHardware {
             }
             if time > self.longest / 2 {
                 pace.threads = (pace.threads / 2).max(1);
-            } else if time < self.longest / 4 && (groups.is_some() || end - first == pace.threads as u64) {
+            } else if time < self.longest / 4 && (matches!(launch.threads, Threads::Kernel { .. }) || end - first == pace.threads as u64) {
                 pace.threads = pace.threads.saturating_mul(2);
             }
             first = end;
@@ -397,49 +400,5 @@ impl Answers for OnHardware {
 impl Faster {
     fn after(self) -> Faster {
         if self == Faster::FewerThreads { Faster::MoreThreads } else { Faster::Done }
-    }
-}
-
-/// The next groups to launch, from the one with this rank, and how many they are. The groups follow each other along the
-/// first direction, then along the second one.
-fn next_groups(all: [u32; 3], first: u64, most: u64, limits: [u32; 3]) -> ([u32; 3], [u32; 3]) {
-    let [x, y, _] = all.map(u64::from);
-    let from = [first % x, first / x % y, first / (x * y)];
-    let clamp = |k: usize, count: u64| count.min(all[k] as u64 - from[k]).min(limits[k] as u64).max(1);
-    let is_line = from[0] == 0 && most >= x && x <= limits[0] as u64;
-    let is_plane = is_line && from[1] == 0 && most >= x * y && y <= limits[1] as u64;
-    let count = [clamp(0, most), if is_line { clamp(1, most / x) } else { 1 }, if is_plane { clamp(2, most / (x * y)) } else { 1 }];
-    (from.map(|x| x as u32), count.map(|x| x as u32))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashSet;
-
-    #[test]
-    fn every_group_is_launched_once() {
-        for all in [[1, 1, 1], [7, 1, 1], [3, 5, 1], [4, 3, 5], [1, 6, 4]] {
-            for most in [1, 2, 3, 5, 8, 12, 100] {
-                for limits in [[100; 3], [2, 100, 100], [100, 2, 3]] {
-                    let mut seen = HashSet::new();
-                    let (mut first, count) = (0, all.iter().map(|x| *x as u64).product::<u64>());
-                    while first < count {
-                        let (from, many) = next_groups(all, first, most, limits);
-                        assert!((0..3).all(|k| many[k] <= limits[k]) && many.iter().map(|x| *x as u64).product::<u64>() <= most);
-                        for z in 0..many[2] {
-                            for y in 0..many[1] {
-                                for x in 0..many[0] {
-                                    let at = [from[0] + x, from[1] + y, from[2] + z];
-                                    assert!((0..3).all(|k| at[k] < all[k]) && seen.insert(at), "{all:?} {most} {limits:?} {at:?}");
-                                }
-                            }
-                        }
-                        first += many.iter().map(|x| *x as u64).product::<u64>();
-                    }
-                    assert_eq!(seen.len() as u64, count);
-                }
-            }
-        }
     }
 }

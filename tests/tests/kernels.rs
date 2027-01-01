@@ -3,23 +3,22 @@
 use trognon::kernel_selection::kernel_descriptions::Description;
 use trognon_tests::{
     compiled,
-    kernels::{Agreed, Case, Judged, Reaching, Said, agree, all_tests, judge},
+    kernels::{Case, Judged, Reaching, Said, all_tests, cases, judge},
     kernels_of, machines, say,
 };
 
 /// Where the kernels of the tests are, once compiled.
 const FOLDER: &str = concat!(env!("OUT_DIR"), "/kernels");
 
-/// This kernel of the tests for this hardware, with the cases where both parts of its description agree.
+/// This kernel of the tests for this hardware, with the cases that it has to pass.
 fn kernel(kind: &str, name: &str) -> Option<(String, Description, Vec<Case>)> {
     let folder = format!("{FOLDER}/{kind}/{name}");
-    let Ok(text) = std::fs::read_to_string(format!("{folder}/description.toml")) else {
+    let Ok(text) = std::fs::read_to_string(format!("{folder}/description.lisp")) else {
         say(&format!("NOT TESTED: {name} of the tests on {kind}, because nobody wrote it for this hardware"));
         return None;
     };
     let read = Description::read(&text, name).unwrap_or_else(|x| panic!("{x}"));
-    let Agreed { faults, cases } = agree(&read, 0, Reaching::Usual);
-    assert!(faults.is_empty(), "{}", faults.join("\n"));
+    let cases = cases(&read, 0, Reaching::Usual).unwrap_or_else(|x| panic!("{}", x.join("\n")));
     Some((folder, read, cases))
 }
 

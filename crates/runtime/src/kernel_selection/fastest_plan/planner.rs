@@ -798,7 +798,7 @@ impl Planner {
     }
     async fn checked_for(&mut self, plan: &mut Plan, room: &mut Room, given: &Given, all: &[Made], is_strict: bool) -> Result<Checked, Stop> {
         self.ask(&plan.asked, room, given).await?;
-        self.accept(&plan.items, room, given)?;
+        self.accept(&plan.items, room, given).await?;
         // A table that is wanted needs its sizes.
         for made in all.iter().filter(|_| is_strict) {
             for extent in parts::directions(&self.program, made) {
@@ -992,8 +992,7 @@ impl Planner {
         let mut next: Vec<(usize, u64, f64)> = vec![];
         for (k, &rank) in group.iter().enumerate() {
             let Work::Part(ready) = &mut all[rank] else { unreachable!("a recursion is alone") };
-            let (count, groups) = self.size_of_work(&ready.part, room, given)?;
-            let is_one = groups.map_or(count <= u32::MAX as u64, |x| x.iter().zip(self.limits.most_groups).all(|(x, most)| *x <= most));
+            let (count, is_one) = self.size_of_work(&ready.part, room, given)?;
             let expected = ready.last.filter(|x| x.0 > 0 && is_one).map(|(threads, time)| time * count as f64 / threads as f64);
             match expected {
                 Some(time) if time < most => {
@@ -1027,12 +1026,7 @@ impl Planner {
         let mut launches = vec![];
         for &(rank, count, _) in parts {
             let (part, code) = ready(all, rank);
-            let mut launch = self.launched(&part, code, &there, room, given).await?;
-            launch.threads = match self.size_of_work(&part, room, given)?.1 {
-                Some(count) => Threads::Groups { first: [0; 3], count },
-                None => Threads::Each { first: 0, end: count },
-            };
-            launches.push(launch);
+            launches.push(self.launched(&part, code, count, &there, room, given).await?);
         }
         self.side_by_side += 1;
         self.joined += launches.iter().filter(|x| x.next.is_some()).count();
@@ -1047,8 +1041,8 @@ impl Planner {
         Ok(())
     }
 
-    /// A launch of this part, when the numbers that never change are there. Its threads are said later.
-    async fn launched(&mut self, part: &Part, code: usize, constants: &HashMap<Id, requests::Memory>, room: &Room, given: &Given) -> Result<Launch, Stop> {
+    /// A launch of this part, which has this many threads or pieces, when the numbers that never change are there.
+    async fn launched(&mut self, part: &Part, code: usize, end: u64, constants: &HashMap<Id, requests::Memory>, room: &Room, given: &Given) -> Result<Launch, Stop> {
         // The first tables and sizes are for the code. After those of a kernel are the tables of faults, which are for `look_at`,
         // and the sizes that only say whether it serves. Then come those of what follows it.
         let (tables, sizes, next) = match &part.does {
@@ -1070,8 +1064,12 @@ impl Planner {
             _ => room.tables.get(table).copied(),
         };
         let places = |all: &[Table]| all.iter().map(|x| memory(x).expect("each table has its room")).collect();
+        let threads = match part.does {
+            Does::Kernel { rank, setting, .. } => Threads::Kernel { of: self.accepted(rank, setting, room)?.work.clone(), first: 0, end },
+            Does::Code(_) => Threads::Each { first: 0, end },
+        };
         let next = next.zip(more).map(|(x, sizes)| After { place: x.place, tables: places(&part.tables[x.tables..]), sizes });
-        Ok(Launch { code, tables: places(&part.tables[..tables]), sizes, threads: Threads::Each { first: 0, end: 0 }, next })
+        Ok(Launch { code, tables: places(&part.tables[..tables]), sizes, threads, next })
     }
 
     /// Looks for a fault in what a kernel reads, because what it gives after a fault is wrong. Nothing is there yet when a part is
@@ -1093,26 +1091,33 @@ impl Planner {
         let count = self.size_of(&Table::Faults(made.clone(), 0), room, given)?.0;
         let look = self.rank_of(&look());
         let look = self.prepared(look, room.is_large).await?;
-        let look = Launch { code: look, tables: tables.to_vec(), sizes: vec![], threads: Threads::Each { first: 0, end: 0 }, next: None };
-        self.asks.in_pieces(look, (count, None), FIRST, Aim::Run).await.map(drop)
+        let look = Launch { code: look, tables: tables.to_vec(), sizes: vec![], threads: Threads::Each { first: 0, end: count }, next: None };
+        self.asks.in_pieces(look, FIRST, Aim::Run).await.map(drop)
     }
 
-    /// How many threads of a code there are, or how many groups of a kernel and how many in each direction.
-    fn size_of_work(&self, part: &Part, room: &Room, given: &Given) -> Result<(u64, Option<[u32; 3]>), Stop> {
-        let Does::Kernel { rank, setting, .. } = part.does else { return Ok((self.count(&part.threads, room, given)?, None)) };
-        let groups = room.accepted.get(&(rank, setting)).ok_or(Stop::Unfit(rank))?.groups;
-        Ok((groups.iter().fold(1, |all, x| all.saturating_mul(*x as u64)), Some(groups)))
+    /// What this kernel answered for the sizes of this run.
+    fn accepted<'a>(&self, rank: usize, setting: u32, room: &'a Room) -> Result<&'a Accepted, Stop> {
+        room.accepted.get(&(rank, setting)).ok_or(Stop::Unfit(rank))
+    }
+    /// How many threads of a code there are, or how many pieces of a kernel, and whether one launch can do them all.
+    fn size_of_work(&self, part: &Part, room: &Room, given: &Given) -> Result<(u64, bool), Stop> {
+        if let Does::Kernel { rank, setting, .. } = part.does {
+            let accepted = self.accepted(rank, setting, room)?;
+            return Ok((accepted.count, accepted.is_one));
+        }
+        let count = self.count(&part.threads, room, given)?;
+        Ok((count, count <= u32::MAX as u64))
     }
 
     /// Runs a part, and says how long the hardware took.
     async fn launch(&mut self, ready: &mut Ready, room: &Room, given: &Given, aim: Aim) -> Result<Duration, Stop> {
-        let (count, groups) = self.size_of_work(&ready.part, room, given)?;
+        let (count, _) = self.size_of_work(&ready.part, room, given)?;
         self.look_at(&ready.part.clone(), room, given, aim).await?;
         let there = self.asks.bring(constants_of(&ready.part, &self.constants)).await?;
-        let mut launch = self.launched(&ready.part, ready.code, &there, room, given).await?;
+        let mut launch = self.launched(&ready.part, ready.code, count, &there, room, given).await?;
         self.joined += launch.next.is_some() as usize;
         if ready.held.is_empty() {
-            let (time, pace) = self.asks.in_pieces(launch, (count, groups), ready.pace, aim).await?;
+            let (time, pace) = self.asks.in_pieces(launch, ready.pace, aim).await?;
             ready.pace = pace;
             ready.last = Some((count, time.as_secs_f64()));
             return Ok(time);

@@ -5,6 +5,8 @@ use crate::kernel_selection::basic_operations::Code;
 use crate::kernel_selection::fastest_plan::chosen::{Chosen, Facts};
 use crate::kernel_selection::fastest_plan::kernels::Compiled;
 use crate::kernel_selection::fastest_plan::planner::Stop;
+use crate::kernel_selection::kernel_descriptions::Values;
+use crate::kernel_selection::trees::Tree;
 use std::{
     collections::HashMap,
     future::{Future, poll_fn},
@@ -24,13 +26,22 @@ pub struct Memory(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Prepared(pub usize);
 
+/// The work of a kernel for some sizes, in pieces that do not need each other. Only the hardware part knows what its needs mean, and
+/// so how many pieces there are.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KernelWork {
+    pub needs: Arc<Vec<Tree>>,
+    /// The sizes, and the settings that were chosen.
+    pub values: Arc<Values>,
+}
+
 /// Which threads work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Threads {
     /// One thread for each number from `first` to `end` − 1 of a table. At most 2³² − 1 threads.
     Each { first: u64, end: u64 },
-    /// This many groups of a kernel in each direction, from the group `first`.
-    Groups { first: [u32; 3], count: [u32; 3] },
+    /// The pieces of a kernel from `first` to `end` − 1.
+    Kernel { of: KernelWork, first: u64, end: u64 },
 }
 
 #[derive(Debug, Clone)]
@@ -108,8 +119,6 @@ pub struct Limits {
     pub longest: Duration,
     /// The most bytes that one memory can have.
     pub largest_memory: u64,
-    /// The most groups that one launch can have in each direction.
-    pub most_groups: [u32; 3],
     /// Everything that the machine says of itself.
     pub facts: Vec<(&'static str, String)>,
 }
@@ -149,7 +158,8 @@ requests! {
     free_prepared(all: Vec<Prepared>) -> ();
     time_to_prepare(code: fn(usize, f32) -> Code, count: usize) -> Result<Duration, Stop>;
     send(launches: Vec<Launch>, aim: Aim) -> Result<(Duration, bool), Stop>;
-    in_pieces(launch: Launch, count: (u64, Option<[u32; 3]>), pace: Pace, aim: Aim) -> Result<(Duration, Pace), Stop>;
+    pieces(of: KernelWork) -> Option<(u64, bool)>;
+    in_pieces(launch: Launch, pace: Pace, aim: Aim) -> Result<(Duration, Pace), Stop>;
     in_steps(launch: Launch, count: u64, pace: Pace, aim: Aim) -> Result<(Duration, Pace), Stop>;
     is_remembering() -> bool;
     remembered(facts: Facts) -> Option<Chosen>;

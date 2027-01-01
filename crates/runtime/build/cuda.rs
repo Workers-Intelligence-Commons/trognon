@@ -25,7 +25,7 @@ pub fn compile_all() {
         let (file, code) = (format!("{name}.cu"), read("code.cu"));
         // Its author says with this word where something can be joined.
         let joined = code.contains("JOINED").then(|| format!("Some({:?}.as_bytes())", compile(&file, &code, &[c"--define-macro=JOINED"])));
-        format!("({name:?}, {:?}, {:?}.as_bytes(), {}),\n", read("description.toml"), compile(&file, &code, &[]), joined.as_deref().unwrap_or("None"))
+        format!("({name:?}, {:?}, {:?}.as_bytes(), {}),\n", read("description.lisp"), compile(&file, &code, &[]), joined.as_deref().unwrap_or("None"))
     });
     fs::write(out.join("kernels.rs"), format!("&[{}]", list.collect::<String>())).unwrap();
 }

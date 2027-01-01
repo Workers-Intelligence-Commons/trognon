@@ -7,3 +7,4 @@ pub mod kernel_descriptions;
 pub mod life;
 pub mod matching;
 pub mod requests;
+pub mod trees;

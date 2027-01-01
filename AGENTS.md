@@ -14,7 +14,7 @@ Use these words in the code and in the texts:
 
 - A **program** is the calculation that a person wrote, as maths. It says nothing of kernels, of order or of memory.
 - The **base** is the set of operations that every program is written with ([ADR 0050](docs/adr/0050-three-ideas-are-enough-to-write-a-calculation.md)).
-- A **kernel** is code that a person writes to do a larger calculation fast on one kind of hardware. Its **description** says what it calculates and how.
+- A **kernel** is code that a person writes to do a larger calculation fast on one kind of hardware. Its **description** says what it needs, what it gives and the calculation ([ADR 0075](docs/adr/0075-the-description-of-a-kernel-says-what-it-needs-and-what-it-gives.md)).
 - A **plan** says which kernels do which parts of a program, in which order, and where each number sits.
 - The **reference** calculates a program slowly on the processor and says what the right result is.
 

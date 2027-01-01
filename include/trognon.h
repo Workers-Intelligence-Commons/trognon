@@ -153,7 +153,7 @@ trognon_let trognon_with_dependencies(trognon_let);
 // only.
 void trognon_write_kernels_cache(const char *path);
 
-// Gives Trognon a kernel that the project did not write. `folder` is the path of its folder, which holds description.toml
+// Gives Trognon a kernel that the project did not write. `folder` is the path of its folder, which holds description.lisp
 // and the compiled code, code.spv for Vulkan or code.ptx for CUDA. Trognon compares it with its own calculations, and
 // gives an error when it is wrong. The programs that end after this call use it where it is the fastest.
 //

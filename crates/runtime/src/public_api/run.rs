@@ -380,7 +380,7 @@ mod tests {
     use super::*;
     use crate::kernel_selection::basic_operations::Code;
     use crate::hardware::backend::{Backend, Done, Kernel};
-    use crate::kernel_selection::requests::{Failure, Launch, Memory, Prepared};
+    use crate::kernel_selection::requests::{Failure, KernelWork, Launch, Memory, Prepared};
     use std::{ffi::CStr, sync::mpsc, time::Duration};
     use trognon_user_program::Writing;
 
@@ -416,8 +416,11 @@ mod tests {
             Err(Failure::Refused)
         }
         fn free_prepared(&mut self, _: Prepared) {}
-        fn most_groups(&self) -> [u32; 3] {
-            [1; 3]
+        fn pieces(&self, _: &KernelWork) -> Option<u64> {
+            Some(1)
+        }
+        fn at_once(&self, _: &KernelWork, _: u64, most: u64) -> u64 {
+            most
         }
         fn run(&mut self, _: &[Vec<Launch>]) -> Result<Done, Failure> {
             Err(Failure::Refused)

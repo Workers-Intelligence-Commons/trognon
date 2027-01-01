@@ -13,9 +13,12 @@ pub struct Kernel<'a> {
     pub results: Vec<Gives>,
     /// The sizes that somebody can choose.
     pub sizes: Vec<Id>,
+    /// Those of them that only say how long a table is, so they change no place.
+    pub lengths: Vec<Id>,
     /// The sizes that follow from a count: the size, then the count, which is this many times larger.
     pub times: Vec<(Id, Id, u64)>,
-    /// What the description answers to values for these sizes: every size and count, or None when it refuses them.
+    /// What the description answers to values for the sizes that change a place: these and those that follow from them, or None when
+    /// it refuses them. It says nothing of how long a table has to be, because each run looks at its own tables.
     pub accepts: &'a dyn Fn(&Sizes) -> Option<Sizes>,
 }
 pub type Sizes = BTreeMap<Id, u64>;
@@ -348,7 +351,7 @@ impl Kernel<'_> {
         // The fewest values with which an index moves, and with which three sizes can all differ.
         const VALUES: std::ops::RangeInclusive<u64> = 2..=4;
         let mut all = vec![Sizes::new()];
-        for id in &self.sizes {
+        for id in self.that_move() {
             all = all.iter().flat_map(|x| VALUES.map(move |y| x.iter().map(|(a, b)| (*a, *b)).chain([(*id, y)]).collect())).collect();
         }
         all.sort_by_key(|x| x.values().sum::<u64>());
@@ -359,7 +362,7 @@ impl Kernel<'_> {
                 Layout::One(a) => drop(sizes.insert(a, 1)),
                 Layout::Same(a, b) => drop(sizes.insert(a, sizes[&b])),
             }
-            let pairs = || self.sizes.iter().flat_map(|a| self.sizes.iter().map(move |b| (*a, *b))).filter(|(a, b)| sizes[a] > sizes[b]);
+            let pairs = || self.that_move().flat_map(|a| self.that_move().map(move |b| (*a, *b))).filter(|(a, b)| sizes[a] > sizes[b]);
             if !found.is_empty() && pairs().all(|x| seen.contains(&x)) {
                 continue;
             }
@@ -369,6 +372,11 @@ impl Kernel<'_> {
             }
         }
         found
+    }
+
+    /// The sizes that can change a place.
+    fn that_move(&self) -> impl Iterator<Item = &Id> {
+        self.sizes.iter().filter(|x| !self.lengths.contains(x))
     }
 
     /// The value of a size of this kernel.
@@ -499,8 +507,8 @@ impl Guide {
         for (shape, x) in shapes.iter().zip(&of.results) {
             reads(shape, &around(&x.along), &mut all);
         }
-        let layouts = [Layout::Free].into_iter().chain(of.sizes.iter().map(|x| Layout::One(*x)));
-        let layouts = layouts.chain(of.sizes.iter().flat_map(|a| of.sizes.iter().filter(move |b| a != *b).map(|b| Layout::Same(*a, *b))));
+        let layouts = [Layout::Free].into_iter().chain(of.that_move().map(|x| Layout::One(*x)));
+        let layouts = layouts.chain(of.that_move().flat_map(|a| of.that_move().filter(move |b| a != *b).map(|b| Layout::Same(*a, *b))));
         let (mut seen, mut guides): (Vec<Kinds>, _) = (vec![], vec![]);
         for layout in layouts {
             let examples = of.examples(layout);

@@ -1,4 +1,4 @@
-//! Runs every test of one kernel: `cargo run -p trognon-tests --bin kernel -- <folder>`. The folder holds description.toml and
+//! Runs every test of one kernel: `cargo run -p trognon-tests --bin kernel -- <folder>`. The folder holds description.lisp and
 //! the compiled code. For a kernel of the project, its folder in `kernels` is enough, because the build compiled it.
 
 use std::{path::Path, process::ExitCode};
@@ -17,10 +17,10 @@ fn main() -> ExitCode {
         }
     };
     let name = whole.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let text = match std::fs::read_to_string(whole.join("description.toml")) {
+    let text = match std::fs::read_to_string(whole.join("description.lisp")) {
         Ok(x) => x,
         Err(why) => {
-            eprintln!("{folder}: description.toml cannot be read: {why}");
+            eprintln!("{folder}: description.lisp cannot be read: {why}");
             return ExitCode::from(2);
         }
     };

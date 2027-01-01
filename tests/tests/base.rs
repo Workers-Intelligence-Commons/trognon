@@ -6,7 +6,7 @@ use std::{
 };
 use trognon::kernel_selection::basic_operations::{Code, Given, Line, Type, base};
 use trognon::hardware::backend::{Backend, Done, Kernel};
-use trognon::kernel_selection::requests::{Failure, Launch, Memory, Outside, Prepared, Threads};
+use trognon::kernel_selection::requests::{Failure, KernelWork, Launch, Memory, Outside, Prepared, Threads};
 use trognon_user_program::{Format, One, Set, Two, Writing};
 use trognon_reference::{
     limit::Hardware,
@@ -579,8 +579,11 @@ impl Backend for Large {
     fn prepare_kernel(&mut self, kernel: &Kernel) -> Result<Prepared, Failure> {
         self.0.prepare_kernel(kernel)
     }
-    fn most_groups(&self) -> [u32; 3] {
-        self.0.most_groups()
+    fn pieces(&self, of: &KernelWork) -> Option<u64> {
+        self.0.pieces(of)
+    }
+    fn at_once(&self, of: &KernelWork, first: u64, most: u64) -> u64 {
+        self.0.at_once(of, first, most)
     }
     fn free_prepared(&mut self, code: Prepared) {
         self.0.free_prepared(code);

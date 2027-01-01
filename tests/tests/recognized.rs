@@ -21,7 +21,7 @@ const REAL: Set = Set::Real(Format::Real32);
 
 /// What Trognon knows of a kernel, from its description alone.
 fn known(name: &str) -> Known {
-    let text = std::fs::read_to_string(format!("{}/descriptions/{name}/description.toml", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let text = std::fs::read_to_string(format!("{}/descriptions/{name}/description.lisp", env!("CARGO_MANIFEST_DIR"))).unwrap();
     Known::new(Description::read(&text, name).unwrap_or_else(|x| panic!("{x}"))).unwrap_or_else(|x| panic!("{x}"))
 }
 
@@ -90,7 +90,7 @@ fn judge(kernel: &Known, p: &Program, values: &[(Id, &[Id])], placed: &Placed) {
         let right = tables(p, &given, &[table]).remove(0);
         let wanted: Vec<Id> = [gives.all].into_iter().chain(gives.at.iter().copied()).collect();
         let found = run(&what.program, &theirs, &wanted);
-        let long: Vec<u64> = kernel.of.tables[&gives.table].sizes.iter().map(|x| kernel_descriptions::value(x, &all).unwrap()).collect();
+        let long: Vec<u64> = kernel.of.tables[&gives.table].sizes.iter().map(|x| kernel_descriptions::sizes::size(x, &all).unwrap()).collect();
         assert_eq!(found[0].len(), right.numbers.len(), "{}: {}", kernel.of.kernel, gives.table);
         for k in 0..found[0].len() {
             let rank = found[1..].iter().zip(&long).fold(0, |all, (at, size)| all * size + at[k] as u64) as usize;
@@ -346,52 +346,17 @@ fn what_the_program_puts_in_a_table_is_not_calculated_again_for_a_kernel() {
 
 /// Each row of `left` with the rows of `right` that `row` chooses for it. Its two tables cannot be exchanged.
 const CHOSEN_ROWS: &str = r#"
-kernel = "chosen_rows"
-before = [
-    ["size", "tokens"],
-    ["size", "rows"],
-    ["size", "terms"],
-    ["size", "right_rows"],
-    ["take", "left", "real_32", "tokens", "terms"],
-    ["take", "row", "natural", "tokens", "rows"],
-    ["take", "right", "real_32", "right_rows", "terms"],
-    ["give", "result", "real_32", "tokens", "rows"],
-    ["own", "sum", "real"],
-    ["groups", "across", "rows"],
-    ["groups", "down", "tokens"],
-    ["threads", "thread", 1],
-]
-does = [
-    ["place", "read", "row", "down", "across"],
-    ["zero", "number", 0],
-    ["store", "sum", "zero"],
-    ["repeat", "n", 0, "terms", 1],
-    ["x", "read", "left", "down", "n"],
-    ["y", "read", "right", "place", "n"],
-    ["old", "load", "sum"],
-    ["new", "multiply_add", "x", "y", "old"],
-    ["store", "sum", "new"],
-    ["end"],
-    ["mine", "load", "sum"],
-    ["write", "result", "down", "across", "mine"],
-]
-what = [
-    ["each", "t", "tokens"],
-    ["each", "r", "rows"],
-    ["place", "read", "row", "t", "r"],
-    ["recursion", "all", "n", "terms"],
-    ["zero", "number", 0],
-    ["first", "all", "zero"],
-    ["so_far", "before", "all"],
-    ["x", "read", "left", "t", "n"],
-    ["y", "read", "right", "place", "n"],
-    ["xy", "multiply", "x", "y"],
-    ["sum", "add", "so_far", "xy"],
-    ["next", "all", "sum"],
-    ["end"],
-    ["total", "last", "all"],
-    ["write", "result", "t", "r", "total"],
-]
+(kernel
+  (sizes tokens rows terms right_rows)
+  (groups rows tokens)
+  (threads 1)
+  (take left real_32 tokens terms)
+  (take row natural tokens rows)
+  (take right real_32 right_rows terms)
+  (give result real_32
+    (for (t tokens) (r rows)
+      (sum (n terms)
+        (* (left t n) (right (row t r) n))))))
 "#;
 
 /// The tokens and the rows of each way to give the products of every token with every row of `right` with this kernel. The
@@ -426,41 +391,13 @@ fn chosen_rows(tokens: f64, is_by_row: bool) -> Vec<[f64; 2]> {
 
 /// The sum of each row of any table.
 const TOTAL_OF_LINES: &str = r#"
-kernel = "total_of_lines"
-before = [
-    ["size", "rows"],
-    ["size", "terms"],
-    ["take", "input", "real_32", "rows", "terms"],
-    ["give", "result", "real_32", "rows"],
-    ["own", "sum", "real"],
-    ["groups", "row", "rows"],
-    ["threads", "thread", 1],
-]
-does = [
-    ["zero", "number", 0],
-    ["store", "sum", "zero"],
-    ["repeat", "n", 0, "terms", 1],
-    ["x", "read", "input", "row", "n"],
-    ["old", "load", "sum"],
-    ["new", "add", "old", "x"],
-    ["store", "sum", "new"],
-    ["end"],
-    ["mine", "load", "sum"],
-    ["write", "result", "row", "mine"],
-]
-what = [
-    ["each", "r", "rows"],
-    ["recursion", "all", "n", "terms"],
-    ["zero", "number", 0],
-    ["first", "all", "zero"],
-    ["so_far", "before", "all"],
-    ["x", "read", "input", "r", "n"],
-    ["sum", "add", "so_far", "x"],
-    ["next", "all", "sum"],
-    ["end"],
-    ["total", "last", "all"],
-    ["write", "result", "r", "total"],
-]
+(kernel
+  (sizes rows terms)
+  (groups rows)
+  (threads 1)
+  (take input real_32 rows terms)
+  (give result real_32
+    (for (r rows) (sum (n terms) (input r n)))))
 "#;
 
 /// The kernel reads its terms in a table, and the program calculates them: here they are the squares of a norm, for each t and
@@ -654,6 +591,19 @@ fn attention(has_other_limit: bool) -> (Program, Id, [Id; 2]) {
     (end(w, value, &[t, j]), value, [t, j])
 }
 
+/// What a kernel asks of the length of a table is for the run, and never hides where the kernel fits.
+#[test]
+fn a_kernel_whose_tables_have_different_lengths_is_found() {
+    let text = "(kernel (sizes n a b) (accept (< (- n 1) a)) (accept (= b (+ a 1))) (take x real_32 a) (take z real_32 b) (give y real_32 (for (i n) (- (x i) (z i)))))";
+    let kernel = Known::new(Description::read(text, "one").unwrap()).unwrap();
+    let mut w = Writing::new();
+    let (n, a, b) = (w.number(5.0), w.number(6.0), w.number(7.0));
+    let (x, z, i) = (w.given(REAL, &[a]), w.given(REAL, &[b]), w.within(n));
+    let (x, z) = (w.read(x, &[i]), w.read(z, &[i]));
+    let value = w.two(Two::Subtract, x, z);
+    assert!(fits(&kernel, &end(w, value, &[i]), value, &[i]) > 0);
+}
+
 /// The kernel takes the largest score away from all of them, and the person did not.
 #[test]
 fn attention_is_found_and_not_with_two_limits() {
@@ -792,85 +742,26 @@ fn a_linear_attention_is_found_with_its_state() {
 /// What a state of 4 numbers misses of the value of each token, for each head. Each token then corrects the state by what it
 /// missed.
 const WHAT_IS_MISSED: &str = r#"
-kernel = "what_is_missed"
-before = [
-    ["size", "tokens"],
-    ["size", "heads"],
-    ["take", "keys", "real_32", "tokens", 4],
-    ["take", "values", "real_32", "tokens", "heads"],
-    ["take", "old", "real_32", "heads", 4],
-    ["give", "result", "real_32", "tokens", "heads"],
-    ["own", "state", "real", 4],
-    ["own", "known", "real"],
-    ["groups", "head", "heads"],
-    ["threads", "thread", 1],
-]
-does = [
-    ["zero", "number", 0],
-    ["repeat", "a", 0, 4, 1],
-    ["begin", "read", "old", "head", "a"],
-    ["store", "state", "a", "begin"],
-    ["end"],
-    ["repeat", "token", 0, "tokens", 1],
-    ["store", "known", "zero"],
-    ["repeat", "b", 0, 4, 1],
-    ["x", "load", "state", "b"],
-    ["y", "read", "keys", "token", "b"],
-    ["before_it", "load", "known"],
-    ["with_it", "multiply_add", "x", "y", "before_it"],
-    ["store", "known", "with_it"],
-    ["end"],
-    ["all", "load", "known"],
-    ["value", "read", "values", "token", "head"],
-    ["missing", "subtract", "value", "all"],
-    ["write", "result", "token", "head", "missing"],
-    ["repeat", "c", 0, 4, 1],
-    ["was", "load", "state", "c"],
-    ["key", "read", "keys", "token", "c"],
-    ["now", "multiply_add", "missing", "key", "was"],
-    ["store", "state", "c", "now"],
-    ["end"],
-    ["end"],
-]
-what = [
-    ["each", "n", "tokens"],
-    ["each", "h", "heads"],
-    ["zero", "number", 0],
-    ["recursion", "s", "t", "n", "i", 4],
-    ["begin", "read", "old", "h", "i"],
-    ["first", "s", "begin"],
-    ["recursion", "known", "j", 4],
-    ["first", "known", "zero"],
-    ["known_before", "before", "known"],
-    ["there", "before", "s", "j"],
-    ["key_there", "read", "keys", "t", "j"],
-    ["product", "multiply", "there", "key_there"],
-    ["known_next", "add", "known_before", "product"],
-    ["next", "known", "known_next"],
-    ["end"],
-    ["all", "last", "known"],
-    ["value", "read", "values", "t", "h"],
-    ["missing", "subtract", "value", "all"],
-    ["key", "read", "keys", "t", "i"],
-    ["more", "multiply", "missing", "key"],
-    ["was", "before", "s", "i"],
-    ["now", "add", "was", "more"],
-    ["next", "s", "now"],
-    ["end"],
-    ["recursion", "known_now", "k", 4],
-    ["first", "known_now", "zero"],
-    ["now_before", "before", "known_now"],
-    ["there_now", "last", "s", "k"],
-    ["key_now", "read", "keys", "n", "k"],
-    ["product_now", "multiply", "there_now", "key_now"],
-    ["now_next", "add", "now_before", "product_now"],
-    ["next", "known_now", "now_next"],
-    ["end"],
-    ["all_now", "last", "known_now"],
-    ["value_now", "read", "values", "n", "h"],
-    ["result_now", "subtract", "value_now", "all_now"],
-    ["write", "result", "n", "h", "result_now"],
-]
+(kernel
+  (sizes tokens heads)
+  (groups heads)
+  (threads 1)
+  (take keys real_32 tokens 4)
+  (take values real_32 tokens heads)
+  (take old real_32 heads 4)
+  (give result real_32
+    (for (n tokens) (h heads)
+      (let (after
+             (sum (k 4)
+               (* ((recursion (t n)
+                        (s (for (i 4) (old h i)))
+                        (for (i 4)
+                          (+ (s i)
+                             (* (- (values t h) (sum (j 4) (* (s j) (keys t j))))
+                                (keys t i)))))
+                      k)
+                  (keys n k))))
+        (- (values n h) after)))))
 "#;
 
 /// What `WHAT_IS_MISSED` gives, with the values in some columns of a larger table. `is_moved` takes the value of the token itself
@@ -917,31 +808,14 @@ fn a_kernel_that_reads_a_table_at_two_steps_is_found() {
 }
 
 const ONLY_THE_CHOSEN: &str = r#"
-kernel = "only_the_chosen"
-before = [
-    ["size", "rows"],
-    ["take", "x", "real_32", "rows"],
-    ["take", "is_chosen", "natural", "rows"],
-    ["give", "result", "real_32", "rows"],
-    ["groups", "row", "rows"],
-    ["threads", "thread", 1],
-]
-does = [
-    ["here", "read", "x", "row"],
-    ["chosen", "read", "is_chosen", "row"],
-    ["lowest", "minus_infinity"],
-    ["is", "less", 0, "chosen"],
-    ["value", "choose", "is", "here", "lowest"],
-    ["write", "result", "row", "value"],
-]
-what = [
-    ["each", "r", "rows"],
-    ["here", "read", "x", "r"],
-    ["chosen", "read", "is_chosen", "r"],
-    ["lowest", "minus_infinity"],
-    ["value", "choose", "chosen", "here", "lowest"],
-    ["write", "result", "r", "value"],
-]
+(kernel
+  (sizes rows)
+  (groups rows)
+  (threads 1)
+  (take x real_32 rows)
+  (take is_chosen natural rows)
+  (give result real_32
+    (for (r rows) (if (is_chosen r) (x r) (/ -1 0)))))
 "#;
 
 /// A person writes minus infinity as a number or as a division, and the description of a kernel has one word for it.

@@ -27,7 +27,7 @@ pub fn compile_all() {
         let name = folder.file_name().unwrap().to_str().unwrap();
         let code = out.join(format!("kernel_{name}.spv"));
         compile(&folder.join("code.comp"), &code, &[]);
-        let text = fs::read_to_string(folder.join("description.toml")).unwrap_or_else(|x| panic!("{} needs description.toml: {x}", folder.display()));
+        let text = fs::read_to_string(folder.join("description.lisp")).unwrap_or_else(|x| panic!("{} needs description.lisp: {x}", folder.display()));
         // Its author says with this word where something can be joined.
         let joined = fs::read_to_string(folder.join("code.comp")).unwrap().contains("JOINED").then(|| {
             let code = out.join(format!("kernel_{name}_joined.spv"));

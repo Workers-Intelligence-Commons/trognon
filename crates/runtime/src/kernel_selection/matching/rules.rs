@@ -1,10 +1,9 @@
 //! The writings that are equal, and a short way to write them.
 
 use crate::kernel_selection::matching::graph::{Inside, Name, Op, Rule, Shape};
+use crate::kernel_selection::trees::{Node, Tree, one, two};
 use std::collections::HashMap;
-use std::iter::Peekable;
-use std::str::SplitWhitespace;
-use trognon_user_program::{One, Two};
+use trognon_user_program::Two;
 
 /// Each line is a writing, then an equal one, then the holes that must not depend on an index, as `hole/index`,
 /// or on the value of a sum so far, as `hole/so-far-index`.
@@ -46,62 +45,37 @@ impl Reader {
     }
 
     pub fn shape(&mut self, text: &str) -> Shape {
-        let spaced = text.replace('(', " ( ").replace(')', " ) ");
-        let mut words = spaced.split_whitespace().peekable();
-        let shape = self.next(&mut words);
-        assert_eq!(words.next(), None, "{text} is one writing");
-        shape
+        self.of(&Tree::read(text).unwrap_or_else(|x| panic!("{text}: {x}")))
     }
 
-    fn next(&mut self, words: &mut Peekable<SplitWhitespace>) -> Shape {
-        let word = words.next().expect("the writing is whole");
-        if word != "(" {
-            if let Some(name) = word.strip_prefix('?') {
-                return Shape::Hole { name: self.name(&format!("?{name}")), on: None };
-            }
-            if let Ok(number) = word.parse::<f64>() {
-                return Shape::node(number, vec![]);
-            }
-            return Shape::index(self.name(word));
-        }
-        let head = words.next().expect("the writing is whole");
-        if head == "sum" {
-            let step = self.name(words.next().expect("a sum has an index"));
-            let before = self.name(&format!("before {step}"));
-            let (count, term) = (self.next(words), self.next(words));
-            assert_eq!(words.next(), Some(")"));
-            let before_step = Shape::before(before);
-            let args = [count, Shape::node(0.0, vec![]), Shape::node(Two::Add, vec![before_step, term])];
-            return Shape::Node { op: Op::Recursion, bound: vec![step, before], args: args.map(Inside::Shape).into() };
-        }
-        if head == "so-far" {
-            let step = self.name(words.next().expect("it names the index of a sum"));
-            assert_eq!(words.next(), Some(")"));
-            return Shape::before(self.name(&format!("before {step}")));
-        }
-        let op = match head {
-            "+" => Two::Add.into(),
-            "-" => Two::Subtract.into(),
-            "*" => Two::Multiply.into(),
-            "/" => Two::Divide.into(),
-            "<" => Two::Less.into(),
-            "=" => Two::Equal.into(),
-            "exp" => One::Exp.into(),
-            "log" => One::Log.into(),
-            "sin" => One::Sin.into(),
-            "cos" => One::Cos.into(),
-            "floor" => One::Floor.into(),
-            "inverse" => Op::Inverse,
-            "opposite" => Op::Opposite,
-            "if" => Op::If,
-            table => Op::Table(self.name(table)),
+    fn of(&mut self, tree: &Tree) -> Shape {
+        let word = match &tree.node {
+            Node::Number(x) => return Shape::node(*x, vec![]),
+            Node::Name(x) if x.starts_with('?') => return Shape::Hole { name: self.name(x), on: None },
+            Node::Name(x) => return Shape::index(self.name(x)),
+            Node::List(_) => tree.call().expect("a word comes first in parentheses"),
         };
-        let mut args = vec![];
-        while words.peek().expect("a parenthesis ends") != &")" {
-            args.push(self.next(words));
+        match word {
+            ("sum", [step, count, term]) => {
+                let step = step.name().expect("a sum has an index");
+                let before = self.name(&format!("before {step}"));
+                let (step, count, term) = (self.name(step), self.of(count), self.of(term));
+                let args = [count, Shape::node(0.0, vec![]), Shape::node(Two::Add, vec![Shape::before(before), term])];
+                Shape::Node { op: Op::Recursion, bound: vec![step, before], args: args.map(Inside::Shape).into() }
+            }
+            ("so-far", [step]) => Shape::before(self.name(&format!("before {step}"))),
+            (head, given) => {
+                let op = match (one(head), two(head), head) {
+                    (Some(what), ..) => what.into(),
+                    (_, Some(what), _) => what.into(),
+                    (.., "inverse") => Op::Inverse,
+                    (.., "opposite") => Op::Opposite,
+                    (.., "if") => Op::If,
+                    _ => Op::Table(self.name(head)),
+                };
+                Shape::node(op, given.iter().map(|x| self.of(x)).collect())
+            }
         }
-        words.next();
-        Shape::node(op, args)
     }
 }
 
@@ -115,10 +89,7 @@ pub fn rules() -> Vec<Rule> {
         let pair = |x: &str| x.split_once('/').map(|(hole, index)| (hole.to_owned(), index.to_owned())).expect("a hole, then an index");
         let without: Vec<_> = parts.flat_map(str::split_whitespace).map(pair).collect();
         let mut index = |word: &str| match word.strip_prefix("so-far-") {
-            Some(step) => {
-                let step = reader.name(step);
-                reader.name(&format!("before {step}"))
-            }
+            Some(step) => reader.name(&format!("before {step}")),
             None => reader.name(word),
         };
         let without: Vec<_> = without.iter().map(|(hole, word)| (index(hole), index(word))).collect();

@@ -56,7 +56,7 @@ The library is then in `target/release`.
 
 ## Adding a kernel
 
-To add a kernel, you write one folder with its code and a description of what it calculates and how. Trognon finds where the kernel fits in a program, and uses it when it is the fastest. [tests/kernels](tests/kernels) holds an example for each kind of hardware.
+To add a kernel, you write one folder with its code and a description of what it needs, what it gives and the calculation. Trognon finds where the kernel fits in a program, and uses it when it is the fastest. [tests/kernels](tests/kernels) holds an example for each kind of hardware.
 
 The folder of a kernel of the project goes in [kernels](kernels), under its kind of hardware. Software can also give its own kernel while it runs, with `trognon_add_kernel`. The code of this kernel must already be compiled.
 

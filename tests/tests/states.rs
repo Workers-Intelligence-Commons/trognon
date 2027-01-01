@@ -10,7 +10,7 @@ use std::{
 };
 use trognon::kernel_selection::basic_operations::Code;
 use trognon::hardware::backend::{Backend, Done, Kernel};
-use trognon::kernel_selection::requests::{Failure, Launch, Memory, Prepared};
+use trognon::kernel_selection::requests::{Failure, KernelWork, Launch, Memory, Prepared};
 use trognon::kernel_selection::fastest_plan::planner::{Given, Stop};
 use trognon::hardware::run::Sequential;
 use trognon_user_program::{Format, Id, Program, Set, Two, Writing};
@@ -54,8 +54,11 @@ impl Backend for Failing {
     fn largest_memory(&self) -> u64 {
         self.on.largest_memory()
     }
-    fn most_groups(&self) -> [u32; 3] {
-        self.on.most_groups()
+    fn pieces(&self, of: &KernelWork) -> Option<u64> {
+        self.on.pieces(of)
+    }
+    fn at_once(&self, of: &KernelWork, first: u64, most: u64) -> u64 {
+        self.on.at_once(of, first, most)
     }
     fn free_memory(&mut self, memory: Memory) {
         self.on.free_memory(memory);

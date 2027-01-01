@@ -1,8 +1,9 @@
 //! What a kernel calculates, as a program of Trognon, so that everything which reads a program can read it.
 
-use super::{Description, Refused, Way, refuse, words::{Item, Word}};
+use super::{Description, Way, index, lines, new_name};
+use crate::kernel_selection::trees::{Node, Refused, Tree, one, two};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use trognon_user_program::{Id, One, Place, Program, Set, Two, Writing};
+use trognon_user_program::{Id, Place, Program, Set, Two, Writing};
 
 /// A result: its table, and the number that goes at these places for each value of the indices.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,7 +11,7 @@ pub struct Gives {
     pub table: String,
     pub places: Vec<Id>,
     pub value: Id,
-    /// The indices that the value and its places depend on, in the order of `each`.
+    /// The indices that say where the value goes, in the order of `each`.
     pub along: Vec<Id>,
     /// The table of the value along these indices, which a run of the program can give.
     pub all: Id,
@@ -20,13 +21,22 @@ pub struct Gives {
     pub some: Vec<Id>,
 }
 
+/// A value is a number, a size, an index, a number of a table as `(left r k)`, an operation as `(+ a b)`, or one of these:
+///
+/// - `(if condition yes no)`;
+/// - `(sum (k terms) value)`, which adds the value for each k under `terms`;
+/// - `(recursion (k steps) (before start) next)`, where `next` uses `before` for the value of the step before;
+/// - `(let (name value) rest)`, where `rest` uses the same value several times.
+///
+/// The value that a recursion keeps can have indices, as `(for (v rows) (i width) value)`. It is then read as a table.
 pub struct What {
     pub program: Program,
-    /// The sizes and the counts that a run gives, by their names.
+    /// The sizes that a run gives and those that are calculated, by their names.
     pub sizes: BTreeMap<String, Id>,
     /// The tables that the kernel reads.
     pub tables: BTreeMap<String, Id>,
     pub each: Vec<(String, Id)>,
+    /// What it gives comes first, then what it changes.
     pub results: Vec<Gives>,
     /// How many places are asked for, and the table that has the index of each one along each of `each`. A large result is
     /// long to calculate whole.
@@ -37,295 +47,263 @@ pub struct What {
 #[derive(Clone)]
 enum Known {
     Number(Id),
-    /// The value of a recursion before a step, inside of it.
-    Before(Id, Vec<Id>),
-    /// A recursion that is written.
-    Done(Id, Vec<Id>),
-}
-
-/// A recursion that is being written.
-struct Open {
-    name: String,
-    index: (String, Id),
-    across: Vec<(String, Id)>,
-    before: Option<Id>,
-    is_done: bool,
-    /// The names that were known outside.
-    outside: HashMap<String, Known>,
+    /// The value that a recursion keeps, with the indices that it has.
+    Kept(Id, Vec<Id>),
 }
 
 struct Reader<'a> {
     of: &'a Description,
     w: Writing,
     names: HashMap<String, Known>,
-    /// The names that somebody read, and the line of each one.
+    /// The names that somebody read.
     used: HashSet<String>,
-    lines: BTreeMap<String, usize>,
+    sizes: BTreeMap<String, Id>,
     tables: BTreeMap<String, Id>,
-    each: Vec<(String, Id)>,
-    results: Vec<(String, Vec<Id>, Id)>,
-    open: Vec<Open>,
-}
-
-const OWN: [&str; 9] = ["each", "count", "recursion", "first", "next", "end", "write", "before", "last"];
-
-fn one(word: &str) -> Option<One> {
-    Some(match word {
-        "exponential" => One::Exp,
-        "logarithm" => One::Log,
-        "sine" => One::Sin,
-        "cosine" => One::Cos,
-        "floor" => One::Floor,
-        _ => return None,
-    })
-}
-fn two(word: &str) -> Option<Two> {
-    Some(match word {
-        "add" => Two::Add,
-        "subtract" => Two::Subtract,
-        "multiply" => Two::Multiply,
-        "divide" => Two::Divide,
-        "less" => Two::Less,
-        "same" => Two::Equal,
-        _ => return None,
-    })
+    /// The indices of the results, with their limits.
+    each: Vec<(String, Id, Tree)>,
 }
 
 impl Description {
     /// What the kernel calculates, for sizes that are at most `most`. The settings are not there, because they change how
     /// the kernel calculates and never what.
     pub fn what(&self, most: u32) -> Result<What, Refused> {
-        let mut r = Reader {
-            of: self,
-            w: Writing::new(),
-            names: HashMap::new(),
-            used: HashSet::new(),
-            lines: BTreeMap::new(),
-            tables: BTreeMap::new(),
-            each: vec![],
-            results: vec![],
-            open: vec![],
-        };
-        let mut sizes = BTreeMap::new();
-        for (name, only) in &self.sizes {
-            let id = match only {
-                Some(x) => r.w.number(*x as f64),
-                None => *sizes.entry(name.clone()).or_insert(r.w.at_most(most)),
-            };
-            r.names.insert(name.clone(), Known::Number(id));
-        }
-        // A count is a size too: its value comes from [`Description::accepted`], which refuses the sizes that give none.
-        for count in self.counts.iter().chain(&self.what_counts).filter(|x| !self.depends_on_a_setting(x)) {
+        let mut r = Reader { of: self, w: Writing::new(), names: HashMap::new(), used: HashSet::new(), sizes: BTreeMap::new(), tables: BTreeMap::new(), each: vec![] };
+        // A size that is calculated is a size too: its value comes from [`Description::accepted`], which refuses the sizes that
+        // give none.
+        for name in self.sizes.iter().cloned().chain(self.calculated.iter().map(Tree::to_string)) {
             let id = r.w.at_most(most);
-            sizes.insert(count.name.clone(), id);
-            r.names.insert(count.name.clone(), Known::Number(id));
+            r.sizes.insert(name, id);
         }
         for (name, table) in self.tables.iter().filter(|x| x.1.way != Way::Give) {
             r.is_at(table.line);
-            let sizes: Option<Vec<Id>> = table.sizes.iter().map(|x| r.number(x)).collect();
-            let Some(sizes) = sizes else { return Err(Refused { line: table.line, why: format!("the sizes of {name} depend on a setting") }) };
+            let sizes = table.sizes.iter().map(|x| r.value(x)).collect::<Result<Vec<Id>, Refused>>()?;
             let id = r.w.given(table.set, &sizes);
             r.tables.insert(name.clone(), id);
         }
-        for item in &self.what {
-            r.is_at(item.line);
-            r.item(item)?;
+        let mut results = vec![];
+        for way in [Way::Give, Way::Change] {
+            for name in self.order.iter().filter(|x| self.tables[*x].way == way) {
+                let (places, value, along) = r.result(self.tables[name].value.as_ref().expect("the kernel writes it"))?;
+                results.push((name.clone(), places, value, along));
+            }
         }
-        r.end(sizes)
+        r.end(results)
     }
 }
 
 impl Reader<'_> {
     /// What is written next comes from this line.
     fn is_at(&mut self, line: usize) {
-        self.w.is_at(Place { file: "description.toml".into(), line: line as i32, column: 0 });
+        self.w.is_at(Place { file: "description.lisp".into(), line: line as i32, column: 0 });
     }
-    fn number(&mut self, word: &Word) -> Option<Id> {
-        match word {
-            Word::Whole(x) => Some(self.w.number(*x as f64)),
-            Word::Real(_) => None,
-            Word::Name(x) => {
-                let Some(Known::Number(id)) = self.names.get(x) else { return None };
+    fn declare(&mut self, tree: &Tree, what: Known) -> Result<(), Refused> {
+        let is_known = |x: &str| self.names.contains_key(x) || self.of.settings.contains_key(x) || self.of.tables.contains_key(x) || self.sizes.contains_key(x);
+        let name = new_name(tree, &is_known)?.to_owned();
+        // A name can be used again once the value where it lived has ended.
+        self.used.remove(&name);
+        self.names.insert(name, what);
+        Ok(())
+    }
+    /// The end of the value where these names live.
+    fn forget(&mut self, all: &[&Tree], have_to_serve: bool) -> Result<(), Refused> {
+        for x in all {
+            let name = x.name().expect("it was declared");
+            self.names.remove(name);
+            if have_to_serve && !self.used.contains(name) {
+                return x.refuse(format!("{name} is never used"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The places of a result, its value and its indices.
+    fn result(&mut self, tree: &Tree) -> Result<(Vec<Id>, Id, Vec<Id>), Refused> {
+        let lines = lines(tree)?;
+        let (mut along, mut directions) = (vec![], vec![]);
+        for direction in &lines.directions {
+            let mut ids: Vec<(Id, Id)> = vec![];
+            for (name, limit) in direction {
+                let to = self.value(limit)?;
+                let word = name.name().unwrap_or_default();
+                // The same index can serve for several results.
+                let same = self.each.iter().find(|x| x.0 == word && x.2 == **limit).map(|x| x.1);
+                let id = same.unwrap_or_else(|| self.w.within(to));
+                self.declare(name, Known::Number(id))?;
+                if same.is_none() {
+                    self.each.push((word.into(), id, Tree::clone(limit)));
+                }
+                along.push(id);
+                ids.push((id, to));
+            }
+            directions.push(ids);
+        }
+        let mut places = vec![];
+        for ids in directions {
+            let place = ids.into_iter().reduce(|(all, _), (id, limit)| {
+                let far = self.w.two(Two::Multiply, all, limit);
+                (self.w.two(Two::Add, far, id), limit)
+            });
+            places.push(place.expect("a direction has an index").0);
+        }
+        let value = self.value(lines.value)?;
+        self.forget(&lines.directions.iter().flatten().map(|x| x.0).collect::<Vec<_>>(), true)?;
+        along.sort_by_key(|x| self.each.iter().position(|y| y.1 == *x));
+        Ok((places, value, along))
+    }
+
+    /// A value with indices, for these indices when they are known already, and the indices.
+    fn kept<'t>(&mut self, tree: &'t Tree, known: Option<&[(Id, &Tree)]>) -> Result<(Id, Vec<(Id, &'t Tree)>), Refused> {
+        let lines = lines(tree)?;
+        if known.is_some_and(|x| x.len() != lines.directions.len()) {
+            return tree.refuse("a recursion keeps as many numbers as it starts with");
+        }
+        let mut all = vec![];
+        for (k, direction) in lines.directions.iter().enumerate() {
+            let [(name, limit)] = direction[..] else { return tree.refuse("only a result has a direction with several indices") };
+            let id = match known.map(|x| x[k]) {
+                Some((id, old)) if old == limit => id,
+                Some(_) => return limit.refuse("a recursion keeps as many numbers as it starts with"),
+                None => {
+                    let to = self.value(limit)?;
+                    self.w.within(to)
+                }
+            };
+            self.declare(name, Known::Number(id))?;
+            all.push((id, limit));
+        }
+        let value = self.value(lines.value)?;
+        // An index can also be there only for the shape.
+        self.forget(&lines.directions.iter().flatten().map(|x| x.0).collect::<Vec<_>>(), false)?;
+        Ok((value, all))
+    }
+
+    /// Writes a recursion, and gives its last value with its indices.
+    fn recursion(&mut self, tree: &Tree) -> Result<Known, Refused> {
+        let Some(("recursion", [turn, first, next])) = tree.call() else { return tree.refuse("a recursion takes an index, a start and the next value") };
+        let ((step, limit), (before, start)) = (index(turn)?, index(first)?);
+        let limit = self.value(limit)?;
+        let id = self.w.within(limit);
+        let (start, along) = self.kept(start, None)?;
+        let kept = self.w.before(id, start);
+        let indices: Vec<Id> = along.iter().map(|x| x.0).collect();
+        self.declare(step, Known::Number(id))?;
+        self.declare(before, if indices.is_empty() { Known::Number(kept) } else { Known::Kept(kept, indices.clone()) })?;
+        let (next, _) = self.kept(next, Some(&along))?;
+        self.w.next(kept, next);
+        self.forget(&[before], true)?;
+        // The recursion can turn without looking at which step it is.
+        self.forget(&[step], false)?;
+        let last = self.w.last(kept);
+        Ok(if indices.is_empty() { Known::Number(last) } else { Known::Kept(last, indices) })
+    }
+
+    fn all(&mut self, trees: &[Tree]) -> Result<Vec<Id>, Refused> {
+        trees.iter().map(|x| self.value(x)).collect()
+    }
+    /// A number of what a recursion keeps.
+    fn read(&mut self, tree: &Tree, kept: Id, along: &[Id], places: &[Tree]) -> Result<Id, Refused> {
+        if places.len() != along.len() {
+            return tree.refuse(format!("the recursion keeps numbers along {} indices", along.len()));
+        }
+        let places = self.all(places)?;
+        if places == along {
+            return Ok(kept);
+        }
+        let all = self.w.for_all(kept, along);
+        Ok(self.w.read(all, &places))
+    }
+
+    fn value(&mut self, tree: &Tree) -> Result<Id, Refused> {
+        self.is_at(tree.line);
+        let parts = match &tree.node {
+            Node::Number(x) => return Ok(self.w.number(*x)),
+            Node::Name(x) => {
                 self.used.insert(x.clone());
-                Some(*id)
-            }
-        }
-    }
-    fn get(&mut self, item: &Item, word: &Word) -> Result<Id, Refused> {
-        match (self.number(word), word) {
-            (Some(id), _) => Ok(id),
-            (None, Word::Name(x)) if self.of.settings.contains_key(x) => refuse(item, format!("{x} is a setting, and a setting never changes what a kernel calculates")),
-            (None, x) => refuse(item, format!("{} is not a number that is known here", said(x))),
-        }
-    }
-    fn all(&mut self, item: &Item, words: &[Word]) -> Result<Vec<Id>, Refused> {
-        words.iter().map(|x| self.get(item, x)).collect()
-    }
-    fn declare(&mut self, item: &Item, name: &str, what: Known) -> Result<(), Refused> {
-        let is_word = OWN.contains(&name) || one(name).is_some() || two(name).is_some() || ["number", "read", "choose", "minus_infinity"].contains(&name);
-        if is_word || self.names.contains_key(name) || self.of.is_known(name) {
-            return refuse(item, format!("{name} cannot be a new name"));
-        }
-        // A name can be used again once the recursion where it lived has ended.
-        self.used.remove(name);
-        self.lines.insert(name.to_owned(), item.line);
-        self.names.insert(name.to_owned(), what);
-        Ok(())
-    }
-    fn are_used<'b>(&self, mut names: impl Iterator<Item = &'b String>) -> Result<(), Refused> {
-        match names.find(|x| self.lines.contains_key(*x) && !self.used.contains(*x)) {
-            Some(x) => Err(Refused { line: self.lines[x], why: format!("{x} is never used") }),
-            None => Ok(()),
-        }
-    }
-
-    fn item(&mut self, item: &Item) -> Result<(), Refused> {
-        let names: Vec<&str> = item.words.iter().map(|x| if let Word::Name(x) = x { x.as_str() } else { "" }).collect();
-        let words = &item.words[..];
-        match names[..] {
-            ["each", name, _] => {
-                if !self.results.is_empty() || !self.open.is_empty() {
-                    return refuse(item, "an index of the results comes before what they need");
-                }
-                let limit = self.get(item, &words[2])?;
-                let index = self.w.within(limit);
-                self.declare(item, name, Known::Number(index))?;
-                self.each.push((name.to_owned(), index));
-            }
-            ["recursion", name, index, _, ..] if words.len() % 2 == 0 => {
-                let limit = self.get(item, &words[3])?;
-                let step = self.w.within(limit);
-                let outside = self.names.clone();
-                let mut across = vec![];
-                for k in (4..words.len()).step_by(2) {
-                    let limit = self.get(item, &words[k + 1])?;
-                    let id = self.w.within(limit);
-                    self.declare(item, names[k], Known::Number(id))?;
-                    across.push((names[k].to_owned(), id));
-                }
-                // Looked at now, declared once the start is known, because the start does not depend on them.
-                for x in [name, index] {
-                    if x.is_empty() || self.names.contains_key(x) || self.of.is_known(x) {
-                        return refuse(item, format!("{x} cannot be a new name"));
-                    }
-                }
-                self.open.push(Open { name: name.to_owned(), index: (index.to_owned(), step), across, before: None, is_done: false, outside });
-            }
-            ["first", name, _] if self.open.last().is_some_and(|x| x.name == name && x.before.is_none()) => {
-                let start = self.get(item, &words[2])?;
-                let open = self.open.last().expect("it was just there");
-                let (index, across) = (open.index.clone(), open.across.iter().map(|x| x.1).collect());
-                let before = self.w.before(index.1, start);
-                self.declare(item, &index.0, Known::Number(index.1))?;
-                // The recursion can turn without looking at which step it is.
-                self.used.insert(index.0);
-                self.declare(item, name, Known::Before(before, across))?;
-                self.open.last_mut().expect("it was just there").before = Some(before);
-            }
-            ["next", name, _] if self.open.last().is_some_and(|x| x.name == name && x.before.is_some() && !x.is_done) => {
-                let value = self.get(item, &words[2])?;
-                let open = self.open.last_mut().expect("it was just there");
-                self.w.next(open.before.expect("it was just looked at"), value);
-                open.is_done = true;
-            }
-            ["end"] if self.open.last().is_some_and(|x| x.is_done) => {
-                let open = self.open.pop().expect("it was just there");
-                // An index that goes across can also be there only for the shape of the result.
-                self.used.extend(open.across.iter().map(|x| x.0.clone()));
-                self.are_used(self.names.keys().filter(|x| !open.outside.contains_key(*x)))?;
-                self.names = open.outside;
-                let last = self.w.last(open.before.expect("it is done"));
-                self.declare(item, &open.name, Known::Done(last, open.across.iter().map(|x| x.1).collect()))?;
-            }
-            ["write", table, ..] if words.len() >= 3 && self.open.is_empty() => {
-                let Some(found) = self.of.tables.get(table).filter(|x| x.way != Way::Take) else { return refuse(item, format!("{table} is not a table that this kernel writes")) };
-                if words.len() != found.sizes.len() + 3 {
-                    return refuse(item, format!("{table} has {} directions", found.sizes.len()));
-                }
-                if self.results.iter().any(|x| x.0 == table) {
-                    return refuse(item, format!("{table} is written twice"));
-                }
-                let mut all = self.all(item, &words[2..])?;
-                let value = all.pop().expect("there are three words or more");
-                self.results.push((table.to_owned(), all, value));
-            }
-            [name, how, ..] if !name.is_empty() && !OWN.contains(&name) => {
-                let id = self.value(item, how, &words[2..])?;
-                self.declare(item, name, Known::Number(id))?;
-            }
-            _ => return refuse(item, "this is not understood here"),
-        }
-        Ok(())
-    }
-
-    fn value(&mut self, item: &Item, how: &str, given: &[Word]) -> Result<Id, Refused> {
-        match (how, given) {
-            ("number", [Word::Whole(x)]) => return Ok(self.w.number(*x as f64)),
-            ("minus_infinity", []) => {
-                let (less, zero) = (self.w.number(-1.0), self.w.number(0.0));
-                return Ok(self.w.two(Two::Divide, less, zero));
-            }
-            ("read", [Word::Name(table), places @ ..]) => {
-                let Some(&id) = self.tables.get(table) else { return refuse(item, format!("{table} is not a table that this kernel reads")) };
-                let needed = self.of.tables[table].sizes.len();
-                if places.len() != needed {
-                    return refuse(item, format!("{table} has {needed} directions"));
-                }
-                self.used.insert(table.clone());
-                let places = self.all(item, places)?;
-                return Ok(self.w.read(id, &places));
-            }
-            ("before" | "last", [Word::Name(name), places @ ..]) => {
-                let (id, across) = match (how, self.names.get(name)) {
-                    ("before", Some(Known::Before(id, across))) | ("last", Some(Known::Done(id, across))) => (*id, across.clone()),
-                    _ => return refuse(item, format!("{name} is not a recursion that has this value here")),
+                return match (self.names.get(x), self.sizes.get(x)) {
+                    (Some(Known::Number(id)), _) | (None, Some(id)) => Ok(*id),
+                    (Some(Known::Kept(..)), _) => tree.refuse(format!("{x} has indices")),
+                    _ if self.of.settings.contains_key(x) => tree.refuse(format!("{x} is a setting, and a setting never changes what a kernel calculates")),
+                    _ if self.of.tables.contains_key(x) => tree.refuse(format!("{x} is a table, and a number of it is read as ({x} ...)")),
+                    _ => tree.refuse(format!("{x} is not known here")),
                 };
-                self.used.insert(name.clone());
-                if places.len() != across.len() {
-                    return refuse(item, format!("{name} goes across {} indices", across.len()));
-                }
-                let places = self.all(item, places)?;
-                if places == across {
-                    return Ok(id);
-                }
-                let all = self.w.for_all(id, &across);
-                return Ok(self.w.read(all, &places));
+            }
+            Node::List(parts) => parts,
+        };
+        if let Some(id) = self.sizes.get(&tree.to_string()) {
+            return Ok(*id);
+        }
+        // What a recursion keeps can be read where it is written.
+        if let Some((first @ Tree { node: Node::List(_), .. }, places)) = parts.split_first() {
+            let Known::Kept(last, along) = self.recursion(first)? else { return first.refuse("this recursion has no index") };
+            return self.read(tree, last, &along, places);
+        }
+        let Some((word, given)) = tree.call() else { return tree.refuse("an operation or a table comes first in parentheses") };
+        if let Some(Known::Kept(kept, along)) = self.names.get(word).cloned() {
+            self.used.insert(word.into());
+            return self.read(tree, kept, &along, given);
+        }
+        if let Some(&table) = self.tables.get(word) {
+            let needed = self.of.tables[word].sizes.len();
+            if given.len() != needed {
+                return tree.refuse(format!("{word} has {needed} directions"));
+            }
+            self.used.insert(word.into());
+            let places = self.all(given)?;
+            self.is_at(tree.line);
+            return Ok(self.w.read(table, &places));
+        }
+        match (word, given) {
+            ("sum", [turn, term]) => {
+                let (name, limit) = index(turn)?;
+                let limit = self.value(limit)?;
+                let id = self.w.within(limit);
+                let zero = self.w.number(0.0);
+                let before = self.w.before(id, zero);
+                self.declare(name, Known::Number(id))?;
+                let term = self.value(term)?;
+                self.forget(&[name], false)?;
+                let next = self.w.two(Two::Add, before, term);
+                self.w.next(before, next);
+                return Ok(self.w.last(before));
+            }
+            ("recursion", _) => match self.recursion(tree)? {
+                Known::Number(id) => return Ok(id),
+                Known::Kept(..) => return tree.refuse("what this recursion keeps has indices, so it is read as ((recursion ...) ...)"),
+            },
+            ("let", [named, rest]) => {
+                let (name, value) = index(named)?;
+                let id = self.value(value)?;
+                self.declare(name, Known::Number(id))?;
+                let rest = self.value(rest)?;
+                self.forget(&[name], true)?;
+                return Ok(rest);
             }
             _ => {}
         }
-        let given = self.all(item, given)?;
-        match (one(how), two(how), &given[..]) {
+        let is_operation = word == "if" || one(word).is_some() || two(word).is_some();
+        if !is_operation {
+            return tree.refuse(format!("{word} is not an operation of the base or a table that this kernel reads"));
+        }
+        let all = self.all(given)?;
+        self.is_at(tree.line);
+        match (one(word), two(word), &all[..]) {
             (Some(what), _, &[a]) => Ok(self.w.one(what, a)),
             (_, Some(what), &[a, b]) => Ok(self.w.two(what, a, b)),
-            (None, None, &[a, b, c]) if how == "choose" => Ok(self.w.choose(a, b, c)),
-            _ => refuse(item, format!("{how} is not an operation that takes this")),
+            (None, None, &[a, b, c]) => Ok(self.w.choose(a, b, c)),
+            _ => tree.refuse(format!("{word} does not take {} numbers", all.len())),
         }
     }
 
-    fn end(mut self, sizes: BTreeMap<String, Id>) -> Result<What, Refused> {
-        let line = self.of.what.last().map_or(1, |x| x.line);
-        if !self.open.is_empty() {
-            return Err(Refused { line, why: "the end of a recursion is missing".into() });
+    fn end(mut self, results: Vec<(String, Vec<Id>, Id, Vec<Id>)>) -> Result<What, Refused> {
+        if let Some((name, table)) = self.of.tables.iter().find(|(name, x)| x.way != Way::Give && !self.used.contains(*name)) {
+            return Err(Refused { line: table.line, why: format!("{name} is never read") });
         }
-        self.are_used(self.names.keys())?;
-        if let Some((name, _)) = self.of.tables.iter().find(|(name, x)| x.way != Way::Give && !self.used.contains(*name)) {
-            return Err(Refused { line, why: format!("{name} is never read") });
-        }
-        if let Some((name, _)) = self.of.tables.iter().find(|(name, x)| x.way != Way::Take && self.results.iter().all(|y| y.0 != **name)) {
-            return Err(Refused { line, why: format!("{name} is never written") });
-        }
-        // The rules of a program hold here too.
-        let end = |w: Writing| w.end().map_err(|x| Refused { line: x.place.line as usize, why: format!("what the kernel calculates is not a program: {}", x.wrong) });
-        // It ends once to know what each result depends on, then again with the tables of the results.
-        let free = end(self.w.clone())?;
-        let mut results = vec![];
         let many = self.w.at_most(u32::MAX);
         let directions = self.w.number(self.each.len() as f64);
         let asked = self.w.given(Set::Natural, &[many, directions]);
         let one = self.w.within(many);
-        for (table, places, value) in std::mem::take(&mut self.results) {
-            let is_needed = |x: &Id| places.iter().chain([&value]).any(|y| free.known(*y).free.contains(x));
-            let along: Vec<Id> = self.each.iter().map(|x| x.1).filter(is_needed).collect();
+        let mut all_results = vec![];
+        for (table, places, value, along) in results {
             let mut table_of = |x: Id| if along.is_empty() { x } else { self.w.for_all(x, &along) };
             let (all, at): (Id, Vec<Id>) = (table_of(value), places.iter().map(|&x| table_of(x)).collect());
             let mut some = vec![];
@@ -340,17 +318,10 @@ impl Reader<'_> {
                     some.push(self.w.for_all(x, &[one]));
                 }
             }
-            results.push(Gives { table, places, value, along, all, at, some });
+            all_results.push(Gives { table, places, value, along, all, at, some });
         }
-        let program = end(self.w)?;
-        Ok(What { program, sizes, tables: self.tables, each: self.each, results, asked: (many, asked) })
-    }
-}
-
-fn said(word: &Word) -> String {
-    match word {
-        Word::Name(x) => x.clone(),
-        Word::Whole(x) => x.to_string(),
-        Word::Real(x) => f64::from_bits(*x).to_string(),
+        // The rules of a program hold here too.
+        let program = self.w.end().map_err(|x| Refused { line: x.place.line as usize, why: format!("what the kernel calculates is not a program: {}", x.wrong) })?;
+        Ok(What { program, sizes: self.sizes, tables: self.tables, each: self.each.into_iter().map(|x| (x.0, x.1)).collect(), results: all_results, asked: (many, asked) })
     }
 }

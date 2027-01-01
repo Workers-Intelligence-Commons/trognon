@@ -12,8 +12,9 @@ use std::{
 };
 use crate::kernel_selection::basic_operations::Code;
 use crate::hardware::backend::{Backend, Done, Kernel};
-use crate::kernel_selection::requests::{Failure, Launch, Memory, Outside, Prepared, Threads};
+use crate::kernel_selection::requests::{Failure, KernelWork, Launch, Memory, Outside, Prepared, Threads};
 use crate::kernel_selection::fastest_plan::fingerprint::fingerprint;
+use crate::hardware::groups;
 use crate::hardware::screen::longest;
 
 type Result<T> = std::result::Result<T, Failure>;
@@ -554,11 +555,12 @@ impl Backend for Device {
         self.pipeline(&words, vk::PipelineShaderStageCreateInfo::new(), &team, 0)
     }
     fn prepare_kernel(&mut self, kernel: &Kernel) -> Result<Prepared> {
+        let group = groups::group(kernel.needs, kernel.settings).ok_or(Failure::Refused)?;
         let bytes = kernel.tables as u64 * 8 + kernel.sizes as u64 * 4;
         for (needed, most, what) in [
             (bytes, self.most[0], "enough room for what this kernel receives"),
-            (kernel.shared, self.most[1], "enough memory shared by a group"),
-            (kernel.threads as u64, self.most[2], "groups of this many threads"),
+            (group.shared_bytes, self.most[1], "enough memory shared by a group"),
+            (group.threads as u64, self.most[2], "groups of this many threads"),
         ] {
             if needed > most as u64 {
                 return Err(Failure::Lacks(what));
@@ -566,7 +568,7 @@ impl Backend for Device {
         }
         let mut size = vk::SubgroupSize::new();
         let mut stage = vk::PipelineShaderStageCreateInfo::new();
-        if let Some(together) = kernel.together {
+        if let Some(together) = group.as_one {
             if !self.teams.is_some_and(|(least, most)| together.is_power_of_two() && (least..=most).contains(&together)) {
                 return Err(Failure::Lacks("teams of this many threads"));
             }
@@ -579,12 +581,16 @@ impl Backend for Device {
             Some(next) if next.is_large && self.large.is_none() => return Err(Failure::Lacks("whole numbers of 64 bits")),
             Some(next) => Pieces::after(self.after[next.is_large as usize], kernel.code)?.join(next),
         };
-        let places: Vec<_> = (0..kernel.settings.len()).map(|k| vk::SpecializationEntry { name: k as u32, offset: k as u32 * 4, bytes: 4 }).collect();
-        let settings = vk::Specialization { count: places.len() as u32, places: places.as_ptr(), bytes: size_of_val(kernel.settings), numbers: kernel.settings.as_ptr().cast() };
+        let numbers: Vec<u32> = kernel.settings.values().map(|x| *x as u32).collect();
+        let places: Vec<_> = (0..numbers.len()).map(|k| vk::SpecializationEntry { name: k as u32, offset: k as u32 * 4, bytes: 4 }).collect();
+        let settings = vk::Specialization { count: places.len() as u32, places: places.as_ptr(), bytes: size_of_val(&numbers[..]), numbers: numbers.as_ptr().cast() };
         self.pipeline(&words, stage, &settings, vk::DISPATCH_FROM)
     }
-    fn most_groups(&self) -> [u32; 3] {
-        self.most_groups
+    fn pieces(&self, of: &KernelWork) -> Option<u64> {
+        groups::count(of)
+    }
+    fn at_once(&self, of: &KernelWork, first: u64, most: u64) -> u64 {
+        groups::at_once(of, first, most, self.most_groups)
     }
     fn free_prepared(&mut self, code: Prepared) {
         if let Some(pipeline) = self.pipelines[code.0].take() {
@@ -612,9 +618,9 @@ impl Backend for Device {
             let numbers = [&tables[..], &sizes[..], &record[..]].concat();
             unsafe { std::ptr::copy_nonoverlapping(numbers.as_ptr(), given.start.cast::<u64>().add(at), numbers.len()) };
             let record_at = start + (numbers.len() - RECORD) as u64 * 8;
-            pushed.push(match launch.threads {
-                Threads::Each { first, end } => record.iter().chain(&[first, end]).flat_map(|x| x.to_ne_bytes()).collect::<Vec<u8>>(),
-                Threads::Groups { .. } => {
+            pushed.push(match &launch.threads {
+                Threads::Each { first, end } => record.iter().chain([first, end]).flat_map(|x| x.to_ne_bytes()).collect::<Vec<u8>>(),
+                Threads::Kernel { .. } => {
                     let mut tables: Vec<u64> = launch.tables.iter().map(|(memory, before)| self.buffers[&memory.0].address + before).collect();
                     if let Some(next) = &launch.next {
                         tables.insert(next.place, record_at);
@@ -634,13 +640,13 @@ impl Backend for Device {
             for (k, launches) in stages.iter().enumerate() {
                 for launch in launches {
                     let (&pipeline, pushed) = each.next().expect("one for each launch");
-                    let (from, groups) = match launch.threads {
+                    let (from, groups) = match &launch.threads {
                         Threads::Each { first, end } => {
                             let groups = u32::try_from(end - first).expect("a launch has fewer threads").div_ceil(team);
                             let across = groups.clamp(1, most[0]);
                             ([0; 3], [across, groups.div_ceil(across), 1])
                         }
-                        Threads::Groups { first, count } => (first, count),
+                        Threads::Kernel { of, first, end } => groups::between(of, *first, *end, most),
                     };
                     if groups.contains(&0) {
                         continue;

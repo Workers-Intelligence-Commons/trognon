@@ -25,6 +25,7 @@ pub fn each_language_is_in_its_place(project: &Project) -> Outcome {
             Some(("", "gitignore" | "gitkeep")) => true,
             Some((_, "md" | "toml" | "lock" | "txt" | "given" | "wanted" | "safetensors")) => true,
             Some((_, "rs")) => is_in(file, &["crates/", "tests/"]),
+            Some((_, "lisp")) => name == "description.lisp" && is_in(file, &["tests/descriptions/"]),
             // What GitHub does with the project.
             Some((_, "yml")) => is_in(file, &[".github/workflows/"]),
             Some((_, "c")) => is_in(file, &["tests/", "examples/"]),
@@ -43,9 +44,9 @@ pub fn no_kernel_is_named_outside_its_folder(project: &Project) -> Outcome {
     let mut faults = vec![];
     for (name, folder) in project.kernels() {
         let mut inside: Vec<_> = project.files.iter().filter(|x| x.starts_with(&folder)).map(|x| &x[folder.len()..]).collect();
-        inside.retain(|x| *x != "description.toml");
-        if project.text(&format!("{folder}description.toml")).is_none() || inside.is_empty() {
-            faults.push(format!("{folder} has to hold its code and description.toml"));
+        inside.retain(|x| *x != "description.lisp");
+        if project.text(&format!("{folder}description.lisp")).is_none() || inside.is_empty() {
+            faults.push(format!("{folder} has to hold its code and description.lisp"));
         }
         let mut places = vec![];
         for file in &project.files {
@@ -87,7 +88,7 @@ pub fn only_two_places_open_the_code_of_a_kernel(project: &Project) -> Outcome {
         for (k, line) in project.text(file).unwrap_or_default().lines().enumerate() {
             // The parts between quotes. The files of the basic operations are not those of a kernel.
             let is_wrong = line.split("//").next().unwrap().split('"').skip(1).step_by(2).any(|x| {
-                x.contains("kernels/") && !x.ends_with("description.toml") || x.starts_with("code.") || [".spv", ".ptx", ".cu", ".comp", ".glsl"].iter().any(|end| x.ends_with(end)) && !is_basic(x)
+                x.contains("kernels/") && !x.ends_with("description.lisp") || x.starts_with("code.") || [".spv", ".ptx", ".cu", ".comp", ".glsl"].iter().any(|end| x.ends_with(end)) && !is_basic(x)
             });
             if is_wrong {
                 faults.push(format!("{file}:{} opens code written for the hardware, and only the build of the library and join.rs of a kind of hardware can", k + 1));
@@ -116,22 +117,23 @@ pub fn the_reference_uses_only_the_program(project: &Project) -> Outcome {
 
 /// Each part of the library, and the others that it can use. All of them can use the program that the person wrote.
 const PARTS: &[(&str, &[&str])] = &[
-    ("kernel_selection::matching", &[]),
-    ("kernel_selection::kernel_descriptions", &[]),
+    ("kernel_selection::trees", &[]),
+    ("kernel_selection::matching", &["kernel_selection::trees"]),
+    ("kernel_selection::kernel_descriptions", &["kernel_selection::trees"]),
     ("kernel_selection::basic_operations", &[]),
-    ("kernel_selection::fastest_plan", &["kernel_selection::matching", "kernel_selection::kernel_descriptions", "kernel_selection::basic_operations", "kernel_selection::requests"]),
-    ("kernel_selection::requests", &["kernel_selection::basic_operations", "kernel_selection::fastest_plan"]),
+    ("kernel_selection::fastest_plan", &["kernel_selection::matching", "kernel_selection::kernel_descriptions", "kernel_selection::basic_operations", "kernel_selection::requests", "kernel_selection::trees"]),
+    ("kernel_selection::requests", &["kernel_selection::basic_operations", "kernel_selection::fastest_plan", "kernel_selection::kernel_descriptions", "kernel_selection::trees"]),
     ("kernel_selection::life", &["kernel_selection::fastest_plan", "kernel_selection::requests"]),
     ("hardware::cuda", KIND),
     ("hardware::vulkan", KIND),
-    ("hardware", &["kernel_selection::basic_operations", "kernel_selection::fastest_plan", "kernel_selection::life", "kernel_selection::requests"]),
+    ("hardware", &["kernel_selection::basic_operations", "kernel_selection::fastest_plan", "kernel_selection::life", "kernel_selection::requests", "kernel_selection::kernel_descriptions", "kernel_selection::trees"]),
     // A kernel that the software gives is compared with the basic operations, and the reference says how far apart both can be.
     ("public_api::compare", &["public_api", "kernel_selection::fastest_plan", "kernel_selection::requests", "hardware", "trognon_reference"]),
-    ("public_api::hardware", &["kernel_selection::requests", "hardware", "trognon_reference"]),
-    ("public_api", &["kernel_selection::basic_operations", "kernel_selection::fastest_plan", "kernel_selection::requests", "hardware"]),
+    ("public_api::hardware", &["kernel_selection::requests", "kernel_selection::kernel_descriptions", "kernel_selection::trees", "hardware", "trognon_reference"]),
+    ("public_api", &["kernel_selection::basic_operations", "kernel_selection::fastest_plan", "kernel_selection::requests", "kernel_selection::kernel_descriptions", "kernel_selection::trees", "hardware"]),
 ];
 /// What one kind of hardware can use. It knows no other kind.
-const KIND: &[&str] = &["kernel_selection::basic_operations", "kernel_selection::fastest_plan::fingerprint", "kernel_selection::requests", "hardware::backend", "hardware::screen"];
+const KIND: &[&str] = &["kernel_selection::basic_operations", "kernel_selection::fastest_plan::fingerprint", "kernel_selection::requests", "kernel_selection::kernel_descriptions", "kernel_selection::trees", "hardware::backend", "hardware::groups", "hardware::screen"];
 
 /// The lines of a file that use a part of the library that this one cannot, or that hide which part they use.
 fn uses_too_much(part: &str, can: &[&str], text: &str) -> Vec<usize> {
@@ -229,6 +231,7 @@ mod tests {
             ("kernel_selection::life", "use crate::hardware::run::Sequential;"),
             ("hardware::cuda", "use crate::hardware::vulkan::Device;"),
             ("hardware::cuda", "use crate::kernel_selection::planner::x;"),
+            ("kernel_selection::trees", "use crate::kernel_selection::kernel_descriptions::Description;"),
             ("public_api", "use crate::kernel_selection::matching::graph;"),
             ("public_api", "use trognon_reference::run::Reference;"),
             ("hardware::cuda", "use trognon_reference::limit::Error;"),

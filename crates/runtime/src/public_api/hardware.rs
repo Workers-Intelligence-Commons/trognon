@@ -2,7 +2,9 @@
 
 use std::{io, path::Path};
 use crate::hardware::backend::Backend;
+use crate::kernel_selection::kernel_descriptions::Description;
 use crate::kernel_selection::requests::Failure;
+use crate::kernel_selection::trees::Refused;
 use trognon_user_program::Format;
 use trognon_reference::limit::{Error, Hardware, What};
 
@@ -15,6 +17,8 @@ pub struct Kind {
     /// The errors that the vendor announces.
     pub errors: &'static (dyn Hardware + Sync),
     pub kernels: &'static [Own],
+    /// Refuses a description that asks this hardware for something that it does not know.
+    pub check_needs: fn(&Description) -> Result<(), Refused>,
     /// This compiled code in the folder of a kernel, `code` or `joined`. None when it is not there for this hardware.
     pub code_in: fn(&Path, &str) -> io::Result<Option<Vec<u8>>>,
 }
@@ -46,6 +50,7 @@ macro_rules! kinds {
                 open: |number| Ok(Box::new(crate::hardware::$kind::Device::open(number)?)),
                 errors: &$name,
                 kernels: crate::hardware::$kind::KERNELS,
+                check_needs: crate::hardware::$kind::check_needs,
                 code_in: crate::hardware::$kind::code_in,
             },
         )*];

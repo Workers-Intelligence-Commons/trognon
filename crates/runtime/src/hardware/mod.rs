@@ -4,6 +4,7 @@
 pub mod backend;
 #[cfg(feature = "cuda")]
 pub mod cuda;
+pub mod groups;
 pub mod memory;
 pub mod remembered_choices;
 pub mod run;

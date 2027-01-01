@@ -2,10 +2,11 @@
 //! ADR 0069).
 
 use std::collections::{BTreeMap, BTreeSet};
-use crate::kernel_selection::kernel_descriptions::{Description, Values, What, value};
+use crate::kernel_selection::kernel_descriptions::{Description, Values, What, sizes::size};
+use crate::kernel_selection::trees::Tree;
 use trognon_user_program::{Format, Id, One, Program, Set, Step};
 
-/// How long one case can be, in steps of the machine. It only sets how long the tests take.
+/// How large a size of a case can be, and how much work a far one can take. It only sets how long the tests take.
 pub const LONG: u64 = 1 << 19;
 
 /// The most numbers that a table of a case has. The reference changes each one into an exact number.
@@ -27,16 +28,8 @@ pub type Tables = BTreeMap<String, Vec<f64>>;
 
 /// The numbers around which a kernel can change what it does: those that it is written with, and those that its settings give.
 fn turns(of: &Description, chosen: &Values) -> Vec<u64> {
-    let mut known = chosen.clone();
-    let mut all: BTreeSet<u64> = chosen.values().copied().chain(of.numbers_in_it()).collect();
-    for count in &of.counts {
-        if let [Some(a), Some(b)] = [0, 1].map(|k| value(&count.of[k], &known))
-            && let Some(x) = count.how.of(a, b)
-        {
-            known.insert(count.name.clone(), x);
-            all.insert(x);
-        }
-    }
+    let mut all: BTreeSet<u64> = chosen.values().copied().collect();
+    all.extend(of.written().flat_map(Tree::parts).filter_map(|x| size(x, chosen).ok()));
     let around = all.iter().flat_map(|&x| [x.saturating_sub(1), x, x.saturating_add(1), x.saturating_mul(2), x.saturating_mul(3)]);
     around.chain([1, 2, 3]).filter(|x| (1..=LONG).contains(x)).collect::<BTreeSet<_>>().into_iter().collect()
 }
@@ -64,7 +57,7 @@ const FUNCTION: u64 = 256;
 pub fn limit(of: &Description, what: &What, values: &Values, index: Id) -> u64 {
     let p = &what.program;
     // A length that is read in a table is not longer than the sizes.
-    let largest = || of.sizes.iter().map(|x| values[&x.0]).max().unwrap_or(1);
+    let largest = || of.sizes.iter().map(|x| values[x]).max().unwrap_or(1);
     let Step::Index { limit } = p.step(index) else { return largest() };
     match p.step(*limit) {
         Step::Number(x) => *x as u64,
@@ -118,14 +111,13 @@ fn sizes(of: &Description, chosen: &Values, turns: &[u64], large: Option<(usize,
     let mut known = chosen.clone();
     // In any order, because each size can depend on any other one. The large one comes first, so that the others follow it,
     // and those that only say how long a table is come last.
-    let when = |k: usize| if of.is_only_a_length(&of.sizes[k].0) { 2 } else { large.is_none_or(|x| x.0 != k) as u32 };
+    let when = |k: usize| if of.is_only_a_length(&of.sizes[k]) { 2 } else { large.is_none_or(|x| x.0 != k) as u32 };
     let mut order: Vec<_> = of.sizes.iter().enumerate().map(|(k, x)| (when(k), random.bits(), k, x)).collect();
     order.sort_unstable_by_key(|x| (x.0, x.1));
-    for (when, _, k, (name, only)) in order {
+    for (when, _, k, name) in order {
         let there: Vec<u64> = sizes.values().copied().collect();
-        let mut pick = || match (only, large) {
-            (Some(x), _) => *x,
-            (None, Some((large, x))) if large == k && when < 2 => x,
+        let mut pick = || match large {
+            Some((large, x)) if large == k && when < 2 => x,
             // The smallest ones leave the most to the large one.
             _ if draw == Draw::Far && when < 2 => turns[random.below(3.min(turns.len() as u32)) as usize],
             // Two sizes that are equal can also be a case of their own.
@@ -202,9 +194,9 @@ fn where_or_how_far(p: &Program) -> BTreeSet<Id> {
 
 /// Random numbers for these sizes. With `is_few` they are taken among a few, so that some are equal, and with both zeros.
 pub fn case(of: &Description, what: &What, values: &Values, draw: Draw, is_few: bool, random: &mut Random) -> Option<Case> {
-    let largest = of.sizes.iter().map(|x| values[&x.0]).max().unwrap_or(1) as u32;
+    let largest = of.sizes.iter().map(|x| values[x]).max().unwrap_or(1) as u32;
     // The length of a table can be far larger than the places that a kernel reads in it.
-    let shorter = of.sizes.iter().filter(|x| !of.is_only_a_length(&x.0)).map(|x| values[&x.0]).max().map_or(largest, |x| x as u32);
+    let shorter = of.sizes.iter().filter(|x| !of.is_only_a_length(x)).map(|x| values[x]).max().map_or(largest, |x| x as u32);
     let mut tables = Tables::new();
     let say_where = where_or_how_far(&what.program);
     for (name, &id) in &what.tables {
@@ -212,16 +204,16 @@ pub fn case(of: &Description, what: &What, values: &Values, draw: Draw, is_few: 
             tables.insert(name.clone(), numbers.clone());
             continue;
         }
-        let sizes: Vec<u64> = of.tables[name].sizes.iter().map(|x| value(x, values)).collect::<Option<_>>()?;
+        let sizes: Vec<u64> = of.tables[name].sizes.iter().map(|x| size(x, values).ok()).collect::<Option<_>>()?;
         let count = sizes.iter().try_fold(1u64, |all, x| all.checked_mul(*x)).filter(|x| *x <= TABLE)? as usize;
         let Step::Given { set, .. } = what.program.step(id) else { unreachable!("a table is given") };
         // A place is under the size of one direction, which can be far smaller than the others.
         let largest = match draw {
             Draw::Usual => largest,
-            Draw::Far => of.sizes.iter().map(|x| values[&x.0]).min().unwrap_or(1) as u32,
+            Draw::Far => of.sizes.iter().map(|x| values[x]).min().unwrap_or(1) as u32,
             Draw::Near if random.below(3) == 0 => largest,
             Draw::Near if random.below(2) == 0 => shorter,
-            Draw::Near => of.sizes.get(random.below(of.sizes.len().max(1) as u32) as usize).map_or(largest, |x| values[&x.0] as u32),
+            Draw::Near => of.sizes.get(random.below(of.sizes.len().max(1) as u32) as usize).map_or(largest, |x| values[x] as u32),
         };
         let numbers = match set {
             // Its bits can hold anything.
@@ -278,7 +270,7 @@ pub fn read_back(set: Set, all: &[u8]) -> Vec<f64> {
 }
 
 pub fn shown_values(of: &Description, values: &Values) -> String {
-    let names = of.sizes.iter().map(|x| &x.0).chain(of.settings.keys());
+    let names = of.sizes.iter().chain(of.settings.keys());
     names.map(|x| format!("{x} = {}", values[x])).collect::<Vec<_>>().join(", ")
 }
 

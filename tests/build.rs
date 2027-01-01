@@ -80,7 +80,7 @@ fn kernels(kind: &str, code: &str, compile: &dyn Fn(&Path, &Path, &str, bool)) {
         let folder = folder.unwrap().path();
         let to = Path::new(&env::var("OUT_DIR").unwrap()).join("kernels").join(kind).join(folder.file_name().unwrap());
         fs::create_dir_all(&to).unwrap();
-        for file in ["description.toml", "mistakes.txt"] {
+        for file in ["description.lisp", "mistakes.txt"] {
             fs::copy(folder.join(file), to.join(file)).unwrap();
         }
         let text = fs::read_to_string(folder.join(code)).unwrap();

@@ -9,7 +9,10 @@ use std::{
 };
 use trognon::kernel_selection::basic_operations::Code;
 use trognon::hardware::backend::{Backend, Done, Kernel};
-use trognon::kernel_selection::requests::{Failure, Launch, Memory, Prepared, Threads};
+use trognon::hardware::groups;
+use trognon::kernel_selection::kernel_descriptions::sizes::size;
+use trognon::kernel_selection::trees::Tree;
+use trognon::kernel_selection::requests::{Failure, KernelWork, Launch, Memory, Prepared, Threads};
 use trognon::kernel_selection::fastest_plan::planner::Given;
 use trognon_user_program::{Id, Program, Set, Step};
 
@@ -33,7 +36,7 @@ impl Invented {
     pub fn new(seed: u64) -> Invented {
         Invented { seed, speeds: vec![], memories: HashMap::new(), next: 0, spent: Arc::default(), sent: Arc::default(), ready: Arc::default(), longest: Arc::default() }
     }
-    /// From 1 to 1000 nanoseconds for each thread or each group.
+    /// From 1 to 1000 nanoseconds for each thread or each piece.
     fn speed(&mut self, code: impl Hash) -> Prepared {
         let mut hasher = DefaultHasher::new();
         (self.seed, code).hash(&mut hasher);
@@ -82,17 +85,23 @@ impl Backend for Invented {
         self.sent.lock().unwrap().push(kernel.code.to_vec());
         Ok(self.speed((kernel.code, kernel.settings)))
     }
-    fn most_groups(&self) -> [u32; 3] {
-        [u32::MAX; 3]
+    /// It starts its kernels in its own way: the word `rows_at_a_time` of a description says how many rows a piece does. The kernels that
+    /// are written for other hardware have their groups.
+    fn pieces(&self, of: &KernelWork) -> Option<u64> {
+        let own = of.needs.iter().filter_map(Tree::call).find(|x| x.0 == "rows_at_a_time");
+        own.map_or_else(|| groups::count(of), |(_, given)| Some(of.values["rows"].div_ceil(size(&given[0], &of.values).ok()?)))
+    }
+    fn at_once(&self, _: &KernelWork, _: u64, most: u64) -> u64 {
+        most
     }
     fn free_prepared(&mut self, code: Prepared) {
         assert!(self.ready.lock().unwrap().remove(&code), "a code leaves once");
     }
     fn run(&mut self, stages: &[Vec<Launch>]) -> Result<Done, Failure> {
         assert!(stages.iter().flatten().all(|x| self.ready.lock().unwrap().contains(&x.code)), "a code that runs is still there");
-        let time = |x: &Launch| match x.threads {
+        let time = |x: &Launch| match &x.threads {
             Threads::Each { first, end } => Duration::from_nanos(self.speeds[x.code.0] * (end - first)),
-            Threads::Groups { count, .. } => Duration::from_nanos(self.speeds[x.code.0] * count.iter().map(|x| *x as u64).product::<u64>()),
+            Threads::Kernel { first, end, .. } => Duration::from_nanos(self.speeds[x.code.0] * (end - first)),
         };
         let times: Vec<Duration> = stages.iter().map(|x| x.iter().map(time).sum()).collect();
         *self.spent.lock().unwrap() += times.iter().sum::<Duration>();

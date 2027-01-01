@@ -12,8 +12,9 @@ use std::{
 };
 use crate::kernel_selection::basic_operations::Code;
 use crate::hardware::backend::{Backend, Done, Kernel};
-use crate::kernel_selection::requests::{Failure, Launch, Memory, Outside, Prepared, Threads};
+use crate::kernel_selection::requests::{Failure, KernelWork, Launch, Memory, Outside, Prepared, Threads};
 use crate::kernel_selection::fastest_plan::fingerprint::fingerprint;
+use crate::hardware::groups;
 use crate::hardware::screen::longest;
 
 type Result<T> = std::result::Result<T, Failure>;
@@ -257,14 +258,15 @@ impl Backend for Device {
     }
 
     fn prepare_kernel(&mut self, kernel: &Kernel) -> Result<Prepared> {
-        if kernel.threads > self.most_threads || kernel.shared > self.most_shared as u64 {
+        let group = groups::group(kernel.needs, kernel.settings).ok_or(Failure::Refused)?;
+        if group.threads > self.most_threads || group.shared_bytes > self.most_shared as u64 {
             return Err(Failure::Lacks("groups of this many threads or with this much memory"));
         }
-        if kernel.together.is_some_and(|x| x != self.warp) {
+        if group.as_one.is_some_and(|x| x != self.warp) {
             return Err(Failure::Lacks("teams of this many threads"));
         }
         let _inside = self.inside()?;
-        let name = kernel.settings.iter().fold(kernel.name.to_owned(), |all, x| format!("{all}_{x}"));
+        let name = kernel.settings.values().fold(kernel.name.to_owned(), |all, x| format!("{all}_{x}"));
         let text = match kernel.next {
             None => kernel.code.to_vec(),
             Some(next) => {
@@ -282,11 +284,14 @@ impl Backend for Device {
             code => check(code)?,
         }
         *self.codes.last_mut().expect("just added") = Some((module, entry));
-        self.threads.insert(self.codes.len() - 1, kernel.threads);
+        self.threads.insert(self.codes.len() - 1, group.threads);
         Ok(Prepared(self.codes.len() - 1))
     }
-    fn most_groups(&self) -> [u32; 3] {
-        self.most_groups
+    fn pieces(&self, of: &KernelWork) -> Option<u64> {
+        groups::count(of)
+    }
+    fn at_once(&self, of: &KernelWork, first: u64, most: u64) -> u64 {
+        groups::at_once(of, first, most, self.most_groups)
     }
     fn free_prepared(&mut self, code: Prepared) {
         if let (Some((module, _)), Ok(_inside)) = (self.codes[code.0].take(), self.inside()) {
@@ -332,9 +337,12 @@ impl Backend for Device {
                 sent_at.push(Instant::now());
                 for (rank, launch) in launches.iter().enumerate() {
                     let ((tables, sizes), record) = places.next().expect("one for each launch");
-                    let (range, groups, threads) = match launch.threads {
-                        Threads::Each { first, end } => ([first, end], [u32::try_from(end - first).expect("a launch has fewer threads").div_ceil(self.warp), 1, 1], self.warp),
-                        Threads::Groups { count, .. } => ([0; 2], count, self.threads[&launch.code.0]),
+                    let (range, from, groups, threads) = match &launch.threads {
+                        Threads::Each { first, end } => ([*first, *end], [0; 3], [u32::try_from(end - first).expect("a launch has fewer threads").div_ceil(self.warp), 1, 1], self.warp),
+                        Threads::Kernel { of, first, end } => {
+                            let (from, count) = groups::between(of, *first, *end, self.most_groups);
+                            ([0; 2], from, count, self.threads[&launch.code.0])
+                        }
                     };
                     if groups.contains(&0) {
                         continue;
@@ -346,12 +354,12 @@ impl Backend for Device {
                     let mut all = [tables, sizes, mistake, first, end];
                     // A kernel receives one structure.
                     let mut one = vec![];
-                    if let Threads::Groups { first, .. } = launch.threads {
+                    if let Threads::Kernel { .. } = launch.threads {
                         one.extend(launch.tables.iter().map(|(memory, before)| self.memories[&memory.0].address + before));
                         if let Some(next) = &launch.next {
                             one.insert(next.place, start + record as u64 * 8);
                         }
-                        let numbers: Vec<u32> = launch.sizes.iter().map(|x| u32::try_from(*x).expect("a kernel takes sizes of 32 bits")).chain(first).collect();
+                        let numbers: Vec<u32> = launch.sizes.iter().map(|x| u32::try_from(*x).expect("a kernel takes sizes of 32 bits")).chain(from).collect();
                         one.extend(numbers.chunks(2).map(|x| x[0] as u64 | (*x.get(1).unwrap_or(&0) as u64) << 32));
                         all[0] = one.as_mut_ptr().cast();
                     }

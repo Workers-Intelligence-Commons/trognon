@@ -200,7 +200,7 @@ impl Planner {
                 Err(Stop::Hardware(failure)) => return Err(Stop::Hardware(failure)),
                 Err(_) => break,
             }
-            match self.accept(&items, &mut x.room, &x.given) {
+            match self.accept(&items, &mut x.room, &x.given).await {
                 Err(Stop::Unfit(_)) => continue,
                 found => found?,
             }
@@ -611,7 +611,7 @@ impl Planner {
 
     async fn asked_for(&mut self, asked: &[Made], items: &[Item], x: &mut Try) -> Result<(), Stop> {
         self.ask(asked, &mut x.room, &x.given).await?;
-        self.accept(items, &mut x.room, &x.given)
+        self.accept(items, &mut x.room, &x.given).await
     }
     /// The seconds that a plan takes, when it is at most `most`, and the addresses of its items. None when it cannot be
     /// prepared.
@@ -725,7 +725,7 @@ impl Planner {
             // How far a kernel goes, when this table says it. It does nothing when this is 0.
             let goes_to = match ready.part.does {
                 Does::Kernel { rank, setting, .. } if ready.part.of_kernel().contains(&table) => match self.used[rank].at_least.iter().find(|x| x.0 == table) {
-                    Some((_, size)) => Some(room.accepted.get(&(rank, setting)).ok_or(Stop::Unfit(rank))?.values[size] as u32),
+                    Some((_, size)) => Some(self.accepted(rank, setting, room)?.work.values[size] as u32),
                     None => None,
                 },
                 _ => None,

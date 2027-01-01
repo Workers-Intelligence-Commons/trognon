@@ -14,13 +14,14 @@ use std::{
     sync::{Arc, LazyLock, Mutex, MutexGuard},
 };
 use crate::kernel_selection::fastest_plan::kernels::Compiled;
+use crate::kernel_selection::trees::Refused;
 
 /// Each kernel, with the name of the kind of hardware that it is for.
 type All = Vec<(&'static str, Arc<Compiled>)>;
 
 static KERNELS: LazyLock<Mutex<All>> = LazyLock::new(|| {
     let own = KINDS.iter().flat_map(|kind| kind.kernels.iter().map(move |x| (kind, x)));
-    let read = |(kind, (name, text, code, joined)): (&'static Kind, &'static Own)| match Compiled::new(name, text, Cow::Borrowed(code)) {
+    let read = |(kind, (name, text, code, joined)): (&'static Kind, &'static Own)| match compiled(kind, name, text, Cow::Borrowed(code)) {
         Ok(x) => Some((kind.name, Arc::new(x.with_joined(joined.map(Cow::Borrowed))))),
         Err(why) => {
             log::say(log::WARNING, || format!("Trognon has a mistake: its kernel {name} is not used, because {why}"));
@@ -29,6 +30,13 @@ static KERNELS: LazyLock<Mutex<All>> = LazyLock::new(|| {
     };
     Mutex::new(own.filter_map(read).collect())
 });
+
+/// This kernel, when its description says nothing that this kind of hardware does not know.
+fn compiled(kind: &Kind, name: &str, text: &str, code: Cow<'static, [u8]>) -> Result<Compiled, Refused> {
+    let kernel = Compiled::new(name, text, code)?;
+    (kind.check_needs)(&kernel.known.of)?;
+    Ok(kernel)
+}
 
 /// The messages that the software can still read.
 static SAID: Mutex<Vec<Held>> = Mutex::new(vec![]);
@@ -61,7 +69,7 @@ pub unsafe extern "C" fn trognon_add_kernel(folder: *const c_char) -> Error {
 
 fn add(folder: &Path) -> Result<(), String> {
     let shown = folder.display();
-    let text = std::fs::read_to_string(folder.join("description.toml")).map_err(|x| format!("{shown}: description.toml cannot be read: {x}"))?;
+    let text = std::fs::read_to_string(folder.join("description.lisp")).map_err(|x| format!("{shown}: description.lisp cannot be read: {x}"))?;
     // The name of the folder is that of the kernel, also when the path is `.`.
     let whole = folder.canonicalize().map_err(|x| format!("{shown}: {x}"))?;
     let name = whole.file_name().unwrap_or_default().to_string_lossy();
@@ -71,7 +79,7 @@ fn add(folder: &Path) -> Result<(), String> {
         let Some(code) = read("code")? else { continue };
         let joined = read("joined")?.map(Cow::Owned);
         is_empty = false;
-        let kernel = Arc::new(Compiled::new(&name, &text, Cow::Owned(code)).map_err(|x| format!("{shown}: {x}"))?.with_joined(joined));
+        let kernel = Arc::new(compiled(kind, &name, &text, Cow::Owned(code)).map_err(|x| format!("{shown}: description.lisp: {x}"))?.with_joined(joined));
         if locked(&KERNELS).iter().any(|x| x.0 == kind.name && x.1.content == kernel.content) {
             continue;
         }
