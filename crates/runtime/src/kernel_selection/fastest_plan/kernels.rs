@@ -1,4 +1,4 @@
-//! What Trognon knows of a kernel. It all comes from its description (ADR 0061).
+//! What Trognon knows of a kernel. It all comes from its description (ADR 0076).
 
 use crate::kernel_selection::fastest_plan::fingerprint::fingerprint;
 use std::borrow::Cow;

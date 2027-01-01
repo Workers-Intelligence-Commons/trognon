@@ -48,7 +48,7 @@ See docs/adr/0045-an-agent-tells-its-user-before-it-weakens-a-test.md"
 The code of a kernel changes only to make this kernel faster or right.
 If you are an agent and you changed it so that something else works, undo
 it, and correct the description, the rest of Trognon or the check instead.
-See docs/adr/0061-only-the-code-of-a-kernel-knows-the-code-of-a-kernel.md"
+See docs/adr/0076-trognon-changes-the-code-of-a-kernel-only-where-its-author-leaves-a-place.md"
         ));
     }
     all

@@ -1,4 +1,4 @@
-//! Trognon knows a kernel by its description, and never by its code (ADR 0061). The hardware here is invented, so the time of
+//! Trognon knows a kernel by its description, and never by its code (ADR 0076). The hardware here is invented, so the time of
 //! each code is known.
 
 use std::{borrow::Cow, collections::{HashMap, HashSet}, sync::Arc};

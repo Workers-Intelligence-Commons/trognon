@@ -100,7 +100,7 @@ enum Reader {
     Two,
 }
 
-/// The number that a kernel gives can go to the part that reads it without a table (ADR 0061). The results are right, also where
+/// The number that a kernel gives can go to the part that reads it without a table (ADR 0076). The results are right, also where
 /// this part reads other places, or where another part reads the table too.
 #[test]
 fn a_kernel_joined_with_what_reads_it_gives_the_right_results() {

@@ -6,7 +6,7 @@ use crate::kernel_selection::kernel_descriptions::Values;
 use crate::kernel_selection::requests::{Failure, KernelWork, Launch, Memory, Outside, Prepared};
 use crate::kernel_selection::trees::Tree;
 
-/// A code that a person wrote and compiled whole. It is given to the driver as it is, unless something comes after it (ADR 0061).
+/// A code that a person wrote and compiled whole. It is given to the driver as it is, unless something comes after it (ADR 0076).
 ///
 /// It receives the address of each table, in 64 bits, then each size, in 32 bits, in the order of its description. On Vulkan
 /// they are its push constants, its function is `main`, and its settings are the specialization constants from 0. On CUDA

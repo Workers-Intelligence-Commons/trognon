@@ -1,5 +1,5 @@
 //! Reads the description of a kernel, which says what the kernel needs, what it gives and what it calculates (ADR 0075).
-//! Everything that Trognon knows of a kernel comes from here, and its code is never read (ADR 0061).
+//! Everything that Trognon knows of a kernel comes from here, and its code is never read (ADR 0076).
 //!
 //! A description is one tree, `(kernel ...)`, and each of its parts is one of these:
 //!

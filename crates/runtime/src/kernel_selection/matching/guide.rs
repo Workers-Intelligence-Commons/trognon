@@ -1,6 +1,6 @@
 //! What a kernel calculates, as a writing whose tables are unknown, and where such a writing is equal to a part of a program.
 //!
-//! It knows a kernel only as a program with examples of its sizes, which its description gives (ADR 0061).
+//! It knows a kernel only as a program with examples of its sizes, which its description gives (ADR 0076).
 
 use crate::kernel_selection::matching::graph::{Found, Graph, Inside, Name, Op, Rule, Shape, Slot, Use};
 use crate::kernel_selection::matching::maths::{Reach, maths};

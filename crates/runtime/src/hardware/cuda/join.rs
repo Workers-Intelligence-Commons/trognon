@@ -223,7 +223,7 @@ pub fn code_in(folder: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
 mod tests {
     use super::*;
 
-    /// Each piece is sent as its author compiled it (ADR 0061): the entry comes after them.
+    /// Each piece is sent as its author compiled it (ADR 0076): the entry comes after them.
     #[test]
     fn the_pieces_do_not_change() {
         for text in [include_str!(concat!(env!("OUT_DIR"), "/cuda/base.ptx")), include_str!(concat!(env!("OUT_DIR"), "/cuda/large.ptx"))] {

@@ -43,7 +43,7 @@ A new record starts from [template.md](template.md).
 | [0058](0058-every-basic-operation-has-code-written-by-hand-on-each-kind-of-hardware.md) | Every basic operation has code written by hand on each kind of hardware |
 | [0059](0059-a-kernel-is-a-folder-with-its-code-and-its-description.md) | A kernel is a folder with its code and its description. Superseded by 0072 |
 | [0060](0060-trognon-finds-where-a-kernel-fits-by-solving-an-equation.md) | Trognon finds where a kernel fits by solving an equation |
-| [0061](0061-only-the-code-of-a-kernel-knows-the-code-of-a-kernel.md) | Only the code of a kernel knows the code of a kernel |
+| [0061](0061-only-the-code-of-a-kernel-knows-the-code-of-a-kernel.md) | Only the code of a kernel knows the code of a kernel. Superseded by 0076 |
 | [0062](0062-trognon-takes-the-fastest-plan-that-fits-in-memory.md) | Trognon takes the fastest plan that fits in memory |
 | [0063](0063-a-proved-check-accepts-every-plan-before-it-runs.md) | A proved check accepts every plan before it runs |
 | [0064](0064-a-long-calculation-is-cut-and-never-refused.md) | A long calculation is cut and never refused |
@@ -57,6 +57,7 @@ A new record starts from [template.md](template.md).
 | [0073](0073-a-solver-looks-for-the-cases-that-a-kernel-has-to-pass.md) | A solver looks for the cases that a kernel has to pass |
 | [0074](0074-the-inside-of-trognon-decides-and-only-the-hardware-part-acts.md) | The inside of Trognon decides, and only the hardware part acts |
 | [0075](0075-the-description-of-a-kernel-says-what-it-needs-and-what-it-gives.md) | The description of a kernel says what it needs and what it gives |
+| [0076](0076-trognon-changes-the-code-of-a-kernel-only-where-its-author-leaves-a-place.md) | Trognon changes the code of a kernel only where its author leaves a place |
 
 ## Open questions
 

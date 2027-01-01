@@ -148,7 +148,7 @@ pub enum Origin {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum To {
     Table,
-    /// The calculation that needs it, without a table (ADR 0061).
+    /// The calculation that needs it, without a table (ADR 0076).
     Next,
 }
 

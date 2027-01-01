@@ -345,7 +345,7 @@ mod tests {
         for file in [&include_bytes!(concat!(env!("OUT_DIR"), "/vulkan/base.spv"))[..], include_bytes!(concat!(env!("OUT_DIR"), "/vulkan/large.spv"))] {
             let (pieces, joined) = (Pieces::new(file), Pieces::new(file).join(&code));
             is_valid(&joined);
-            // Each piece is sent as its author compiled it (ADR 0061): only `work` is filled.
+            // Each piece is sent as its author compiled it (ADR 0076): only `work` is filled.
             let start = joined.windows(pieces.work.0 - pieces.first).position(|x| *x == pieces.words[pieces.first..pieces.work.0]);
             assert!(start.is_some() && joined.ends_with(&pieces.words[pieces.work.1..]), "a piece was changed");
             let is_kept = |k: usize| k == BOUND || joined[k] == pieces.words[k];

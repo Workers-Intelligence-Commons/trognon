@@ -35,7 +35,7 @@ The code in Rust is in `crates`, and the kernels are in `kernels`, with one fold
 
 ## Never change a kernel to suit the rest
 
-When a kernel does not fit its description, the rest of Trognon or a check, correct the description, the rest of Trognon or the check. The code of a kernel changes only to make this kernel faster or right. The rest of Trognon knows a kernel by its description alone ([ADR 0061](docs/adr/0061-only-the-code-of-a-kernel-knows-the-code-of-a-kernel.md)).
+When a kernel does not fit its description, the rest of Trognon or a check, correct the description, the rest of Trognon or the check. The code of a kernel changes only to make this kernel faster or right. The rest of Trognon knows a kernel by its description alone ([ADR 0076](docs/adr/0076-trognon-changes-the-code-of-a-kernel-only-where-its-author-leaves-a-place.md)).
 
 To test a change outside `kernels`, look for the name of a kernel in it. If there is one, the change is wrong.
 

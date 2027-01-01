@@ -63,10 +63,6 @@ pub const LIST: &[Check] = &[
     test("0058", "every program is right with the basic operations alone", How::Tests(&["tests/programs::", "tests/random_programs::every_program", "tests/written_programs::"])),
     verify("0060", "equal writings are found, and others are not", How::Tests(&["crates/runtime::kernel_selection::matching::", "tests/recognized::"])),
     test("0060", "a kernel gives the right results wherever it is found", How::Tests(&["tests/placed::"])),
-    verify("0061", "only two places open the code of a kernel", How::Rule(files::only_two_places_open_the_code_of_a_kernel)),
-    verify("0061", "each part of the library uses only the parts it can", How::Rule(files::each_part_uses_only_some_others)),
-    verify("0061", "each piece is sent as its author compiled it", How::Tests(&["tests/alike::the_code", "crates/runtime::hardware::vulkan::join::"])),
-    verify("0061", "two kernels with one description are treated alike", How::Tests(&["tests/alike::only_the_times"])),
     verify("0062", "the fastest plan that fits is taken", How::Tests(&["tests/choice::"])),
     test("0062", "the choices of a machine are kept only for it", How::Tests(&["tests/header::the_kernels_cache"])),
     test("0062", "the plan taken is the fastest on the GPU", How::Tests(&["tests/fastest::"])),
@@ -92,10 +88,14 @@ pub const LIST: &[Check] = &[
     verify("0074", "a passage that is not written does not compile", How::Rule(passages::the_others_do_not_compile)),
     verify("0075", "no kernel is named outside its folder", How::Rule(files::no_kernel_is_named_outside_its_folder)),
     test("0075", "a new folder is enough to add a kernel", How::Rule(built::a_new_folder_is_enough)),
+    verify("0076", "only two places open the code of a kernel", How::Rule(files::only_two_places_open_the_code_of_a_kernel)),
+    verify("0076", "each part of the library uses only the parts it can", How::Rule(files::each_part_uses_only_some_others)),
+    verify("0076", "each piece is sent as its author compiled it", How::Tests(&["tests/alike::the_code", "crates/runtime::hardware::vulkan::join::"])),
+    verify("0076", "two kernels with one description are treated alike", How::Tests(&["tests/alike::only_the_times"])),
 ];
 
 /// The records with nothing to check: a promise between people, questions, and what another record replaced.
-const NOTHING_TO_CHECK: &[&str] = &["0019", "0021", "0045", "0059", "0066", "0068", "0072"];
+const NOTHING_TO_CHECK: &[&str] = &["0019", "0021", "0045", "0059", "0061", "0066", "0068", "0072"];
 
 fn every_record_has_a_check(project: &Project) -> Outcome {
     let records: Vec<_> = project.under(&["docs/adr/0"]).filter_map(|x| x.strip_prefix("docs/adr/")?.get(..4)).collect();

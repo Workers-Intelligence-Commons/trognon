@@ -75,7 +75,7 @@ See docs/adr/0075-the-description-of-a-kernel-says-what-it-needs-and-what-it-giv
 }
 
 /// Only the code that compiles a kernel, and the code that puts its pieces together, can open what is not its
-/// description (ADR 0061).
+/// description (ADR 0076).
 pub fn only_two_places_open_the_code_of_a_kernel(project: &Project) -> Outcome {
     let can_open = |file: &str| {
         let parts: Vec<_> = file.split('/').collect();
@@ -150,7 +150,7 @@ fn uses_too_much(part: &str, can: &[&str], text: &str) -> Vec<usize> {
 }
 
 /// A part that knows too much of the others cannot change without them. Nothing that looks for the kernels, for example, can
-/// know the hardware (ADR 0061).
+/// know the hardware (ADR 0076).
 pub fn each_part_uses_only_some_others(project: &Project) -> Outcome {
     const FROM: &str = "crates/runtime/src/";
     let mut faults = vec![];

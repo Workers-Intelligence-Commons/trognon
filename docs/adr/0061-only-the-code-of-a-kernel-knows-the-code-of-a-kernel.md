@@ -1,6 +1,6 @@
 # 0061. Only the code of a kernel knows the code of a kernel
 
-Status: not yet followed, 2026-12-25.
+Status: superseded by [ADR 0076](0076-trognon-changes-the-code-of-a-kernel-only-where-its-author-leaves-a-place.md), 2027-01-01.
 
 ## Decision
 
