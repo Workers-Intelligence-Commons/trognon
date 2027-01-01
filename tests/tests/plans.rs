@@ -8,7 +8,7 @@ use trognon::kernel_selection::plan::{
     check::{Moment, Table as Place, accepts},
     moments::Moments,
 };
-use trognon_user_program::{Format, One, Range, Set, Two, Writing};
+use trognon_user_program::{Inside, Format, One, Range, Set, Two, Writing};
 use trognon_tests::{
     Random,
     author::{asked, written},
@@ -223,7 +223,7 @@ fn a_thread_that_failed_still_reads_inside() {
     let read = w.read(a, &[place]);
     let result = w.for_all(read, &[i]);
     let p = w.end().unwrap();
-    assert!(p.is_always_inside()[read.at()], "nobody looks at the second place, so this test sees something");
+    assert!(!p.inside(read).contains(&Inside::Unsure), "nobody looks at the second place, so this test sees something");
     let mut written = Written::default();
     let parts = Parts::new(&p, &[Made::Whole(result)], Origins { has_table: |_| false, ..Origins::FIRST }, &mut written).unwrap_or_else(|_| panic!("it can be written"));
     let [Item::Part(part)] = &parts.items[..] else { panic!("one part makes it") };

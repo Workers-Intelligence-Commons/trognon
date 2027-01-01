@@ -1,7 +1,7 @@
 //! What Trognon says of a program before it runs (ADR 0050, ADR 0053, ADR 0057).
 
 use std::collections::HashMap;
-use trognon_user_program::{Format::*, Id, Kind, One, Place, Program, Range, Set, Size, Step, Two, Writing, Wrong};
+use trognon_user_program::{Format::*, Id, Inside, Kind, One, Place, Program, Range, Set, Size, Step, Two, Writing, Wrong};
 
 const NATURAL: Set = Set::Natural;
 
@@ -336,7 +336,7 @@ fn far_place(doublings: usize, more: usize) -> bool {
     let read = w.read(a, &[place]);
     w.for_all(read, &[i]);
     let p = w.end().unwrap();
-    p.is_always_inside()[read.at()]
+    !p.inside(read).contains(&Inside::Unsure)
 }
 
 /// A step that serves twice is looked at once, or a program of a few lines would never be prepared.
@@ -411,7 +411,7 @@ fn is_inside_on(side: bool, guard: f64) -> bool {
     let read = w.read(a, &[i]);
     let value = if side { w.choose(is_small, read, zero) } else { w.choose(is_small, zero, read) };
     w.for_all(value, &[i]);
-    good(w).is_always_inside()[read.at()]
+    !good(w).inside(read).contains(&Inside::Unsure)
 }
 
 /// Each side of a condition knows its own half of it, and a place that can be outside is always looked at (ADR 0053).
@@ -441,10 +441,11 @@ fn time_of_conditions(deep: usize) -> std::time::Duration {
     w.for_all(value, &[i]);
     let p = good(w);
     let from = std::time::Instant::now();
-    let found = p.is_always_inside();
+    let is_inside = |read: Id| !p.inside(read).contains(&Inside::Unsure);
+    is_inside(far);
     let time = from.elapsed();
-    assert!(reads.iter().all(|x| found[x.at()]));
-    assert!(!found[far.at()], "nothing keeps the last one inside");
+    assert!(reads.iter().all(|x| is_inside(*x)));
+    assert!(!is_inside(far), "nothing keeps the last one inside");
     time
 }
 
@@ -475,7 +476,7 @@ fn a_place_that_is_not_a_number_is_looked_at() {
     let value = w.choose(is_above, zero, read);
     let value = w.choose(is_below, zero, value);
     w.for_all(value, &[i]);
-    assert!(!good(w).is_always_inside()[read.at()]);
+    assert!(good(w).inside(read).contains(&Inside::Unsure));
 }
 
 /// The conditions given with a read are all those that it needs: here i − 3 is a place when i is from 3 to 10, and k when it is
@@ -493,7 +494,7 @@ fn a_read_says_every_condition_that_it_needs() {
         let read = w.read(a, &[place, k][..count_of_places]);
         let value = conditions.iter().fold(read, |x, &(condition, is)| if is { w.choose(condition, x, zero) } else { w.choose(condition, zero, x) });
         w.for_all(value, &[i, k]);
-        let mut found = good(w).is_inside_when()[read.at()].clone().expect("the conditions are enough");
+        let mut found = needed(&good(w), read).expect("the conditions are enough");
         found.sort();
         assert_eq!(found, conditions[..1 + count_of_places]);
     }
@@ -513,7 +514,7 @@ fn a_condition_around_a_table_or_a_recursion_says_nothing_inside() {
     let is_small = w.two(Two::Less, i, eight);
     let value = w.choose(is_small, other, zero);
     w.for_all(value, &[i]);
-    assert!(!good(w).is_always_inside()[read.at()], "the table reads its own places");
+    assert!(good(w).inside(read).contains(&Inside::Unsure), "the table reads its own places");
 
     // The next value of the recursion is also read where the condition holds.
     let mut w = Writing::new();
@@ -529,7 +530,7 @@ fn a_condition_around_a_table_or_a_recursion_says_nothing_inside() {
     let value = w.choose(is_small, next, zero);
     let value = w.two(Two::Add, last, value);
     w.for_all(value, &[i]);
-    assert!(!good(w).is_always_inside()[read.at()], "the recursion goes over every place");
+    assert!(good(w).inside(read).contains(&Inside::Unsure), "the recursion goes over every place");
 }
 
 /// A table keeps what was said, and each run adds n places after the `seen` first ones. Nobody knows how large `seen` becomes, but
@@ -549,7 +550,7 @@ fn a_place_after_what_was_seen_is_inside() {
     let place = w.two(Two::Add, seen, t);
     let read = w.read(table, &[place]);
     w.for_all(read, &[t]);
-    assert!(good(w).is_always_inside()[read.at()]);
+    assert!(!good(w).inside(read).contains(&Inside::Unsure));
 }
 
 /// The format of a result follows from the maths, also where a quotient is rounded before its whole part is taken (ADR 0057).
@@ -677,16 +678,15 @@ fn a_read_that_is_said_to_be_inside_never_reads_outside() {
         let result = *all.last().unwrap();
         // One that is refused has a place that is always outside.
         let Ok(p) = w.end() else { continue };
-        let found = p.is_inside_when();
         let everywhere = || (0..12).flat_map(|x| (0..6).map(move |y| HashMap::from([(i, x as f64), (k, y as f64)])));
         for at in everywhere() {
             if let Err(read) = calculated(&p, result, &at) {
-                assert_eq!(found[read.at()], None, "program {seed}: the read {read:?} is outside at {at:?}\n{:?}", p.steps());
+                assert_eq!(needed(&p, read), None, "program {seed}: the read {read:?} is outside at {at:?}\n{:?}", p.steps());
                 outside += 1;
             }
         }
         for read in reads {
-            let (Some(conditions), Step::At { places, .. }) = (&found[read.at()], p.step(read)) else { continue };
+            let (Some(conditions), Step::At { places, .. }) = (needed(&p, read), p.step(read)) else { continue };
             // A number that comes from a recursion has no value alone.
             if p.known(read).free.iter().any(|x| ![i, k].contains(x)) || !is_alone(&p, read) {
                 continue;
@@ -702,6 +702,11 @@ fn a_read_that_is_said_to_be_inside_never_reads_outside() {
     }
     println!("{sure} reads are sure, {thanks_to_conditions} of them thanks to conditions, and {outside} numbers read outside");
     assert!(thanks_to_conditions > PROGRAMS / 100 && outside > PROGRAMS / 100, "the programs are not varied enough");
+}
+/// The conditions with which every place of this read is inside. None when one of them can be outside all the same.
+fn needed(p: &Program, read: Id) -> Option<Vec<(Id, bool)>> {
+    let of = |x: &Inside| if let Inside::When(conditions) = x { Some(conditions.clone()) } else { None };
+    Some(p.inside(read).iter().map(of).collect::<Option<Vec<_>>>()?.concat())
 }
 /// Whether it needs no value of a recursion that goes on around it.
 fn is_alone(p: &Program, id: Id) -> bool {

@@ -77,6 +77,7 @@ pub fn end(writing: Writing) -> Result<Program, Mistake> {
         steps,
         known,
         places,
+        inside: Default::default(),
     })
 }
 

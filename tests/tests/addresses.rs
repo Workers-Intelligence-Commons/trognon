@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::{Arc, atomic::{AtomicU64, Ordering}}, time
 use trognon::kernel_selection::assembler::base::PIECES;
 use trognon::kernel_selection::plan::sequential::{Given, Sequential, Stop};
 use trognon::kernel_selection::assembler::parts::Origin;
-use trognon_user_program::{Id, Kind, One, Program, Range, Set, Step, Two, Writing};
+use trognon_user_program::{Id, Inside, Kind, One, Program, Range, Set, Step, Two, Writing};
 use trognon_tests::{
     Random,
     author::{asked, given, numbers, written},
@@ -183,6 +183,42 @@ fn a_place_that_is_rounded_reads_inside() {
     run(&p, result, &Given { tables: [(t, naturals(&[(1 << 27) - 1])), (a, naturals(&[1; 4]))].into(), ..Given::default() });
 }
 
+/// What an earlier run kept can have fewer numbers than this run reads, here directly, through a copy, and through a table where
+/// a row is written. A place that the program reads in a table can be outside of what was kept too.
+#[test]
+fn what_an_earlier_run_kept_is_read_inside() {
+    for way in 0..4 {
+        let mut w = Writing::new();
+        let (n, runs, zero, one) = (w.at_most(8), w.runs(), w.number(0.0), w.number(1.0));
+        let (x, far) = (w.given(Set::Natural, &[n]), w.given(Set::Natural, &[n]));
+        let (run, i, first) = (w.within(runs), w.within(n), w.within(one));
+        let kept = w.before(run, x);
+        w.next(kept, x);
+        let zeros = w.for_all(zero, &[first]);
+        let from = match way {
+            1 => w.copy(kept, 0, false),
+            2 => w.replace(kept, zeros, &[zeros]),
+            _ => kept,
+        };
+        let place = if way == 3 { w.read(far, &[i]) } else { i };
+        let read = w.read(from, &[place]);
+        let result = w.for_all(read, &[i]);
+        let p = w.end().unwrap();
+        let (on, wrong) = Processor::new();
+        let mut machine = Sequential::new(p.clone(), Box::new(on), Duration::MAX, &HashMap::new()).unwrap();
+        let mut run = |x_now: &[u32], far_now: &[u32]| {
+            let given = Given { sizes: [(n, x_now.len() as u32)].into(), tables: [(x, naturals(x_now)), (far, naturals(far_now))].into(), ..Given::default() };
+            machine.run(&given, &[result]).map(|x| numbers(&p, result, &x[0]))
+        };
+        let first = if way == 2 { 0.0 } else { 5.0 };
+        assert_eq!(run(&[5, 6], &[0, 1]), Ok(vec![first, 6.0]), "way {way}");
+        let found = if way == 3 { run(&[7, 8], &[0, 7]) } else { run(&[1, 2, 3, 4], &[0, 1, 2, 3]) };
+        assert!(matches!(found, Err(Stop::Outside(_))), "way {way}: {found:?}");
+        assert_eq!(run(&[7, 8], &[0, 1]), Ok(vec![first, 6.0]), "way {way}: the failed run kept nothing");
+        assert!(wrong.lock().unwrap().is_empty(), "way {way}: {}", wrong.lock().unwrap()[0]);
+    }
+}
+
 /// The whole part of a quotient above 2⁵³ is one too far for some numbers.
 #[test]
 fn a_large_quotient_reads_inside() {
@@ -197,7 +233,7 @@ fn a_large_quotient_reads_inside() {
     let read = w.read(a, &[place]);
     let result = w.for_all(read, &[i]);
     let p = w.end().unwrap();
-    assert!(!p.is_always_inside()[read.at()]);
+    assert!(p.inside(read).contains(&Inside::Unsure));
     run(&p, result, &Given { tables: [(a, naturals(&[1; 3]))].into(), ..Given::default() });
 }
 
@@ -727,7 +763,7 @@ fn a_remainder_whose_quotient_has_a_table_is_looked_at_in_a_trial() {
     let value = with_a_sum(&mut w, read, a, eight);
     let r = w.for_all(value, &[i]);
     let p = w.end().unwrap();
-    assert!(p.is_always_inside()[read.at()]);
+    assert!(!p.inside(read).contains(&Inside::Unsure));
     let given = Given { tables: [(a, naturals(&[0; 8])), (t, naturals(&[5, 6, 7, 8]))].into(), ..Given::default() };
     cut(&p, r, &given, &[5.0, 6.0, 7.0, 8.0].repeat(4));
 }

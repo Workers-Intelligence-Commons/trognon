@@ -12,7 +12,7 @@ use crate::kernel_selection::ir::{
     place::{self, More, Search, Wanted},
     rules::rules,
 };
-use trognon_user_program::{Id, Set, Step};
+use trognon_user_program::{Id, Inside, Set, Size, Step};
 
 /// What has to be true for a kernel to serve, beside what [`Placed`] says. Its values are in [`Placed::sizes`], one after the
 /// other: the sizes of the kernel, those that `names` names, both sides of each pair that has to be the same, then pairs of a
@@ -54,14 +54,13 @@ impl Sequential {
         let (p, rules) = (&self.program, rules());
         let reach = Guide::reach(usable.iter().flat_map(|x| &x.known.guides), MOST);
         let (mut more, mut found) = (More::new(p), vec![]);
-        let is_always_inside = p.is_always_inside();
         for wish in &wishes {
             let wanted = Wanted { value: wish.value, along: &wish.along, has_any_order: matches!(wish.made, Made::Once { .. }) };
             let mut search = Search::new(p, vec![wanted], &rules, reach);
             for kernel in &usable {
                 for guide in &kernel.known.guides {
                     let all = kernel.known.with(|of| search.places(of, guide, &mut more));
-                    found.extend(all.into_iter().filter_map(|x| Some((wish, *kernel, guarded(p, &is_always_inside, wish.value, x, &mut more)?))));
+                    found.extend(all.into_iter().filter_map(|x| Some((wish, *kernel, guarded(p, wish.value, x, &mut more)?))));
                 }
             }
         }
@@ -247,7 +246,7 @@ fn whole(p: &trognon_user_program::Program, wish: &Wish, kernel: &Arc<Compiled>,
 /// This kernel there, when it reads inside of its tables whatever the program is given. What a table of the kernel is made of
 /// is checked when the base makes it. The other places that the program reads are those of the kernel, and they stay inside
 /// as long as the whole numbers in a table of the kernel are not too large, so this table gets a limit.
-fn guarded(p: &trognon_user_program::Program, is_always_inside: &[bool], value: Id, mut x: place::Placed, more: &mut More) -> Option<place::Placed> {
+fn guarded(p: &trognon_user_program::Program, value: Id, mut x: place::Placed, more: &mut More) -> Option<place::Placed> {
     let (mut left, mut seen, mut risky, mut met) = (vec![value], HashSet::new(), vec![], vec![]);
     while let Some(id) = left.pop() {
         if !seen.insert(id) {
@@ -257,9 +256,9 @@ fn guarded(p: &trognon_user_program::Program, is_always_inside: &[bool], value: 
             met.push((*table, id));
             continue;
         }
-        if let (Step::At { table, places }, false) = (p.step(id), is_always_inside[id.at()]) {
-            for (place, size) in places.iter().zip(&p.known(*table).sizes) {
-                let trognon_user_program::Size::Of(size) = size else { return None };
+        if let Step::At { table, places } = p.step(id) {
+            for ((place, size), _) in places.iter().zip(&p.known(*table).sizes).zip(p.inside(id)).filter(|x| *x.1 == Inside::Unsure) {
+                let Size::Of(size) = size else { return None };
                 risky.push((*place, *size));
             }
         }
@@ -336,7 +335,7 @@ mod tests {
         let mut more = More::new(&p);
         let of_kernel = Id(0);
         let x = place::Placed { sizes: Default::default(), tables: [(of_kernel, rows)].into(), from: [(of_kernel, row)].into(), same: vec![], at_least: vec![], orders: vec![] };
-        let found = guarded(&p, &p.is_always_inside(), value, x, &mut more).map(|x| x.tables[&of_kernel]);
+        let found = guarded(&p, value, x, &mut more).map(|x| x.tables[&of_kernel]);
         (more.writing.end().unwrap(), rows, found)
     }
 

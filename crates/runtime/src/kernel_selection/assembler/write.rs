@@ -2,7 +2,7 @@
 
 use crate::kernel_selection::assembler::{Code, Given, Line, Type, Var, base, parts::*};
 use std::{collections::{HashMap, HashSet}, sync::Arc};
-use trognon_user_program::{Format, Id, Kind, One, Program, Size, Step, Two};
+use trognon_user_program::{Format, Id, Inside, Kind, One, Program, Size, Step, Two};
 
 type Result<T> = std::result::Result<T, NotYet>;
 
@@ -28,12 +28,17 @@ struct Around {
     places: Vec<Option<Given>>,
 }
 
-/// A place in a table. `id` is the step that gives it, when there is one, and the place is under the size `under`.
+/// A place in a table, and what is known of it before it is looked at.
 #[derive(Clone, Copy)]
 struct At {
     place: Given,
-    id: Option<Id>,
-    under: Option<Id>,
+    known: Stands,
+}
+#[derive(Clone, Copy)]
+enum Stands {
+    /// Where the step that reads says, so the program knows whether it is inside.
+    AsWritten,
+    Under(Size),
 }
 
 fn of_size(size: Size) -> Option<Id> {
@@ -173,7 +178,7 @@ impl<'w, 'a> Writer<'w, 'a> {
                         if let Some(firsts) = firsts(p, *id) {
                             all = w.row(written(p, *id), firsts, all);
                         }
-                        let at: Vec<At> = all.into_iter().zip(&p.known(*id).sizes).map(|(place, &size)| At { place, id: None, under: of_size(size) }).collect();
+                        let at: Vec<At> = all.into_iter().zip(&p.known(*id).sizes).map(|(place, &size)| At { place, known: Stands::Under(size) }).collect();
                         w.element(*id, *id, &at)?
                     }
                 };
@@ -510,7 +515,7 @@ impl<'w, 'a> Writer<'w, 'a> {
             Step::At { table, places } => {
                 let mut at = vec![];
                 for &place in places {
-                    at.push(At { place: self.value(place)?, id: Some(place), under: None });
+                    at.push(At { place: self.value(place)?, known: Stands::AsWritten });
                 }
                 let x = self.element(id, *table, &at)?;
                 self.turned(x, of)
@@ -939,7 +944,7 @@ impl<'w, 'a> Writer<'w, 'a> {
                 })?.0;
                 let yes = self.apart(|w| {
                     // What was kept can be smaller than what this run asks.
-                    let known: Vec<Dim> = sizes.iter().map(|&x| Dim::Is(x)).collect();
+                    let known: Vec<Dim> = if can_shrink(p, table) { sizes.iter().map(|&x| Dim::Is(x)).collect() } else { p.known(table).sizes.iter().filter_map(|x| of_size(*x)).map(Dim::Of).collect() };
                     let x = w.checked(by, table, at, &known, |w, places| {
                         let place = w.flat(places, &sizes);
                         w.read(Table::Kept(table), place, of, None)
@@ -969,7 +974,7 @@ impl<'w, 'a> Writer<'w, 'a> {
                 let all = &p.known(table).sizes;
                 let known: Vec<Dim> = all.iter().map(|&x| of_size(x).map_or(Dim::Any, Dim::Of)).collect();
                 self.checked(by, table, at, &known, |w, here| {
-                    let at: Vec<At> = here.iter().zip(at).zip(all).map(|((&place, x), &size)| At { place, id: x.id, under: of_size(size) }).collect();
+                    let at: Vec<At> = here.iter().zip(all).map(|(&place, &size)| At { place, known: Stands::Under(size) }).collect();
                     w.written(by, table, [*old, *rows], places, &at, of)
                 })
             }
@@ -1017,7 +1022,7 @@ impl<'w, 'a> Writer<'w, 'a> {
     /// The number at a place of a table where rows are written. Every row has to be inside of the table.
     fn written(&mut self, by: Id, table: Id, [old, rows]: [Id; 2], places: &[Id], at: &[At], of: Type) -> Result<Given> {
         let p = self.p;
-        let of_row = |place| At { place, id: None, under: of_size(p.known(places[0]).sizes[0]) };
+        let of_row = |place| At { place, known: Stands::Under(p.known(places[0]).sizes[0]) };
         let count = self.rows(places[0])?;
         let sizes: Vec<Option<Given>> = p.known(table).sizes[..places.len()].iter().map(|&x| of_size(x).map(|x| self.count(x, table)).transpose()).collect::<Result<_>>()?;
         // The last row written there, plus 1.
@@ -1092,7 +1097,7 @@ impl<'w, 'a> Writer<'w, 'a> {
                 let row = self.step(count);
                 self.set(to, before);
                 let body = self.apart(|w| {
-                    let place = w.element(table, places[0], &[At { place: row.into(), id: None, under: of_size(p.known(places[0]).sizes[0]) }])?;
+                    let place = w.element(table, places[0], &[At { place: row.into(), known: Stands::Under(p.known(places[0]).sizes[0]) }])?;
                     let place = w.turned(place, Type::Natural);
                     let is_far = w.call("less_natural", &[place, to.into()]);
                     let no = w.apart(|w| {
@@ -1165,7 +1170,7 @@ impl<'w, 'a> Writer<'w, 'a> {
                 w.set(to, x);
                 Ok(())
             };
-            let at: Vec<At> = places.iter().map(|&place| At { place, id: None, under: None }).collect();
+            let at: Vec<At> = places.iter().map(|&place| At { place, known: Stands::Under(Size::Endless) }).collect();
             let Some(firsts) = firsts(w.p, step) else {
                 let all: Vec<Given> = sizes.iter().map(|&x| w.extent(x)).collect();
                 w.if_inside(condition, &at, &all, vec![], &read)?;
@@ -1237,19 +1242,21 @@ impl<'w, 'a> Writer<'w, 'a> {
     fn checked(&mut self, by: Id, table: Id, at: &[At], sizes: &[Dim], then: impl FnOnce(&mut Self, &[Given]) -> Result<Given>) -> Result<Given> {
         let (p, of) = (self.p, self.of(table));
         let types: Vec<Type> = at.iter().map(|x| self.code.type_of(x.place)).collect();
-        let is_written_so = matches!(p.step(by), Step::At { places, .. } if places.len() == at.len() && places.iter().zip(at).all(|(x, y)| y.id == Some(*x)));
         // The program can say it only thanks to conditions, and a table can be made without them.
         let is_around = |x: &(Id, bool)| {
             let is_here = |around: &Around| (around.condition, around.is) == *x && !self.is_uncertain(around.truth) && p.known(x.0).free.iter().zip(&around.places).all(|(i, place)| self.places.get(i).copied() == *place);
             self.around.iter().chain(&self.of_table).any(is_here)
         };
-        let is_always_inside = is_written_so && self.parts.is_inside_when[by.at()].as_ref().is_some_and(|all| all.iter().all(is_around));
+        let is_as_written = |k: usize| matches!(&p.inside(by)[k], Inside::When(conditions) if conditions.iter().all(is_around));
         // The number that a table keeps is at most the right one, so it is inside when the right one is. Nothing is known of what
         // follows from it.
         let is_sure: Vec<bool> = (0..at.len()).map(|k| match sizes[k] {
             Dim::Of(_) if self.is_loose(at[k].place) => false,
-            _ if is_always_inside => true,
-            Dim::Of(size) => at[k].id.is_some_and(|place| is_inside(p, place, size)) || at[k].under.is_some_and(|under| p.known(under).written == p.known(size).written),
+            Dim::Of(size) => match at[k].known {
+                Stands::AsWritten => is_as_written(k),
+                Stands::Under(Size::Of(under)) => p.known(under).written == p.known(size).written,
+                Stands::Under(Size::Endless) => false,
+            },
             Dim::Is(_) => false,
             Dim::Any => types[k] == Type::Natural,
         }).collect();

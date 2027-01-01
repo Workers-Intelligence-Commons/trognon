@@ -1,6 +1,6 @@
 //! Says whether a place is always inside of a table, with what the conditions around it say.
 
-use crate::{Id, One, Program, Range, Size, Step, Two, Written, end};
+use crate::{Id, Inside, One, Program, Range, Size, Step, Two, Written, end};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// How many times each step is in a sum, and a number.
@@ -52,55 +52,57 @@ impl Around {
 }
 
 impl Program {
-    /// For each step, whether calculating it reads outside of no table for sure: only a step that reads has places to look at.
-    pub fn is_always_inside(&self) -> Vec<bool> {
-        self.is_inside_when().into_iter().map(|x| x.is_some()).collect()
+    /// What is known of each place where this step reads, before any run.
+    pub fn inside(&self, id: Id) -> &[Inside] {
+        &self.inside.get_or_init(|| self.all_inside())[id.at()]
     }
-    /// The conditions of the program that each step needs around it to read outside of no table. Whoever calculates it where one
-    /// of them is not as said has to look at its places. None when even they are not enough.
-    pub fn is_inside_when(&self) -> Vec<Option<Vec<(Id, bool)>>> {
+    fn all_inside(&self) -> Vec<Vec<Inside>> {
         let around = self.conditions();
         let said: Vec<Vec<(Written, Range)>> = around.lists.iter().map(|x| self.facts(x.2.0, x.2.1)).collect();
-        let is_sure = |id: Id| match self.step(id) {
-            Step::At { table, places } if !self.is_along_runs(*table) => {
-                let is_so = |facts: &[(Written, Range)]| places.iter().zip(&self.known(*table).sizes).all(|(&place, size)| matches!(size, Size::Of(size) if self.is_inside(place, *size, facts)));
-                if is_so(&[]) {
-                    return Some(vec![]);
-                }
-                // A result has no index, so a condition that goes with an index is never left out.
-                if self.known(id).free.is_empty() {
-                    return None;
-                }
-                // Only what is said of a part of the places or of the sizes can help. The nearest conditions come first, and mostly
-                // the first one is enough.
-                let sizes = self.known(*table).sizes.iter().filter_map(|x| if let Size::Of(x) = x { Some(*x) } else { None });
-                let parts: BTreeSet<Written> = self.parts(places.iter().copied().chain(sizes)).into_iter().map(|x| self.known(x).written).collect();
-                let (mut needed, mut facts) = (vec![], BTreeMap::new());
-                for k in around.all(id) {
-                    let mut is_needed = false;
-                    for (x, range) in said[k].iter().filter(|x| parts.contains(&x.0)) {
-                        let there = facts.entry(*x).or_insert(Range::ALL);
-                        let new = Range::new(there.low.max(range.low), there.high.min(range.high));
-                        // One that says no more than the nearer ones is not needed.
-                        if new != *there {
-                            *there = new;
-                            is_needed = true;
-                        }
-                    }
-                    if !is_needed {
-                        continue;
-                    }
-                    needed.push(around.lists[k].2);
-                    // Looked at each time that there are twice as many.
-                    if needed.len().is_power_of_two() && is_so(&facts.iter().map(|x| (*x.0, *x.1)).collect::<Vec<_>>()) {
-                        return Some(needed);
-                    }
-                }
-                is_so(&facts.into_iter().collect::<Vec<_>>()).then_some(needed)
+        let of_place = |id: Id, table: Id, place: Id, size: &Size| {
+            let Size::Of(size) = *size else {
+                // What is kept has its start wherever nobody wrote.
+                return if self.is_along_runs(table) && self.known(place).range.low >= 0.0 { Inside::When(vec![]) } else { Inside::Unsure };
+            };
+            if self.is_inside(place, size, &[]) {
+                return Inside::When(vec![]);
             }
-            _ => Some(vec![]),
+            // A result has no index, so a condition that goes with an index is never left out.
+            if self.known(id).free.is_empty() {
+                return Inside::Unsure;
+            }
+            // Only what is said of a part of the place or of the size can help. The nearest conditions come first, and mostly the
+            // first one is enough.
+            let parts: BTreeSet<Written> = self.parts([place, size].into_iter()).into_iter().map(|x| self.known(x).written).collect();
+            let (mut needed, mut facts) = (vec![], BTreeMap::new());
+            let is_so = |facts: &BTreeMap<Written, Range>| self.is_inside(place, size, &facts.iter().map(|x| (*x.0, *x.1)).collect::<Vec<_>>());
+            for k in around.all(id) {
+                let mut is_needed = false;
+                for (x, range) in said[k].iter().filter(|x| parts.contains(&x.0)) {
+                    let there = facts.entry(*x).or_insert(Range::ALL);
+                    let new = Range::new(there.low.max(range.low), there.high.min(range.high));
+                    // One that says no more than the nearer ones is not needed.
+                    if new != *there {
+                        *there = new;
+                        is_needed = true;
+                    }
+                }
+                if !is_needed {
+                    continue;
+                }
+                needed.push(around.lists[k].2);
+                // Looked at each time that there are twice as many.
+                if needed.len().is_power_of_two() && is_so(&facts) {
+                    return Inside::When(needed);
+                }
+            }
+            if is_so(&facts) { Inside::When(needed) } else { Inside::Unsure }
         };
-        self.ids().map(is_sure).collect()
+        let of = |id: Id| match self.step(id) {
+            Step::At { table, places } => places.iter().zip(&self.known(*table).sizes).map(|(&x, size)| of_place(id, *table, x, size)).collect(),
+            _ => vec![],
+        };
+        self.ids().map(of).collect()
     }
 
     /// Every step that says something of the range of these ones.

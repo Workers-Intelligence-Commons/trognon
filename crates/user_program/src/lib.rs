@@ -190,12 +190,23 @@ pub struct Known {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Written(Id);
 
+/// What the program says of a place where a step reads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Inside {
+    /// It is in the table when these conditions of the program are as said. Whoever calculates the step where one of them is not
+    /// has to look at the place.
+    When(Vec<(Id, bool)>),
+    Unsure,
+}
+
 /// A program without mistake.
 #[derive(Debug, Clone)]
 pub struct Program {
     steps: Vec<Step>,
     known: Vec<Known>,
     places: Vec<Place>,
+    /// Worked out the first time that somebody asks.
+    inside: std::sync::OnceLock<Vec<Vec<Inside>>>,
 }
 
 impl Program {

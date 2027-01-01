@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
-use trognon_user_program::{Format, Id, Kind, One, Program, Set, Size, Step, Two};
+use trognon_user_program::{Format, Id, Inside, Kind, One, Program, Set, Size, Step, Two};
 
 /// A table that a part makes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -237,7 +237,6 @@ impl Item {
 #[derive(Default)]
 pub struct Written {
     can_fail: Option<Arc<Vec<bool>>>,
-    is_inside_when: Option<Arc<Vec<Option<Vec<(Id, bool)>>>>>,
     all: HashMap<Made, Vec<Arc<Piece>>>,
     /// The values that have a table of their own only because a code would be too long without it.
     pub cuts: HashSet<Id>,
@@ -303,8 +302,6 @@ pub struct Parts<'a> {
     pub choices: BTreeMap<Id, Counts>,
     pub(crate) levels: Vec<Level>,
     pub(crate) can_fail: Arc<Vec<bool>>,
-    /// The conditions that each step needs around it for its own places to be inside of what it reads. None when they can be outside.
-    pub(crate) is_inside_when: Arc<Vec<Option<Vec<(Id, bool)>>>>,
     written: &'a mut Written,
     /// What is being written outside of every recursion made step by step, the innermost one last.
     pieces: Vec<Piece>,
@@ -315,8 +312,7 @@ impl<'a> Parts<'a> {
     pub fn new(program: &'a Program, wanted: &[Made], origins: Origins<'a>, written: &'a mut Written) -> Result<Parts<'a>, NotYet> {
         let outside = Level { parent: None, along: None, group: HashSet::new(), items: vec![] };
         let can_fail = written.can_fail.get_or_insert_with(|| Arc::new(can_fail(program))).clone();
-        let is_inside_when = written.is_inside_when.get_or_insert_with(|| Arc::new(program.is_inside_when())).clone();
-        let mut parts = Parts { program, items: vec![], made: HashMap::new(), origins, choices: BTreeMap::new(), levels: vec![outside], can_fail, is_inside_when, written, pieces: vec![] };
+        let mut parts = Parts { program, items: vec![], made: HashMap::new(), origins, choices: BTreeMap::new(), levels: vec![outside], can_fail, written, pieces: vec![] };
         for made in wanted {
             parts.need(made, 0)?;
         }
@@ -794,11 +790,6 @@ fn mixed(p: &Program, id: Id) -> (Vec<Id>, bool, Vec<Id>) {
     (found, is_alone, inside)
 }
 
-/// Whether this place is inside of a table of this size, for every run.
-pub(crate) fn is_inside(p: &Program, place: Id, size: Id) -> bool {
-    p.is_inside(place, size, &[])
-}
-
 /// The number nearest to 0 among those that this step can be. Where a number is not known, it stands for it, because a place that
 /// follows from it is then inside of its table too.
 pub fn nearest(p: &Program, id: Id) -> f64 {
@@ -833,9 +824,17 @@ pub fn is_real(p: &Program, size: Id) -> bool {
     true
 }
 
+/// Whether what an earlier run kept can have fewer numbers than this run reads.
+pub fn can_shrink(p: &Program, id: Id) -> bool {
+    let Step::Before { start, next: Some(next), .. } = p.step(id) else { return false };
+    let only = |x: &Size| if let Size::Of(x) = x { Some(p.known(*x).range).filter(|x| x.low == x.high) } else { None };
+    let is_fixed = |(a, b)| only(a).is_some() && only(a) == only(b);
+    p.is_along_runs(id) && !p.known(*start).sizes.iter().zip(&p.known(*next).sizes).all(is_fixed)
+}
+
 /// For each step, whether calculating it can read outside of a table.
 pub fn can_fail(p: &Program) -> Vec<bool> {
-    let mut all: Vec<bool> = p.is_always_inside().into_iter().map(|x| !x).collect();
+    let mut all: Vec<bool> = p.ids().map(|id| p.inside(id).contains(&Inside::Unsure) || can_shrink(p, id)).collect();
     // The next value of a recursion comes after it, so once is not always enough.
     loop {
         let mut is_changed = false;
