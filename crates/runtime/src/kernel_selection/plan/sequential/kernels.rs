@@ -1,11 +1,11 @@
 //! Puts the kernels in the program, and says whether one serves for the sizes of a run.
 
-use super::{Extent, Given, Made, Plan, Room, Sequential, Stop, Table, Written};
+use super::{Extent, Given, Made, Room, Sequential, Stop, Table, Written};
 use crate::kernel_selection::plan::{cases::encoded, kernels::{Compiled, MOST}};
 use std::{collections::HashSet, sync::Arc};
 use crate::kernel_selection::assembler::{
     description::{Values, Way, value},
-    parts::{self, Does, Item, Origins, Part, Parts, Placed, Store},
+    parts::{self, Does, Item, Origins, Parts, Placed, Store},
 };
 use crate::kernel_selection::ir::{
     guide::Guide,
@@ -141,29 +141,22 @@ impl Sequential {
         all
     }
 
-    /// The kernels that this plan uses and that do not serve for these sizes.
-    pub(super) fn unfit(&self, plan: &Plan, room: &Room, given: &Given) -> Result<Option<usize>, Stop> {
-        for item in &plan.items {
-            if let Item::Part(part) = item
-                && let Does::Kernel { rank, .. } = part.does
-                && !self.serves(part, room, given)?
-            {
-                return Ok(Some(rank));
-            }
+    /// Asks the kernels of these items whether they serve for the sizes of this run, and keeps what they answer. It fails with
+    /// the first one that does not.
+    pub(super) fn accept(&self, items: &[Item], room: &mut Room, given: &Given) -> Result<(), Stop> {
+        for item in items {
+            let Item::Part(part) = item else { continue };
+            let Does::Kernel { rank, setting, next } = &part.does else { continue };
+            // A kernel says a place in 32 bits to what comes next.
+            let is_said = next.is_none() || self.size_of(&Table::Made(self.placed[*rank].gives.clone()), room, given)?.0 <= u32::MAX as u64 + 1;
+            let accepted = if is_said { self.values_of(*rank, *setting, room, given)? } else { None };
+            room.accepted.insert((*rank, *setting), accepted.ok_or(Stop::Unfit(*rank))?);
         }
-        Ok(None)
-    }
-
-    /// Whether what makes this part can do it for these sizes.
-    pub(super) fn serves(&self, part: &Part, room: &Room, given: &Given) -> Result<bool, Stop> {
-        let Does::Kernel { rank, setting, next } = &part.does else { return Ok(true) };
-        // A kernel says a place in 32 bits to what comes next.
-        let is_said = next.is_none() || self.size_of(&Table::Made(self.placed[*rank].gives.clone()), room, given)?.0 <= u32::MAX as u64 + 1;
-        Ok(is_said && self.values_of(*rank, *setting, room, given)?.is_some())
+        Ok(())
     }
 
     /// What the description of this kernel says for the sizes of this run. None when it cannot do them.
-    pub(super) fn values_of(&self, rank: usize, setting: u32, room: &Room, given: &Given) -> Result<Option<Accepted>, Stop> {
+    fn values_of(&self, rank: usize, setting: u32, room: &Room, given: &Given) -> Result<Option<Accepted>, Stop> {
         let (placed, used) = (&self.placed[rank], &self.used[rank]);
         let all = placed.sizes.iter().map(|&x| self.extent(x, room, given)).collect::<Result<Vec<u64>, Stop>>()?;
         let of = &used.kernel.known.of;

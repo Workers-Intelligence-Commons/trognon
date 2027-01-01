@@ -201,8 +201,9 @@ impl Sequential {
                 Err(Stop::Hardware(failure)) => return Err(Stop::Hardware(failure)),
                 Err(_) => break,
             }
-            if self.values_of(rank, setting, &x.room, &x.given)?.is_none() {
-                continue;
+            match self.accept(&items, &mut x.room, &x.given) {
+                Err(Stop::Unfit(_)) => continue,
+                found => found?,
             }
             let mut work = self.ready(&items).all;
             match self.prepare(&work) {
@@ -343,10 +344,7 @@ impl Sequential {
 
     /// The bytes that a plan needs, with room for what one part reads and never changes. None when a size has no answer.
     fn bytes_of(&mut self, plan: &mut Plan, x: &mut Try, all: &[Made]) -> Result<Option<u64>, Stop> {
-        let found = self.ask(&plan.asked, &mut x.room, &x.given).and_then(|_| match self.unfit(plan, &x.room, &x.given)? {
-            Some(rank) => Err(Stop::Unfit(rank)),
-            None => Ok(()),
-        });
+        let found = self.ask(&plan.asked, &mut x.room, &x.given).and_then(|_| self.accept(&plan.items, &mut x.room, &x.given));
         let found = found.and_then(|_| self.needed(plan, &mut x.room, &x.given, all));
         match found {
             Ok(needed) => {
@@ -621,17 +619,10 @@ impl Sequential {
         let addresses = items.iter().map(Item::address).collect();
         let new: Vec<Item> = items.iter().filter(|item| !x.items.contains_key(&item.address())).cloned().collect();
         let (_, asked) = self.sizes_of(&items, made.keys());
-        match self.ask(&asked, &mut x.room, &x.given) {
+        match self.ask(&asked, &mut x.room, &x.given).and_then(|_| self.accept(&items, &mut x.room, &x.given)) {
             Ok(()) => {}
             Err(Stop::Hardware(failure)) => return Err(Stop::Hardware(failure)),
             Err(_) => return Ok(None),
-        }
-        let is_unfit = |item: &Item| match item {
-            Item::Part(part) => self.serves(part, &x.room, &x.given).map(|x| !x),
-            Item::Steps(_) => Ok(false),
-        };
-        if items.iter().map(is_unfit).collect::<Result<Vec<bool>, Stop>>()?.contains(&true) {
-            return Ok(None);
         }
         let mut time: f64 = items.iter().filter_map(|item| x.items.get(&item.address())).sum();
         // Each run asks the hardware again for the sizes that only it can calculate.
@@ -752,9 +743,8 @@ impl Sequential {
             if let Does::Kernel { rank, setting, .. } = ready.part.does
                 && ready.part.of_kernel().contains(&table)
                 && let Some((_, size)) = self.used[rank].at_least.iter().find(|x| x.0 == table)
-                && let Some(accepted) = self.values_of(rank, setting, room, given)?
             {
-                filled = (accepted.values[size] as u32).to_le_bytes().repeat(2);
+                filled = (room.accepted.get(&(rank, setting)).ok_or(Stop::Unfit(rank))?.values[size] as u32).to_le_bytes().repeat(2);
             } else if let Table::Numbers(id) = table {
                 // The sizes of this part follow from these numbers, so it reads the same ones.
                 self.backend.write(memory, 0, &given.tables[&id])?;

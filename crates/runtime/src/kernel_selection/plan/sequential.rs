@@ -17,7 +17,7 @@ use crate::kernel_selection::plan::{
     places::{Life, places},
 };
 pub use crate::kernel_selection::plan::chosen::{Origin, To, Ways};
-use kernels::{Used, next_groups};
+use kernels::{Accepted, Used, next_groups};
 use rows::Rows;
 use std::{
     cell::RefCell,
@@ -171,6 +171,8 @@ struct Room {
     places: HashMap<Id, Vec<f64>>,
     /// The rows of the tables where they follow each other.
     rows: RefCell<HashMap<Id, Arc<Rows>>>,
+    /// What the kernels that serve said of these sizes. Only such a kernel can start.
+    accepted: HashMap<(usize, u32), Accepted>,
     /// Whether 32 bits are not enough for a size or a table.
     is_large: bool,
 }
@@ -893,9 +895,7 @@ impl Sequential {
 
     fn run_in(&mut self, plan: &mut Plan, room: &mut Room, given: &Given, all: &[Made], kept: &[(Id, Id)], is_strict: bool) -> Result<Vec<Vec<u8>>, Stop> {
         self.ask(&plan.asked, room, given)?;
-        if let Some(rank) = self.unfit(plan, room, given)? {
-            return Err(Stop::Unfit(rank));
-        }
+        self.accept(&plan.items, room, given)?;
         // A table that is wanted needs its sizes.
         for made in all.iter().filter(|_| is_strict) {
             for extent in parts::directions(&self.program, made) {
@@ -1151,7 +1151,7 @@ impl Sequential {
     /// How many threads of a code there are, or how many groups of a kernel and how many in each direction.
     fn size_of_work(&self, part: &Part, room: &Room, given: &Given) -> Result<(u64, Option<[u32; 3]>), Stop> {
         let Does::Kernel { rank, setting, .. } = part.does else { return Ok((self.count(&part.threads, room, given)?, None)) };
-        let groups = self.values_of(rank, setting, room, given)?.ok_or(Stop::Unfit(rank))?.groups;
+        let groups = room.accepted.get(&(rank, setting)).ok_or(Stop::Unfit(rank))?.groups;
         Ok((groups.iter().fold(1, |all, x| all.saturating_mul(*x as u64)), Some(groups)))
     }
 
