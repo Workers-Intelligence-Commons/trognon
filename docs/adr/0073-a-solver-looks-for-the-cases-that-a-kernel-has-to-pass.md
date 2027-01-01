@@ -4,7 +4,7 @@ Status: not yet followed, 2026-12-30.
 
 ## Decision
 
-A kernel is code that does a calculation on the hardware, with a description of what it calculates ([ADR 0072](0072-only-the-hardware-part-of-trognon-knows-how-a-kernel-runs.md)). Before the project gives out a kernel, a solver, which is a program that looks for a case where a statement is false, must show from the description, for every size that the kernel accepts, that the calculation reads nothing outside the tables and gives each number of the result exactly once.
+A kernel is code that does a calculation on the hardware, with a description of what it calculates ([ADR 0075](0075-the-description-of-a-kernel-says-what-it-needs-and-what-it-gives.md)). Before the project gives out a kernel, a solver, which is a program that looks for a case where a statement is false, must show from the description, for every size that the kernel accepts, that the calculation reads nothing outside the tables and gives each number of the result exactly once.
 
 The solver must also look for the cases where a mistake is likely, for example the smallest sizes, the last place of a table, and each side of a condition. The code of the kernel must run on its hardware with these cases, with random numbers, and with one number that changes while the others stay frozen, for each number that goes in. It must do so in every way that it can be started, and with sizes around the numbers that it is started with. Each time, it must give the results of the reference, within the limit of [ADR 0056](0056-the-error-of-the-hardware-says-how-precise-a-result-must-be.md).
 

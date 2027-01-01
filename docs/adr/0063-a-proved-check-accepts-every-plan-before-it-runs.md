@@ -16,4 +16,4 @@ The code that makes the plans can change freely, because it does not have to be 
 
 The check takes some time at the first preparation.
 
-The check says nothing about what the threads do inside a kernel, which is the code that calculates a part. The tests of kernels look at that ([ADR 0066](0066-kernels-are-tested-before-they-are-given-out.md)).
+The check says nothing about what the threads do inside a kernel, which is the code that calculates a part. The tests of kernels look at that ([ADR 0073](0073-a-solver-looks-for-the-cases-that-a-kernel-has-to-pass.md)).
