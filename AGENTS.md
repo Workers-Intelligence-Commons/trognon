@@ -24,16 +24,18 @@ The code in Rust is in `crates`, and the kernels are in `kernels`, with one fold
 
 1. `include` holds the C header, and `crates/runtime/src/public_api` the functions behind it.
 2. `crates/user_program` holds what the person wrote, as a tree.
-3. `crates/runtime/src/kernel_selection/ir` finds the parts that a kernel can do. It asks questions about kernels and never knows one by name.
-4. `crates/runtime/src/kernel_selection/assembler` answers these questions from the descriptions, and puts the pieces written by hand together.
-5. `crates/runtime/src/kernel_selection/plan` measures, chooses, checks and runs.
-6. `crates/runtime/src/hardware` talks to the driver of each kind of hardware, and holds the code of the base for it.
+3. `crates/runtime/src/kernel_selection` chooses the kernels. It decides and never acts, so it asks the hardware part for everything that it needs ([ADR 0074](docs/adr/0074-the-inside-of-trognon-decides-and-only-the-hardware-part-acts.md)). `life.rs` holds the states of a program and every passage from one to another, and `requests.rs` everything that can be asked.
+   - `kernel_descriptions` reads what each kernel says that it calculates.
+   - `matching` finds the parts of a program that a kernel can do. It never knows a kernel by name.
+   - `basic_operations` writes with the base what no kernel does.
+   - `fastest_plan` compares the plans, takes the fastest one and checks it.
+4. `crates/runtime/src/hardware` acts and decides nothing of what is calculated. It answers the requests, talks to the driver of each kind of hardware and holds the code of the base for it.
 
 `crates/reference` and `tests` judge the others. `crates/reference` can use `crates/user_program` and no other part of what it judges. The library calls it only to judge a kernel that software gives. `crates/checks` is what `scripts/verify` and `scripts/test` run, and `crates/packaging` makes and signs the archives that people download. The shortcuts are in a repository of their own, `trognon-helpers`, which uses only the C header.
 
 ## Never change a kernel to suit the rest
 
-When a kernel does not fit the description, the assembler or a check, correct the description, the assembler or the check. The code of a kernel changes only to make this kernel faster or right. The rest of Trognon knows a kernel by its description alone ([ADR 0061](docs/adr/0061-only-the-code-of-a-kernel-knows-the-code-of-a-kernel.md)).
+When a kernel does not fit its description, the rest of Trognon or a check, correct the description, the rest of Trognon or the check. The code of a kernel changes only to make this kernel faster or right. The rest of Trognon knows a kernel by its description alone ([ADR 0061](docs/adr/0061-only-the-code-of-a-kernel-knows-the-code-of-a-kernel.md)).
 
 To test a change outside `kernels`, look for the name of a kernel in it. If there is one, the change is wrong.
 

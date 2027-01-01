@@ -1,6 +1,6 @@
 //! The solver reads the descriptions of kernels, right and wrong, and speaks for every size (ADR 0073).
 
-use trognon::kernel_selection::assembler::description::Description;
+use trognon::kernel_selection::kernel_descriptions::Description;
 use trognon_tests::solver::solve;
 
 fn text(name: &str) -> String {

@@ -17,10 +17,11 @@ use std::{
     sync::atomic::{AtomicU64, Ordering::Relaxed},
     time::Duration,
 };
-use trognon::kernel_selection::plan::backend::{Backend, Failure};
+use trognon::hardware::backend::Backend;
+use trognon::kernel_selection::requests::Failure;
 use lent::Lent;
 use timed::alone;
-pub use trognon::kernel_selection::plan::cases::Random;
+pub use trognon::kernel_selection::fastest_plan::cases::Random;
 use trognon_user_program::Format;
 use trognon_reference::limit::{Error, Hardware, What};
 

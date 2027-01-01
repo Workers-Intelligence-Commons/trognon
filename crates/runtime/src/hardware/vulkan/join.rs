@@ -7,8 +7,8 @@
 
 use super::link::link;
 use std::{collections::HashMap, fs, io, path::Path};
-use crate::kernel_selection::assembler::{Code, Given, Line, Type, Var};
-use crate::kernel_selection::plan::backend::Failure;
+use crate::kernel_selection::basic_operations::{Code, Given, Line, Type, Var};
+use crate::kernel_selection::requests::Failure;
 
 /// The numbers of the instructions, from the specification of SPIR-V.
 mod op {
@@ -313,7 +313,7 @@ mod tests {
         io::Write,
         process::{Command, Stdio},
     };
-    use crate::kernel_selection::assembler::base::PIECES;
+    use crate::kernel_selection::basic_operations::base::PIECES;
 
     /// A driver can accept a wrong file and calculate something else, so the validator of Khronos reads one that
     /// holds every piece, with variables and with constants, inside loops and choices.

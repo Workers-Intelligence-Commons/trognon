@@ -8,13 +8,11 @@ use std::{
     sync::{Arc, atomic::{AtomicU64, Ordering::Relaxed}},
     time::Duration,
 };
-use trognon::kernel_selection::{
-    assembler::Code,
-    plan::{
-        backend::{Backend, Done, Failure, Kernel, Launch, Memory, Prepared},
-        sequential::{Given, Sequential, Stop},
-    },
-};
+use trognon::kernel_selection::basic_operations::Code;
+use trognon::hardware::backend::{Backend, Done, Kernel};
+use trognon::kernel_selection::requests::{Failure, Launch, Memory, Prepared};
+use trognon::kernel_selection::fastest_plan::planner::{Given, Stop};
+use trognon::hardware::run::Sequential;
 use trognon_user_program::{Format, Id, Program, Set, Two, Writing};
 use trognon_tests::{LONGEST, bytes, processor::Processor};
 

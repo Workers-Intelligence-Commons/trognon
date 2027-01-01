@@ -2,7 +2,8 @@
 //! known in advance and are whole numbers, which the hardware calculates exactly, so nothing here needs the reference.
 
 use std::collections::HashMap;
-use trognon::kernel_selection::plan::sequential::{Given, Sequential};
+use trognon::kernel_selection::fastest_plan::planner::Given;
+use trognon::hardware::run::Sequential;
 use trognon_user_program::{Id, Program, Two, Writing};
 use trognon_tests::{author::numbers, machines, say, timed::Timed};
 

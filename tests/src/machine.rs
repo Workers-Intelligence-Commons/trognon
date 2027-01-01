@@ -5,12 +5,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
 };
-use trognon::kernel_selection::assembler::description::{
-    Description, Values, Way,
-    how::{Block, Do, How, Kind, Math, Memory, Step, Value, Where},
-    value,
-    words::Word,
-};
+use trognon::kernel_selection::kernel_descriptions::{Description, Values, Way, value};
+use trognon::kernel_selection::kernel_descriptions::how::{Block, Do, How, Kind, Math, Memory, Step, Value, Where};
+use trognon::kernel_selection::kernel_descriptions::words::Word;
 use trognon_user_program::{Format, Set};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

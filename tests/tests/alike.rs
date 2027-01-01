@@ -2,11 +2,10 @@
 //! each code is known.
 
 use std::{borrow::Cow, collections::{HashMap, HashSet}, sync::Arc};
-use trognon::kernel_selection::assembler::parts::Origin;
-use trognon::kernel_selection::plan::{
-    kernels::Compiled,
-    sequential::{Sequential, Ways},
-};
+use trognon::kernel_selection::basic_operations::parts::Origin;
+use trognon::kernel_selection::fastest_plan::kernels::Compiled;
+use trognon::hardware::run::Sequential;
+use trognon::kernel_selection::fastest_plan::planner::Ways;
 use trognon_user_program::{Id, Program, Step};
 use trognon_tests::{LONGEST, invented::{Invented, largest}, products::product, shared_out};
 

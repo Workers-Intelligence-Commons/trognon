@@ -10,12 +10,11 @@ use std::{
     ptr::{null, null_mut},
     time::Duration,
 };
-use crate::kernel_selection::assembler::Code;
-use crate::kernel_selection::plan::{
-    backend::{Backend, Done, Failure, Kernel, Launch, Memory, Outside, Prepared, Threads},
-    fingerprint::fingerprint,
-    screen::longest,
-};
+use crate::kernel_selection::basic_operations::Code;
+use crate::hardware::backend::{Backend, Done, Kernel};
+use crate::kernel_selection::requests::{Failure, Launch, Memory, Outside, Prepared, Threads};
+use crate::kernel_selection::fastest_plan::fingerprint::fingerprint;
+use crate::hardware::screen::longest;
 
 type Result<T> = std::result::Result<T, Failure>;
 

@@ -2,13 +2,12 @@
 
 use crate::public_api::{device::share, hardware::Kind};
 use std::{collections::HashMap, sync::Arc};
-use crate::kernel_selection::plan::{
-    backend::Failure,
-    cases::{ASKED, Case, Draw, Random, Work, candidates, case, encoded, limit, read_back, shown_values},
-    kernels::Compiled,
-    room::Counted,
-    sequential::{Given, Origin, Sequential, Stop, To},
-};
+use crate::kernel_selection::requests::Failure;
+use crate::kernel_selection::fastest_plan::cases::{ASKED, Case, Draw, Random, Work, candidates, case, encoded, limit, read_back, shown_values};
+use crate::kernel_selection::fastest_plan::kernels::Compiled;
+use crate::hardware::memory::Counted;
+use crate::kernel_selection::fastest_plan::planner::{Given, Origin, Stop, To};
+use crate::hardware::run::Sequential;
 use trognon_user_program::{Id, Program, Writing};
 use trognon_reference::{limit::near, run::{Patience, Reference}};
 

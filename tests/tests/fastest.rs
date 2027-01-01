@@ -2,11 +2,10 @@
 //! faster than the others, so that what changes between two measures of one plan cannot hide it.
 
 use std::{collections::HashMap, time::Duration};
-use trognon::kernel_selection::plan::{
-    backend::Backend,
-    sequential::{Given, Sequential, Ways},
-};
-use trognon::kernel_selection::assembler::parts::Origin;
+use trognon::hardware::backend::Backend;
+use trognon::kernel_selection::fastest_plan::planner::{Given, Ways};
+use trognon::hardware::run::Sequential;
+use trognon::kernel_selection::basic_operations::parts::Origin;
 use trognon_user_program::{Id, One, Program, Two, Writing};
 use trognon_tests::{machines, say, timed::{Times, Timed}};
 

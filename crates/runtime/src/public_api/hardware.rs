@@ -1,7 +1,8 @@
 //! The kinds of hardware that this library was built for.
 
 use std::{io, path::Path};
-use crate::kernel_selection::plan::backend::{Backend, Failure};
+use crate::hardware::backend::Backend;
+use crate::kernel_selection::requests::Failure;
 use trognon_user_program::Format;
 use trognon_reference::limit::{Error, Hardware, What};
 

@@ -1,10 +1,9 @@
 //! What Trognon takes on the hardware stays under the limit, and the results do not depend on it (ADR 0054, ADR 0062).
 
 use std::{collections::HashMap, sync::Arc};
-use trognon::kernel_selection::plan::{
-    room::{Counted, Share},
-    sequential::{Given, Sequential, Stop},
-};
+use trognon::hardware::memory::{Counted, Share};
+use trognon::kernel_selection::fastest_plan::planner::{Given, Stop};
+use trognon::hardware::run::Sequential;
 use trognon_user_program::{Format, Id, One, Program, Set, Two, Writing};
 use trognon_reference::run::Reference;
 use trognon_tests::{LONGEST, Random, author::PATIENCE, bytes, machines, say};

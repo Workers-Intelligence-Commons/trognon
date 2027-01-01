@@ -5,25 +5,25 @@ use super::built::copy;
 use crate::{Outcome, project::Project};
 use std::{fs, process::Command};
 
-const STATES: &str = "crates/runtime/src/kernel_selection/plan/sequential/life.rs";
+const STATES: &str = "crates/runtime/src/kernel_selection/life.rs";
 
 /// A passage that must not exist, its code, and why the compiler refuses it.
 const FORBIDDEN: &[(&str, &str, &str)] = &[
     ("Search runs", "fn forbidden(x: Search, found: Found) { let _ = x.run(found); }", NO_PASSAGE),
-    ("Search measures", "fn forbidden(x: Search) { let _ = x.measure(); }", NO_PASSAGE),
-    ("Fusion measures what it did not ask for", "fn forbidden(x: Fusion) { let _ = x.measure(); }", NO_PASSAGE),
+    ("Search measures", "fn forbidden(x: Search, on: &mut dyn Answers) { let _ = x.measure(on); }", NO_PASSAGE),
+    ("Fusion measures what it did not ask for", "fn forbidden(x: Fusion, on: &mut dyn Answers) { let _ = x.measure(on); }", NO_PASSAGE),
     ("Fusion runs", "fn forbidden(x: Fusion, found: Found) { let _ = x.run(found); }", NO_PASSAGE),
     ("Measure goes on without an answer", "fn forbidden(x: Measure) { let _ = x.next(); }", NO_PASSAGE),
     ("Measure runs", "fn forbidden(x: Measure, found: Found) { let _ = x.run(found); }", NO_PASSAGE),
-    ("Ready measures", "fn forbidden(x: Ready) { let _ = x.measure(); }", NO_PASSAGE),
-    ("Ready looks for kernels again", "fn forbidden(x: Ready) { let _ = x.with(&[]); }", NO_PASSAGE),
-    ("Running chooses again before its end", "fn forbidden(x: Running, from: From<'static>) { let _ = x.fuse(from); }", NO_PASSAGE),
-    ("Unusable chooses", "fn forbidden(x: Unusable, from: From<'static>) { let _ = x.fuse(from); }", NO_PASSAGE),
+    ("Ready measures", "fn forbidden(x: Ready, on: &mut dyn Answers) { let _ = x.measure(on); }", NO_PASSAGE),
+    ("Ready looks for kernels again", "fn forbidden(x: Ready, on: &mut dyn Answers) { let _ = x.with(&[], on); }", NO_PASSAGE),
+    ("Running chooses again before its end", "fn forbidden(x: Running, from: Start<'static>) { let _ = x.fuse(from); }", NO_PASSAGE),
+    ("Unusable chooses", "fn forbidden(x: Unusable, from: Start<'static>) { let _ = x.fuse(from); }", NO_PASSAGE),
     ("Unusable runs", "fn forbidden(x: Unusable, found: Found) { let _ = x.run(found); }", NO_PASSAGE),
     ("Ready runs twice at once", "fn forbidden(x: Ready, a: Found, b: Found) { let _ = (x.run(a), x.run(b)); }", LEFT),
     ("Fusion goes on twice", "fn forbidden(x: Fusion) { let _ = (x.next(), x.next()); }", LEFT),
     ("Ready runs without a plan", "fn forbidden(x: Ready) { let _ = x.run(); }", "error[E0061]"),
-    ("a plan runs without the check", "fn forbidden(x: super::layout::Layout) -> super::layout::Checked { super::layout::Checked(x) }", "error[E0603]"),
+    ("a plan is made without the check", "fn forbidden(x: crate::kernel_selection::fastest_plan::planner::Planned) { let _ = crate::kernel_selection::fastest_plan::planner::Planned { ..x }; }", "error[E0451]"),
 ];
 const NO_PASSAGE: &str = "error[E0599]";
 /// The program left this state.

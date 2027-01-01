@@ -61,7 +61,7 @@ pub const LIST: &[Check] = &[
     test("0057", "NVFP4 and rounding are written as maths", How::Tests(&["tests/written_programs::nvfp4_product", "tests/written_programs::rounding_to_8_bits", "tests/written_programs::rounding_to_4_bits"])),
     test("0058", "every basic operation is right", How::Tests(&["tests/base::"])),
     test("0058", "every program is right with the basic operations alone", How::Tests(&["tests/programs::", "tests/random_programs::every_program", "tests/written_programs::"])),
-    verify("0060", "equal writings are found, and others are not", How::Tests(&["crates/runtime::kernel_selection::ir::", "tests/recognized::"])),
+    verify("0060", "equal writings are found, and others are not", How::Tests(&["crates/runtime::kernel_selection::matching::", "tests/recognized::"])),
     test("0060", "a kernel gives the right results wherever it is found", How::Tests(&["tests/placed::"])),
     verify("0061", "only two places open the code of a kernel", How::Rule(files::only_two_places_open_the_code_of_a_kernel)),
     verify("0061", "each part of the library uses only the parts it can", How::Rule(files::each_part_uses_only_some_others)),
@@ -75,7 +75,7 @@ pub const LIST: &[Check] = &[
     test("0063", "after a refused plan, the result is right", How::Tests(&["tests/random_programs::every_program"])),
     test("0063", "parts that do not need each other run together, and only they do", How::Tests(&["tests/together::"])),
     test("0064", "programs that are absurdly long are right, and no piece is longer than the limit", How::Tests(&["tests/long::"])),
-    verify("0064", "the limit comes from the machine", How::Tests(&["crates/runtime::kernel_selection::plan::screen::"])),
+    verify("0064", "the limit comes from the machine", How::Tests(&["crates/runtime::hardware::screen::"])),
     verify("0065", "the proofs take nothing new for true", How::Rule(proofs::nothing_more_is_assumed)),
     verify("0065", "the reference gives known values", How::Tests(&["crates/reference/numbers::", "crates/reference/special::", "crates/reference/programs::"])),
     verify("0065", "a mistake in what is proved is seen by the proof", How::Rule(mistakes::the_proof_sees_each_mistake)),
@@ -90,6 +90,7 @@ pub const LIST: &[Check] = &[
     verify("0073", "both parts of a description agree, and the solver speaks for every size", How::Tests(&["tests/descriptions::", "tests/solved::"])),
     test("0073", "every kernel passes its tests, and mistakes are refused", How::Tests(&["tests/kernels::"])),
     verify("0074", "a run is always in a state that has a name, whatever the hardware answers", How::Tests(&["tests/states::"])),
+    verify("0074", "what decides does not act by itself", How::Rule(files::what_decides_does_not_act)),
     verify("0074", "a passage that is not written does not compile", How::Rule(passages::the_others_do_not_compile)),
 ];
 

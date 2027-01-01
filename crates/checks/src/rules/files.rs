@@ -116,16 +116,22 @@ pub fn the_reference_uses_only_the_program(project: &Project) -> Outcome {
 
 /// Each part of the library, and the others that it can use. All of them can use the program that the person wrote.
 const PARTS: &[(&str, &[&str])] = &[
-    ("kernel_selection::ir", &[]),
-    ("kernel_selection::assembler", &[]),
-    ("kernel_selection::plan", &["kernel_selection::ir", "kernel_selection::assembler"]),
-    ("hardware::cuda", &["kernel_selection::assembler", "kernel_selection::plan"]),
-    ("hardware::vulkan", &["kernel_selection::assembler", "kernel_selection::plan"]),
+    ("kernel_selection::matching", &[]),
+    ("kernel_selection::kernel_descriptions", &[]),
+    ("kernel_selection::basic_operations", &[]),
+    ("kernel_selection::fastest_plan", &["kernel_selection::matching", "kernel_selection::kernel_descriptions", "kernel_selection::basic_operations", "kernel_selection::requests"]),
+    ("kernel_selection::requests", &["kernel_selection::basic_operations", "kernel_selection::fastest_plan"]),
+    ("kernel_selection::life", &["kernel_selection::fastest_plan", "kernel_selection::requests"]),
+    ("hardware::cuda", KIND),
+    ("hardware::vulkan", KIND),
+    ("hardware", &["kernel_selection::basic_operations", "kernel_selection::fastest_plan", "kernel_selection::life", "kernel_selection::requests"]),
     // A kernel that the software gives is compared with the basic operations, and the reference says how far apart both can be.
-    ("public_api::compare", &["public_api", "kernel_selection::plan", "trognon_reference"]),
-    ("public_api::hardware", &["kernel_selection::plan", "hardware", "trognon_reference"]),
-    ("public_api", &["kernel_selection::assembler", "kernel_selection::plan", "hardware"]),
+    ("public_api::compare", &["public_api", "kernel_selection::fastest_plan", "kernel_selection::requests", "hardware", "trognon_reference"]),
+    ("public_api::hardware", &["kernel_selection::requests", "hardware", "trognon_reference"]),
+    ("public_api", &["kernel_selection::basic_operations", "kernel_selection::fastest_plan", "kernel_selection::requests", "hardware"]),
 ];
+/// What one kind of hardware can use. It knows no other kind.
+const KIND: &[&str] = &["kernel_selection::basic_operations", "kernel_selection::fastest_plan::fingerprint", "kernel_selection::requests", "hardware::backend", "hardware::screen"];
 
 /// The lines of a file that use a part of the library that this one cannot, or that hide which part they use.
 fn uses_too_much(part: &str, can: &[&str], text: &str) -> Vec<usize> {
@@ -150,7 +156,7 @@ pub fn each_part_uses_only_some_others(project: &Project) -> Outcome {
         let path = file[FROM.len()..].trim_end_matches(".rs").replace('/', "::");
         let Some((part, can)) = PARTS.iter().find(|x| path.strip_prefix(x.0).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))) else {
             // These only name the parts.
-            if !["lib", "kernel_selection::mod", "hardware::mod"].contains(&&*path) {
+            if !["lib", "kernel_selection::mod"].contains(&&*path) {
                 faults.push(format!("{file} is in no part of the library that crates/checks/src/rules/files.rs knows"));
             }
             continue;
@@ -158,6 +164,24 @@ pub fn each_part_uses_only_some_others(project: &Project) -> Outcome {
         faults.extend(uses_too_much(part, can, &project.text(file).unwrap_or_default()).iter().map(|k| format!("{file}:{k} uses a part of the library that {part} cannot use, or does not name it from `crate`")));
     }
     Outcome::of(faults)
+}
+
+/// What decides never looks at the files, the clock or the system by itself: it asks the hardware part.
+pub fn what_decides_does_not_act(project: &Project) -> Outcome {
+    let mut faults = vec![];
+    for file in project.under(&["crates/runtime/src/kernel_selection/"]).filter(|x| x.ends_with(".rs")) {
+        let text = project.text(file).unwrap_or_default();
+        let all = text.lines().enumerate().filter(|x| acts(x.1.split("//").next().unwrap()));
+        faults.extend(all.map(|(k, line)| format!("{file}:{} acts by itself, and only the hardware part can: {}", k + 1, line.trim())));
+    }
+    Outcome::of(faults)
+}
+fn acts(code: &str) -> bool {
+    // What is between quotes is only text, and `env!` is read when the library is built.
+    let outside: Vec<&str> = code.split('"').step_by(2).collect();
+    let outside = outside.join(" ").replace("env!", "");
+    let mut words = outside.split(|c: char| !c.is_alphanumeric() && c != '_');
+    words.any(|x| ["fs", "env", "process", "net", "spawn", "sleep", "Instant", "SystemTime", "unsafe", "extern", "print", "println", "eprint", "eprintln"].contains(&x))
 }
 
 /// How far a number of the hardware can be from the right one comes from the reference (ADR 0056).
@@ -179,32 +203,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_acts_is_seen() {
+        for line in ["use std::{fs, path::Path};", "let now = Instant::now();", "println!(\"a plan\");", "std::thread::sleep(time);", "unsafe { ask() }"] {
+            assert!(acts(line), "{line}");
+        }
+        for line in ["let thread = Given::Var(w.thread);", "let why = \"the process fs env\";", "let version = env!(\"CARGO_PKG_VERSION\");"] {
+            assert!(!acts(line), "{line}");
+        }
+    }
+
+    #[test]
     fn a_part_that_uses_too_much_is_seen() {
         let seen = |part: &str, line: &str| {
             let (part, can) = PARTS.iter().find(|x| x.0 == part).unwrap();
             uses_too_much(part, can, line) == [1]
         };
         for (part, line) in [
-            ("kernel_selection::ir", "use crate::hardware::cuda::Device;"),
-            ("kernel_selection::ir", "let x = crate::kernel_selection::assembler::Code::default();"),
-            ("kernel_selection::ir", "use crate::{kernel_selection::ir::graph, hardware};"),
-            ("kernel_selection::ir", "use super::super::assembler::Code;"),
-            ("kernel_selection::plan", "use trognon_reference::limit::Error;"),
-            ("kernel_selection::plan", "pub(crate) fn a() { crate::public_api::log::say() }"),
+            ("kernel_selection::matching", "use crate::hardware::cuda::Device;"),
+            ("kernel_selection::matching", "let x = crate::kernel_selection::basic_operations::Code::default();"),
+            ("kernel_selection::matching", "use crate::{kernel_selection::matching::graph, hardware};"),
+            ("kernel_selection::matching", "use super::super::basic_operations::Code;"),
+            ("kernel_selection::fastest_plan", "use trognon_reference::limit::Error;"),
+            ("kernel_selection::fastest_plan", "pub(crate) fn a() { crate::public_api::log::say() }"),
+            ("kernel_selection::fastest_plan", "use crate::hardware::backend::Backend;"),
+            ("kernel_selection::life", "use crate::hardware::run::Sequential;"),
             ("hardware::cuda", "use crate::hardware::vulkan::Device;"),
             ("hardware::cuda", "use crate::kernel_selection::planner::x;"),
-            ("public_api", "use crate::kernel_selection::ir::graph;"),
+            ("public_api", "use crate::kernel_selection::matching::graph;"),
             ("public_api", "use trognon_reference::run::Reference;"),
             ("hardware::cuda", "use trognon_reference::limit::Error;"),
         ] {
             assert!(seen(part, line), "{part}: {line}");
         }
         for (part, line) in [
-            ("kernel_selection::ir", "use crate::kernel_selection::ir::{graph, maths}; // not crate::hardware"),
-            ("kernel_selection::ir", "use trognon_user_program::Id;"),
-            ("kernel_selection::plan", "use crate::kernel_selection::assembler::Code;"),
-            ("kernel_selection::plan", "use super::sequential::Plan;"),
-            ("hardware::cuda", "use crate::kernel_selection::plan::backend::Backend;"),
+            ("kernel_selection::matching", "use crate::kernel_selection::matching::{graph, maths}; // not crate::hardware"),
+            ("kernel_selection::matching", "use trognon_user_program::Id;"),
+            ("kernel_selection::fastest_plan", "use crate::kernel_selection::basic_operations::Code;"),
+            ("kernel_selection::fastest_plan", "use super::planner::Planner;"),
+            ("hardware::cuda", "use crate::hardware::backend::Backend;"),
             ("public_api::hardware", "crate::hardware::$kind::error(what, trognon_reference::limit::What::Round)"),
         ] {
             assert!(!seen(part, line), "{part}: {line}");

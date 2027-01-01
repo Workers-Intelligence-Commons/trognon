@@ -13,7 +13,7 @@ use std::{
     path::Path,
     sync::{Arc, LazyLock, Mutex, MutexGuard},
 };
-use crate::kernel_selection::plan::kernels::Compiled;
+use crate::kernel_selection::fastest_plan::kernels::Compiled;
 
 /// Each kernel, with the name of the kind of hardware that it is for.
 type All = Vec<(&'static str, Arc<Compiled>)>;

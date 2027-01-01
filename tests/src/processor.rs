@@ -4,8 +4,9 @@
 //! Only the places are looked at, so real numbers of 16 bits or less are read as 0. It has no kernels.
 
 use std::{collections::HashMap, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant}};
-use trognon::kernel_selection::assembler::{Code, Given, Line, Type};
-use trognon::kernel_selection::plan::backend::{Backend, Done, Failure, Kernel, Launch, Memory, Outside, Prepared, Threads};
+use trognon::kernel_selection::basic_operations::{Code, Given, Line, Type};
+use trognon::hardware::backend::{Backend, Done, Kernel};
+use trognon::kernel_selection::requests::{Failure, Launch, Memory, Outside, Prepared, Threads};
 
 /// What was read or written outside of its memory.
 pub type Wrong = Arc<Mutex<Vec<String>>>;

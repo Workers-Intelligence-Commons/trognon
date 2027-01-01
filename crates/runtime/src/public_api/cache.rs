@@ -5,7 +5,7 @@ use std::{
     ffi::{CStr, c_char},
     sync::{Arc, LazyLock},
 };
-use crate::kernel_selection::plan::cache::Cache;
+use crate::hardware::remembered_choices::Cache;
 
 /// One file for all the programs.
 static CACHE: LazyLock<Arc<Cache>> = LazyLock::new(|| Arc::new(Cache::new(|why| log::say(log::WARNING, || why))));

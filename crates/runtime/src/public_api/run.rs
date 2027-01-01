@@ -19,12 +19,11 @@ use std::{
     },
     thread,
 };
-use crate::kernel_selection::assembler::parts::{Store, store};
-use crate::kernel_selection::plan::{
-    backend::Failure,
-    room::Counted,
-    sequential::{Given, Sequential, Stop},
-};
+use crate::kernel_selection::basic_operations::parts::{Store, store};
+use crate::kernel_selection::requests::Failure;
+use crate::hardware::memory::Counted;
+use crate::kernel_selection::fastest_plan::planner::{Given, Stop};
+use crate::hardware::run::Sequential;
 use trognon_user_program::{Format, Id, Kind, Place, Program as Done, Set, Step};
 
 type Callback = extern "C" fn(Error, *mut c_void);
@@ -379,8 +378,9 @@ pub unsafe extern "C" fn trognon_free_run(run: *mut Run) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel_selection::assembler::Code;
-    use crate::kernel_selection::plan::backend::{Backend, Done, Failure, Kernel, Launch, Memory, Prepared};
+    use crate::kernel_selection::basic_operations::Code;
+    use crate::hardware::backend::{Backend, Done, Kernel};
+    use crate::kernel_selection::requests::{Failure, Launch, Memory, Prepared};
     use std::{ffi::CStr, sync::mpsc, time::Duration};
     use trognon_user_program::Writing;
 

@@ -2,9 +2,10 @@
 //! hardware here, because it can look at each address.
 
 use std::{collections::HashMap, sync::{Arc, atomic::{AtomicU64, Ordering}}, time::Duration};
-use trognon::kernel_selection::assembler::base::PIECES;
-use trognon::kernel_selection::plan::sequential::{Given, Sequential, Stop};
-use trognon::kernel_selection::assembler::parts::Origin;
+use trognon::kernel_selection::basic_operations::base::PIECES;
+use trognon::kernel_selection::fastest_plan::planner::{Given, Stop};
+use trognon::hardware::run::Sequential;
+use trognon::kernel_selection::basic_operations::parts::Origin;
 use trognon_user_program::{Id, Inside, Kind, One, Program, Range, Set, Step, Two, Writing};
 use trognon_tests::{
     Random,

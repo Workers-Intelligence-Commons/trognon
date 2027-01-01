@@ -9,14 +9,14 @@ use crate::{
     solver::solve,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use trognon::kernel_selection::assembler::{Code, Given, Line, Type};
-use trognon::kernel_selection::assembler::description::{Description, Values, What, Way, how::How, value};
-use trognon::kernel_selection::plan::{
-    backend::{After, Backend, Failure as Refusal, Kernel, Launch, Memory, Prepared, Threads},
-    cases::{Draw, LONG, WHOLE, Work, candidates, case, encoded, limit, read_back, shown_values},
-    kernels::settings,
-};
-pub use trognon::kernel_selection::plan::cases::{Case, Tables};
+use trognon::kernel_selection::basic_operations::{Code, Given, Line, Type};
+use trognon::kernel_selection::kernel_descriptions::{Description, Values, What, Way, value};
+use trognon::kernel_selection::kernel_descriptions::how::How;
+use trognon::kernel_selection::requests::{After, Failure as Refusal, Launch, Memory, Prepared, Threads};
+use trognon::hardware::backend::{Backend, Kernel};
+use trognon::kernel_selection::fastest_plan::cases::{Draw, LONG, WHOLE, Work, candidates, case, encoded, limit, read_back, shown_values};
+use trognon::kernel_selection::fastest_plan::kernels::settings;
+pub use trognon::kernel_selection::fastest_plan::cases::{Case, Tables};
 use trognon_user_program::{Format, Id, Set};
 use trognon_reference::{
     limit::{Error, Hardware, What as Operation},

@@ -10,7 +10,7 @@ mod vulkan;
 
 use std::{env, fs, path::Path, process::Command};
 
-#[path = "../src/kernel_selection/plan/fingerprint.rs"]
+#[path = "../src/kernel_selection/fastest_plan/fingerprint.rs"]
 mod fingerprint;
 
 fn read(path: &Path, all: &mut Vec<Vec<u8>>) {

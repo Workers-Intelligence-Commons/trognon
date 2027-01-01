@@ -1,13 +1,11 @@
 //! The check accepts the plans that Trognon makes, and refuses those with a deliberate mistake (ADR 0063).
 
 use std::{cell::RefCell, collections::HashMap};
-use trognon::kernel_selection::assembler::{Given, Line, Var};
-use trognon::kernel_selection::assembler::long::cuts;
-use trognon::kernel_selection::assembler::parts::{Does, Item, Origin, Origins, Made, Part, Parts, Table, To, Written};
-use trognon::kernel_selection::plan::{
-    check::{Moment, Table as Place, accepts},
-    moments::Moments,
-};
+use trognon::kernel_selection::basic_operations::{Given, Line, Var};
+use trognon::kernel_selection::basic_operations::long::cuts;
+use trognon::kernel_selection::basic_operations::parts::{Does, Item, Origin, Origins, Made, Part, Parts, Table, Written, To};
+use trognon::kernel_selection::fastest_plan::check::{Moment, Table as Place, accepts};
+use trognon::kernel_selection::fastest_plan::moments::Moments;
 use trognon_user_program::{Inside, Format, One, Range, Set, Two, Writing};
 use trognon_tests::{
     Random,

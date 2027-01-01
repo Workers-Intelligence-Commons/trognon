@@ -1,8 +1,8 @@
 //! Writes programs at random, with every form that a person can write.
 
 use crate::Random;
-use trognon::kernel_selection::assembler::parts::{Store, store};
-pub use trognon::kernel_selection::plan::cases::{decoded, given};
+use trognon::kernel_selection::basic_operations::parts::{Store, store};
+pub use trognon::kernel_selection::fastest_plan::cases::{decoded, given};
 use trognon_user_program::{Format, Id, One, Program, Set, Two, Writing};
 use trognon_reference::{run::Patience, value::Around};
 

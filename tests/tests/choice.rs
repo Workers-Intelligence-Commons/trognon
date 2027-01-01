@@ -2,12 +2,11 @@
 //! the time of every plan is known and does not change, and the right choice can be found by trying them all.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use trognon::kernel_selection::plan::{
-    cache::Cache,
-    room::{Counted, Share},
-    sequential::{Sequential, Stop, Ways},
-};
-use trognon::kernel_selection::assembler::parts::Origin;
+use trognon::hardware::remembered_choices::Cache;
+use trognon::hardware::memory::{Counted, Share};
+use trognon::hardware::run::Sequential;
+use trognon::kernel_selection::fastest_plan::planner::{Stop, Ways};
+use trognon::kernel_selection::basic_operations::parts::Origin;
 use trognon_user_program::{Id, Program, Step, Two, Writing};
 use trognon_tests::{LONGEST, author::{asked, written}, invented::{Invented, largest}, shared_out};
 

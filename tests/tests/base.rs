@@ -4,8 +4,9 @@ use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
 };
-use trognon::kernel_selection::assembler::{Code, Given, Line, Type, base};
-use trognon::kernel_selection::plan::backend::{Backend, Done, Failure, Kernel, Launch, Memory, Outside, Prepared, Threads};
+use trognon::kernel_selection::basic_operations::{Code, Given, Line, Type, base};
+use trognon::hardware::backend::{Backend, Done, Kernel};
+use trognon::kernel_selection::requests::{Failure, Launch, Memory, Outside, Prepared, Threads};
 use trognon_user_program::{Format, One, Set, Two, Writing};
 use trognon_reference::{
     limit::Hardware,

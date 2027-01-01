@@ -7,7 +7,7 @@
 //! there, and calling it makes the whole kernel slower.
 
 use std::{collections::HashMap, fmt::Write, fs, io, path::Path};
-use crate::kernel_selection::assembler::{Code, Given, Line, Type};
+use crate::kernel_selection::basic_operations::{Code, Given, Line, Type};
 
 /// What each launch gives, in the order of `LAUNCH` in `base.cu`.
 const LAUNCH: [(&str, u32); 5] = [("tables", 64), ("sizes", 64), ("mistake", 64), ("first", 64), ("how_many", 64)];

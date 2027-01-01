@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex},
 };
-use crate::kernel_selection::plan::room::Share;
+use crate::hardware::memory::Share;
 
 /// What Trognon takes on each graphics card, for all the programs.
 static SHARES: LazyLock<Mutex<HashMap<u32, Arc<Share>>>> = LazyLock::new(Mutex::default);

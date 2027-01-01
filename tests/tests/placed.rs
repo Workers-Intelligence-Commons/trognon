@@ -1,12 +1,11 @@
 //! A plan with a kernel gives the right results, wherever Trognon puts it and with each of its settings (ADR 0060, 0062).
 
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
-use trognon::kernel_selection::plan::{
-    backend::Failure,
-    kernels::Compiled,
-    sequential::{Given, Sequential, Stop},
-};
-use trognon::kernel_selection::assembler::parts::{Origin, To};
+use trognon::kernel_selection::requests::Failure;
+use trognon::kernel_selection::fastest_plan::kernels::Compiled;
+use trognon::kernel_selection::fastest_plan::planner::{Given, Stop};
+use trognon::hardware::run::Sequential;
+use trognon::kernel_selection::basic_operations::parts::{Origin, To};
 use trognon_user_program::{Format, Id, One, Program, Set, Step, Two, Writing};
 use trognon_reference::run::Reference;
 use trognon_tests::{
