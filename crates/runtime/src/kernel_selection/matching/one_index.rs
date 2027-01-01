@@ -1,7 +1,8 @@
-//! A sum over an index of sums over another one is one long sum.
+//! Two indices that follow each other can count as one.
 //!
 //! For k under m and i under n, the place k n + i takes each value under m n once. So one index p can stand for both: k is
-//! the quotient of p by n, i is what is left, and k n + i is p itself.
+//! the quotient of p by n, i is what is left, and k n + i is p itself. A sum of sums is then one long sum, and a table with
+//! many directions is a table of rows.
 
 use crate::kernel_selection::matching::graph::{Inside, Name, Op, Shape};
 use std::collections::HashMap;
@@ -24,6 +25,11 @@ impl Done {
             self.0.insert((args.as_ptr(), *op), (x.clone(), new));
         }
     }
+}
+
+/// The place of `inner` in the group `outer`, when each group has `each` places.
+pub fn place(outer: Shape, each: Shape, inner: Shape) -> Shape {
+    Shape::node(Two::Add, vec![Shape::node(Two::Multiply, vec![outer, each]), inner])
 }
 
 /// An index that stands for two others.

@@ -7,7 +7,7 @@ use trognon::kernel_selection::matching::guide::Guide;
 use trognon::kernel_selection::matching::place::{More, Placed, Search, Wanted};
 use trognon::kernel_selection::matching::rules::rules;
 use trognon::kernel_selection::fastest_plan::kernels::{Known, MOST};
-use trognon_user_program::{Format, Id, One, Program, Set, Step, Two, Writing};
+use trognon_user_program::{Format, Id, Kind, One, Program, Set, Step, Two, Writing};
 use trognon_reference::run::{Failure, Given, Reference};
 use trognon_tests::{
     Random,
@@ -99,65 +99,222 @@ fn judge(kernel: &Known, p: &Program, values: &[(Id, &[Id])], placed: &Placed) {
     }
 }
 
-/// The same program with one detail that is another one: an operation, the side of a number, an index or where a sum starts. None
-/// when this detail cannot change.
-fn changed(p: &Program, which: usize, random: &mut Random) -> Option<(Program, HashMap<Id, Id>)> {
+/// The same program, where `other` can write a step in another way: it is given what each step before became. None when the program
+/// is then wrong.
+fn copied(p: &Program, other: &mut dyn FnMut(&mut Writing, &HashMap<Id, Id>, Id) -> Option<Id>) -> Option<(Program, HashMap<Id, Id>)> {
     let mut w = Writing::new();
     let mut all: HashMap<Id, Id> = HashMap::new();
-    let limits: Vec<(Id, Id)> = p.ids().filter_map(|x| if let Step::Index { limit } = p.step(x) { Some((x, *limit)) } else { None }).collect();
-    let mut is_changed = false;
     for id in p.ids() {
-        let is_here = id.at() == which;
+        if let Step::Last { before } = p.step(id) {
+            let Step::Before { next: Some(next), .. } = p.step(*before) else { unreachable!("the program is right") };
+            w.next(all[before], all[next]);
+        }
+        let new = match (other(&mut w, &all, id), p.step(id)) {
+            (Some(new), _) => new,
+            (_, Step::Number(x)) => w.number(*x),
+            (_, Step::Given { set, sizes }) => w.given(*set, &sizes.iter().map(|x| all[x]).collect::<Vec<_>>()),
+            (_, Step::Index { limit }) => w.within(all[limit]),
+            (_, Step::Before { index, start, .. }) => w.before(all[index], all[start]),
+            (_, Step::Last { before }) => w.last(all[before]),
+            (_, Step::One(what, a)) => w.one(*what, all[a]),
+            (_, Step::Two(what, a, b)) => w.two(*what, all[a], all[b]),
+            (_, Step::If { condition, yes, no }) => w.choose(all[condition], all[yes], all[no]),
+            (_, Step::At { table, places }) => w.read(all[table], &places.iter().map(|x| all[x]).collect::<Vec<_>>()),
+            (_, Step::ForAll { value, indices }) => w.for_all(all[value], &indices.iter().map(|x| all[x]).collect::<Vec<_>>()),
+            _ => return None,
+        };
+        all.insert(id, new);
+    }
+    Some((w.end().ok()?, all))
+}
+
+/// The same program with one detail that is another one: an operation, the side of a number, an index or where a sum starts. None
+/// when this detail cannot change, and when the program loses an index or is then wrong, because it says nothing of the kernel.
+fn changed(p: &Program, which: usize, random: &mut Random) -> Option<(Program, HashMap<Id, Id>)> {
+    let indices: Vec<Id> = p.ids().filter(|x| matches!(p.step(*x), Step::Index { .. })).collect();
+    let mut is_changed = false;
+    let new = copied(p, &mut |w, all, id| {
+        if id.at() != which {
+            return None;
+        }
         let new = match p.step(id) {
-            Step::Number(x) if is_here && *x == 0.0 => w.number(1.0),
-            Step::Number(x) => w.number(*x),
-            Step::Given { set, sizes } => w.given(*set, &sizes.iter().map(|x| all[x]).collect::<Vec<_>>()),
-            Step::Index { limit } => w.within(all[limit]),
-            Step::Before { index, start, .. } => w.before(all[index], all[start]),
-            Step::Last { before } => {
-                let Step::Before { next: Some(next), .. } = p.step(*before) else { unreachable!("the program is right") };
-                w.next(all[before], all[next]);
-                w.last(all[before])
-            }
-            Step::One(what, a) => {
-                let what = if is_here { [One::Exp, One::Sin, One::Cos, One::Floor][random.below(4) as usize] } else { *what };
-                w.one(what, all[a])
-            }
-            Step::Two(what, a, b) if is_here => {
+            Step::Number(0.0) => w.number(1.0),
+            Step::One(_, a) => w.one([One::Exp, One::Sin, One::Cos, One::Floor][random.below(4) as usize], all[a]),
+            Step::Two(what, a, b) => {
                 let other = [Two::Add, Two::Subtract, Two::Multiply, Two::Less][random.below(4) as usize];
                 if random.below(2) == 0 { w.two(*what, all[b], all[a]) } else { w.two(other, all[a], all[b]) }
             }
-            Step::Two(what, a, b) => w.two(*what, all[a], all[b]),
-            Step::If { condition, yes, no } if is_here => w.choose(all[condition], all[no], all[yes]),
-            Step::If { condition, yes, no } => w.choose(all[condition], all[yes], all[no]),
+            Step::If { condition, yes, no } => w.choose(all[condition], all[no], all[yes]),
             Step::At { table, places } => {
                 let mut places: Vec<Id> = places.iter().map(|x| all[x]).collect();
-                if is_here {
-                    // An index that is already used where this number is, so that the program stays right.
-                    let known: Vec<Id> = limits.iter().filter(|x| p.known(id).free.contains(&x.0)).map(|x| all[&x.0]).collect();
-                    let (k, to) = (random.below(places.len() as u32) as usize, random.below(known.len().max(1) as u32) as usize);
-                    places[k] = *known.get(to)?;
-                }
+                // An index that is already used where this number is, so that the program stays right.
+                let known: Vec<Id> = indices.iter().filter(|x| p.known(id).free.contains(x)).map(|x| all[x]).collect();
+                let (k, to) = (random.below(places.len() as u32) as usize, random.below(known.len().max(1) as u32) as usize);
+                places[k] = *known.get(to)?;
                 w.read(all[table], &places)
             }
-            Step::ForAll { value, indices } => w.for_all(all[value], &indices.iter().map(|x| all[x]).collect::<Vec<_>>()),
             _ => return None,
         };
-        is_changed |= is_here && !matches!(p.step(id), Step::Given { .. } | Step::Index { .. } | Step::Before { .. } | Step::Last { .. } | Step::ForAll { .. }) && !matches!(p.step(id), Step::Number(x) if *x != 0.0);
-        all.insert(id, new);
+        is_changed = true;
+        Some(new)
+    });
+    new.filter(|_| is_changed)
+}
+
+/// The same program with these steps written in another equal way, which a law of the maths gives. None when one of them has no other
+/// way here.
+fn rewritten(p: &Program, which: &[usize], random: &mut Random) -> Option<(Program, HashMap<Id, Id>)> {
+    let mut left = which.len();
+    let new = copied(p, &mut |w, all, id| {
+        if !which.contains(&id.at()) || !matches!(p.known(id).kind, Kind::Real(_)) {
+            return None;
+        }
+        let way = random.below(4);
+        let new = match (p.step(id), way) {
+            (Step::Two(what @ (Two::Add | Two::Multiply), a, b), 0 | 1) => w.two(*what, all[b], all[a]),
+            (Step::Two(Two::Subtract, a, b), 0 | 1) => {
+                let less = w.number(-1.0);
+                let b = times(w, less, all[b]);
+                w.two(Two::Add, b, all[a])
+            }
+            (Step::Two(Two::Divide, a, b), 0 | 1) => {
+                let one = w.number(1.0);
+                let b = w.two(Two::Divide, one, all[b]);
+                times(w, b, all[a])
+            }
+            (Step::One(One::Exp, a), 0 | 1) => {
+                let Step::Two(what @ (Two::Add | Two::Subtract), x, y) = p.step(*a) else { return None };
+                let (x, y) = (w.one(One::Exp, all[x]), w.one(One::Exp, all[y]));
+                w.two(if *what == Two::Add { Two::Multiply } else { Two::Divide }, x, y)
+            }
+            (Step::Two(..) | Step::One(..) | Step::Last { .. } | Step::At { .. }, _) => {
+                let same = match p.step(id) {
+                    Step::Two(what, a, b) => w.two(*what, all[a], all[b]),
+                    Step::One(what, a) => w.one(*what, all[a]),
+                    Step::Last { before } => w.last(all[before]),
+                    Step::At { table, places } => w.read(all[table], &places.iter().map(|x| all[x]).collect::<Vec<_>>()),
+                    _ => unreachable!("it was just looked at"),
+                };
+                match way {
+                    0 | 2 => {
+                        let zero = w.number(0.0);
+                        w.two(Two::Add, same, zero)
+                    }
+                    // Twice, then half.
+                    _ => {
+                        let (two, half) = (w.number(2.0), w.number(0.5));
+                        let twice = times(w, two, same);
+                        times(w, twice, half)
+                    }
+                }
+            }
+            _ => return None,
+        };
+        left -= 1;
+        Some(new)
+    });
+    new.filter(|_| left == 0)
+}
+
+/// Programs that the kernels fit, with the kernel, the value and its indices.
+fn known_programs() -> Vec<(&'static str, Program, Id, [Id; 2])> {
+    let mut programs: Vec<_> = (0..PRODUCTS.len()).map(|way| product(way, [5.0, 5.0])).map(|(p, value, free)| ("matrix_product", p, value, free)).collect();
+    let ((p, value, free), (q, other, ends)) = (norm(|t, _| t), attention(false));
+    programs.extend([("rms_norm", p, value, free), ("attention", q, other, ends)]);
+    programs
+}
+
+/// Whoever writes the same maths in another way gets the same kernel. With several other ways at once, it can be missed, but only
+/// because the search stopped at its limit.
+#[test]
+fn a_program_rewritten_with_the_laws_finds_its_kernel() {
+    let programs = known_programs();
+    let ends = shared_out(0..240, |n| {
+        let (kernel, p, value, free) = &programs[n as usize % programs.len()];
+        let (kernel, mut random) = (known(kernel), Random(n + 5));
+        // A kernel can be equal to a part and need a table that nobody wrote.
+        let has_tables = fits(&kernel, p, *value, &free[..]) > 0;
+        loop {
+            let count = 1 + random.below(3);
+            let mut which: Vec<usize> = (0..count).map(|_| random.below(p.steps().len() as u32) as usize).collect();
+            which.sort_unstable();
+            which.dedup();
+            let Some((new, all)) = rewritten(p, &which, &mut random) else { continue };
+            let along = free.map(|x| all[&x]);
+            let (equal, placed) = fits_all(&kernel, &new, &[(all[value], &along)]);
+            if equal > 0 && (placed > 0 || !has_tables) {
+                return false;
+            }
+            let wanted = vec![Wanted { value: all[value], along: &along, has_any_order: false }];
+            let saw_all = Search::new(&new, wanted, &rules(), Guide::reach(&kernel.guides, MOST)).saw_all;
+            assert!(which.len() > 1 && !saw_all, "{} is not found with the steps {which:?} of the program {n} written in another way", kernel.of.kernel);
+            return true;
+        }
+    });
+    println!("{} of {} programs lose their kernel at the limit of the search", ends.iter().filter(|x| **x).count(), ends.len());
+}
+
+/// A law in one way is used from both sides: the kernel and the program can each have the writing that the other one has not.
+#[test]
+fn a_kernel_is_found_from_both_sides_of_a_law() {
+    type Way = fn(&mut Writing, Id, Id) -> Id;
+    let ways: [(&str, [Way; 2]); 4] = [
+        ("(exp (+ (x i) (z i)))", [
+            |w, x, z| {
+                let all = w.two(Two::Add, x, z);
+                w.one(One::Exp, all)
+            },
+            |w, x, z| {
+                let (x, z) = (w.one(One::Exp, x), w.one(One::Exp, z));
+                times(w, x, z)
+            },
+        ]),
+        ("(exp (- (x i) (z i)))", [
+            |w, x, z| {
+                let all = w.two(Two::Subtract, x, z);
+                w.one(One::Exp, all)
+            },
+            |w, x, z| {
+                let (x, z) = (w.one(One::Exp, x), w.one(One::Exp, z));
+                w.two(Two::Divide, x, z)
+            },
+        ]),
+        ("(- (x i) (z i))", [
+            |w, x, z| w.two(Two::Subtract, x, z),
+            |w, x, z| {
+                let less = w.number(-1.0);
+                let z = times(w, z, less);
+                w.two(Two::Add, z, x)
+            },
+        ]),
+        ("(/ (x i) (z i))", [
+            |w, x, z| w.two(Two::Divide, x, z),
+            |w, x, z| {
+                let one = w.number(1.0);
+                let z = w.two(Two::Divide, one, z);
+                times(w, z, x)
+            },
+        ]),
+    ];
+    for (maths, ways) in ways {
+        let text = format!("(kernel (sizes n) (take x real_32 n) (take z real_32 n) (give y real_32 (for (i n) {maths})))");
+        let kernel = Known::new(Description::read(&text, "one").unwrap()).unwrap();
+        for (k, way) in ways.iter().enumerate() {
+            let mut w = Writing::new();
+            let n = w.number(5.0);
+            let (x, z, i) = (w.given(REAL, &[n]), w.given(REAL, &[n]), w.within(n));
+            let (x, z) = (w.read(x, &[i]), w.read(z, &[i]));
+            let value = way(&mut w, x, z);
+            assert!(fits(&kernel, &end(w, value, &[i]), value, &[i]) > 0, "{maths}, written in the way {k}");
+        }
     }
-    is_changed.then_some(())?;
-    // A program that lost an index, or that is wrong, says nothing of the kernel.
-    Some((w.end().ok()?, all))
 }
 
 /// Whatever detail changes, a kernel takes the place of a part only when it gives the numbers of this part: the reference compares
 /// both each time.
 #[test]
 fn a_program_with_one_detail_changed_keeps_its_meaning() {
-    let mut programs: Vec<(&str, Program, Id, [Id; 2])> = (0..PRODUCTS.len()).map(|way| product(way, [5.0, 5.0])).map(|(p, value, free)| ("matrix_product", p, value, free)).collect();
-    let ((p, value, free), (q, other, ends)) = (norm(|t, _| t), attention(false));
-    programs.extend([("rms_norm", p, value, free), ("attention", q, other, ends)]);
+    let programs = known_programs();
     let all: Vec<(usize, usize)> = programs.iter().enumerate().flat_map(|(k, x)| (0..x.1.steps().len()).map(move |which| (k, which))).collect();
     let ends = shared_out(0..all.len() as u64, |n| {
         let (k, which) = all[n as usize];
@@ -602,6 +759,163 @@ fn a_kernel_whose_tables_have_different_lengths_is_found() {
     let (x, z) = (w.read(x, &[i]), w.read(z, &[i]));
     let value = w.two(Two::Subtract, x, z);
     assert!(fits(&kernel, &end(w, value, &[i]), value, &[i]) > 0);
+}
+
+/// The person can divide the index too, and the groups then do not have to be whole.
+#[test]
+fn a_program_that_divides_the_index_finds_the_kernel() {
+    let kernel = known("matrix_product");
+    let mut w = Writing::new();
+    let [rows, together, columns, groups, terms] = [7.0, 3.0, 2.0, 6.0, 5.0].map(|x| w.number(x));
+    let (a, b) = (w.given(REAL, &[rows, terms]), w.given(REAL, &[groups, terms]));
+    let (r, c, k) = (w.within(rows), w.within(columns), w.within(terms));
+    let part = w.two(Two::Divide, r, together);
+    let group = w.one(One::Floor, part);
+    let first = w.two(Two::Multiply, group, columns);
+    let row = w.two(Two::Add, first, c);
+    let value = sum(&mut w, k, |w| {
+        let (a, b) = (w.read(a, &[r, k]), w.read(b, &[row, k]));
+        times(w, a, b)
+    });
+    assert!(fits(&kernel, &end(w, value, &[r, c]), value, &[r, c]) > 0);
+}
+
+/// Each of these kernels shares something between the rows, and the program does not. The kernel does it all the same when one of
+/// its sizes is 1, or when two of them are equal.
+#[test]
+fn a_kernel_is_found_where_its_sizes_are_special() {
+    // The value of a program from i, j and k and from its tables.
+    type Maths = fn(&mut Writing, [Id; 3], &[Id]) -> Id;
+    /// A program has 4 rows i, 3 columns j and 5 terms k. `tables` and `along` say which of them each table and each value has.
+    struct Case {
+        kernel: &'static str,
+        tables: &'static [&'static [usize]],
+        along: &'static [&'static [usize]],
+        maths: Vec<Maths>,
+    }
+    let a_times_b_by_row: Maths = |w, [i, _, _], t| {
+        let (a, b) = (w.read(t[0], &[i]), w.read(t[1], &[i]));
+        times(w, a, b)
+    };
+    let a_times_b: Maths = |w, [i, j, _], t| {
+        let (a, b) = (w.read(t[0], &[i, j]), w.read(t[1], &[i, j]));
+        times(w, a, b)
+    };
+    let sum_of_a_times_b: Maths = |w, [i, _, k], t| sum(w, k, |w| {
+        let (a, b) = (w.read(t[0], &[i, k]), w.read(t[1], &[i, k]));
+        times(w, a, b)
+    });
+    let cases = [
+        // The width of what it reads is the stride.
+        Case {
+            kernel: "(sizes n c width stride long) (take f real_32 c width) (take x real_32 long) (give y real_32 (for (i n) (j c) (sum (k width) (* (f j k) (x (+ (* i stride) k))))))",
+            tables: &[&[1, 2], &[0, 2]],
+            along: &[&[0, 1]],
+            maths: vec![|w, [i, j, k], t| sum(w, k, |w| {
+                let (a, b) = (w.read(t[0], &[j, k]), w.read(t[1], &[i, k]));
+                times(w, a, b)
+            })],
+        },
+        // The index of a sum is divided.
+        Case {
+            kernel: "(sizes n m t g) (take a real_32 n m) (take b real_32 n g) (give y real_32 (for (i n) (sum (k m) (* (a i k) (b i (floor (/ k t)))))))",
+            tables: &[&[0, 2], &[0, 2]],
+            along: &[&[0]],
+            maths: vec![sum_of_a_times_b],
+        },
+        // Two indices are divided.
+        Case {
+            kernel: "(sizes n m t g h) (take a real_32 n m) (take b real_32 g h) (give y real_32 (for (i n) (j m) (* (a i j) (b (floor (/ i t)) (floor (/ j t))))))",
+            tables: &[&[0, 1], &[0, 1]],
+            along: &[&[0, 1]],
+            maths: vec![a_times_b],
+        },
+        // One index is divided by two sizes.
+        Case {
+            kernel: "(sizes n s t g h) (take a real_32 n) (take b real_32 g) (take c real_32 h) (give y real_32 (for (i n) (* (* (a i) (b (floor (/ i s)))) (c (floor (/ i t))))))",
+            tables: &[&[0], &[0], &[0]],
+            along: &[&[0]],
+            maths: vec![|w, [i, _, _], t| {
+                let two = w.number(2.0);
+                let part = w.two(Two::Divide, i, two);
+                let group = w.one(One::Floor, part);
+                let (a, b, c) = (w.read(t[0], &[i]), w.read(t[1], &[i]), w.read(t[2], &[group]));
+                let x = times(w, a, b);
+                times(w, x, c)
+            }],
+        },
+        // The index is also a number of the calculation.
+        Case {
+            kernel: "(sizes n t g) (take a real_32 n) (take b real_32 g) (give y real_32 (for (i n) (* (* (a i) (b (floor (/ i t)))) i)))",
+            tables: &[&[0], &[0]],
+            along: &[&[0]],
+            maths: vec![|w, [i, _, _], t| {
+                let (a, b) = (w.read(t[0], &[i]), w.read(t[1], &[i]));
+                let x = times(w, a, b);
+                times(w, x, i)
+            }],
+        },
+        // A condition looks at the index.
+        Case {
+            kernel: "(sizes n m t g) (take a real_32 n m) (take b real_32 g m) (give y real_32 (for (i n) (sum (k m) (if (< i k) 0 (* (a i k) (b (floor (/ i t)) k))))))",
+            tables: &[&[0, 2], &[0, 2]],
+            along: &[&[0]],
+            maths: vec![|w, [i, _, k], t| sum(w, k, |w| {
+                let (a, b) = (w.read(t[0], &[i, k]), w.read(t[1], &[i, k]));
+                let (x, is_after, zero) = (times(w, a, b), w.two(Two::Less, i, k), w.number(0.0));
+                w.choose(is_after, zero, x)
+            })],
+        },
+        // A place made of two indices is divided.
+        Case {
+            kernel: "(sizes n m t g) (take a real_32 n m) (take b real_32 g) (give y real_32 (for (i n) (j m) (* (a i j) (b (floor (/ (+ (* i m) j) t))))))",
+            tables: &[&[0, 1], &[0, 1]],
+            along: &[&[0, 1]],
+            maths: vec![a_times_b],
+        },
+        // How far the index goes is a number of the kernel.
+        Case {
+            kernel: "(sizes t g) (take a real_32 4) (take b real_32 g) (give y real_32 (for (i 4) (* (a i) (b (floor (/ i t))))))",
+            tables: &[&[0], &[0]],
+            along: &[&[0]],
+            maths: vec![a_times_b_by_row],
+        },
+        // Two indices say where a number of the result goes.
+        Case {
+            kernel: "(sizes n m t g) (take a real_32 m) (take b real_32 g m) (give y real_32 (for ((i n) (j m)) (* (a j) (b (floor (/ i t)) j))))",
+            tables: &[&[1], &[0, 1]],
+            along: &[&[0, 1]],
+            maths: vec![|w, [i, j, _], t| {
+                let (a, b) = (w.read(t[0], &[j]), w.read(t[1], &[i, j]));
+                times(w, a, b)
+            }],
+        },
+        // Each result divides its own index.
+        Case {
+            kernel: "(sizes n m t g h) (take a real_32 n) (take b real_32 g) (take c real_32 m) (take d real_32 h) (give y real_32 (for (i n) (* (a i) (b (floor (/ i t)))))) (give z real_32 (for (j m) (+ (c j) (d (floor (/ j t))))))",
+            tables: &[&[0], &[0], &[1], &[1]],
+            along: &[&[0], &[1]],
+            maths: vec![a_times_b_by_row, |w, [_, j, _], t| {
+                let (c, d) = (w.read(t[2], &[j]), w.read(t[3], &[j]));
+                w.two(Two::Add, c, d)
+            }],
+        },
+    ];
+    for Case { kernel: text, tables, along, maths } in cases {
+        let kernel = Known::new(Description::read(&format!("(kernel {text})"), "one").unwrap_or_else(|x| panic!("{text}: {x}"))).unwrap_or_else(|x| panic!("{text}: {x}"));
+        let mut w = Writing::new();
+        let sizes = [4.0, 3.0, 5.0].map(|x| w.number(x));
+        let tables: Vec<Id> = tables.iter().map(|x| w.given(REAL, &x.iter().map(|k| sizes[*k]).collect::<Vec<_>>())).collect();
+        let at = sizes.map(|x| w.within(x));
+        let along: Vec<Vec<Id>> = along.iter().map(|x| x.iter().map(|k| at[*k]).collect()).collect();
+        let values: Vec<Id> = maths.iter().map(|x| x(&mut w, at, &tables)).collect();
+        for (value, along) in values.iter().zip(&along) {
+            w.for_all(*value, along);
+        }
+        let program = w.end().unwrap_or_else(|x| panic!("{x:?}"));
+        let values: Vec<(Id, &[Id])> = values.into_iter().zip(along.iter().map(|x| &x[..])).collect();
+        assert!(fits_all(&kernel, &program, &values).1 > 0, "{text}");
+    }
 }
 
 /// The kernel takes the largest score away from all of them, and the person did not.

@@ -106,6 +106,8 @@ pub struct Rule {
     pub to: Shape,
     /// The hole does not depend on this index.
     pub without: Vec<(Name, Name)>,
+    /// Nothing turns the second writing back into the first one. Every program reaches the second one, and maybe not the first.
+    pub is_one_way: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -430,7 +432,7 @@ impl Graph {
     /// Every way to read a shape in a value.
     pub fn read(&mut self, shape: &Shape, x: &Use, found: &Found) -> Vec<Found> {
         let x = self.find(x);
-        let (op, bound, args) = match shape {
+        match shape {
             Shape::Hole { name, on } => {
                 let here: Vec<Slot> = on.iter().flatten().map(|x| found.names[x]).collect();
                 if on.is_some() && !x.slots.iter().all(|x| here.contains(&x.1)) {
@@ -446,16 +448,21 @@ impl Graph {
                 found.holes.insert(*name, (here, x));
                 return vec![found];
             }
-            Shape::Node { op, bound, args } => (op, bound, args),
-        };
-        let mut all = vec![];
+            Shape::Node { .. } => {}
+        }
         let Members { nodes, symmetries, .. } = self.classes[x.class].clone();
+        nodes.iter().flat_map(|node| self.read_node(shape, &x, node, &symmetries, found)).collect()
+    }
+    /// The same for one writing of this value.
+    fn read_node(&mut self, shape: &Shape, x: &Use, node: &Node, symmetries: &BTreeSet<Map>, found: &Found) -> Vec<Found> {
+        let Shape::Node { op, bound, args } = shape else { return vec![] };
         let is_op = |there: Op| match (*op, there) {
             (Op::Unknown(name), Op::Table(table)) => found.tables.get(&name).is_none_or(|x| *x == table),
             (here, there) => here == there,
         };
-        for node in nodes.iter().filter(|n| is_op(n.op) && n.args.len() == args.len() && n.bound.len() == bound.len()) {
-            for p in &symmetries {
+        let mut all = vec![];
+        if is_op(node.op) && node.args.len() == args.len() && node.bound.len() == bound.len() {
+            for p in symmetries {
                 let mut names: BTreeMap<Slot, Slot> = p.iter().filter_map(|&(s, t)| Some((s, get(&x.slots, t)?))).collect();
                 let mut next = self.next;
                 let node = Names(&mut names, || {
@@ -483,9 +490,26 @@ impl Graph {
         all
     }
 
-    /// The writing with the fewest operations. `names` gives the name of each index that the value depends on.
-    pub fn shortest(&self, x: &Use, names: &BTreeMap<Slot, Name>) -> Shape {
-        let mut best: BTreeMap<Class, (usize, &Node)> = BTreeMap::new();
+    /// Whether the holes of a match do not depend on what the rule forbids.
+    fn allows(&self, rule: &Rule, found: &Found) -> bool {
+        rule.without.iter().all(|(hole, name)| !self.indices(&found.holes[hole].1).contains(&found.names[name]))
+    }
+
+    /// The writing that every equal one is turned into: it has the fewest parts that a rule in one way replaces, then the fewest
+    /// operations. `names` gives the name of each index that the value depends on.
+    pub fn simplest(&mut self, x: &Use, names: &BTreeMap<Slot, Name>, rules: &[Rule]) -> Shape {
+        let mut replaced: HashSet<(Class, Node)> = HashSet::new();
+        for class in self.alive() {
+            let Members { slots, nodes, symmetries } = self.classes[class].clone();
+            let here = Use { class, slots: same(&slots) };
+            for node in nodes {
+                let is_replaced = |rule: &Rule| self.read_node(&rule.from, &here, &node, &symmetries, &Found::default()).iter().any(|found| self.allows(rule, found));
+                if rules.iter().filter(|x| x.is_one_way).any(is_replaced) {
+                    replaced.insert((class, node));
+                }
+            }
+        }
+        let mut best: BTreeMap<Class, ((usize, usize), &Node)> = BTreeMap::new();
         loop {
             let mut changed = false;
             for class in self.alive() {
@@ -500,10 +524,12 @@ impl Graph {
                         continue;
                     }
                     let of = |x: &Arg| match x {
-                        Arg::Slot(_) => Some(0),
+                        Arg::Slot(_) => Some((0, 0)),
                         Arg::Use(x) => best.get(&self.find(x).class).map(|x| x.0),
                     };
-                    let Some(cost) = node.args.iter().try_fold(1usize, |all, x| Some(all.saturating_add(of(x)?))) else { continue };
+                    let is_replaced = replaced.contains(&(class, node.clone()));
+                    let more = |all: (usize, usize), x| of(x).map(|x| (all.0.saturating_add(x.0), all.1.saturating_add(x.1)));
+                    let Some(cost) = node.args.iter().try_fold((is_replaced as usize, 1), more) else { continue };
                     if best.get(&class).is_none_or(|x| cost < x.0) {
                         best.insert(class, (cost, node));
                         changed = true;
@@ -517,7 +543,7 @@ impl Graph {
         let mut next = names.values().max().map_or(0, |x| x + 1);
         self.written(x, names, &best, &mut next)
     }
-    fn written(&self, x: &Use, names: &BTreeMap<Slot, Name>, best: &BTreeMap<Class, (usize, &Node)>, next: &mut Name) -> Shape {
+    fn written(&self, x: &Use, names: &BTreeMap<Slot, Name>, best: &BTreeMap<Class, ((usize, usize), &Node)>, next: &mut Name) -> Shape {
         let x = self.find(x);
         let node = best[&x.class].1;
         let mut inside: BTreeMap<Slot, Name> = x.slots.iter().map(|(s, t)| (*s, names[t])).collect();
@@ -575,8 +601,7 @@ impl Graph {
                         continue;
                     }
                     for found in self.read(&rule.from, &x, &Found::default()) {
-                        let is_free = |(hole, name): &(Name, Name)| !self.indices(&found.holes[hole].1).contains(&found.names[name]);
-                        if rule.without.iter().all(is_free) {
+                        if self.allows(rule, &found) {
                             found_by[k].push((x.clone(), found));
                         }
                     }

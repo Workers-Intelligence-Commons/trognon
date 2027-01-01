@@ -5,9 +5,9 @@
 //! inside it.
 
 use crate::kernel_selection::matching::graph::{Arg, Class, Graph, Inside, Name, Op, Shape, Slot, Use};
-use crate::kernel_selection::matching::guide::{Fit, Guide, Kernel, Layout, Length, Order};
+use crate::kernel_selection::matching::guide::{Fit, Guide, Kernel, Length, Order};
 use crate::kernel_selection::matching::maths::{Piece, Reach, maths_and_pieces};
-use crate::kernel_selection::matching::one_sum::{Done, Joined, one_sum};
+use crate::kernel_selection::matching::one_index::{Done, Joined, one_sum, place};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::OnceLock,
@@ -50,6 +50,8 @@ struct Sorted {
 
 /// The values of a program that a kernel can give together, ready to be compared with guides.
 pub struct Search<'a> {
+    /// Every equal writing that the rules give is there. Without them all, a kernel can be missed (ADR 0060).
+    pub saw_all: bool,
     program: &'a Program,
     wanted: Vec<Wanted<'a>>,
     graph: Graph,
@@ -110,7 +112,7 @@ fn by_rows(p: &Program, shape: &Shape, all: &mut Vec<ByRow>) {
     let (column, rows) = places.split_last().expect("there are three");
     let Some(sizes) = p.known(Id(id)).sizes[1..rows.len()].iter().map(size).collect::<Option<Vec<_>>>() else { return };
     let (each, sizes): (Vec<Id>, Vec<Shape>) = sizes.into_iter().unzip();
-    let next = |row, (x, size): (&Shape, Shape)| Shape::node(Two::Add, vec![Shape::node(Two::Multiply, vec![row, size]), x.clone()]);
+    let next = |row, (x, size): (&Shape, Shape)| place(row, size, x.clone());
     let row = rows[1..].iter().zip(sizes).fold(rows[0].clone(), next);
     let same = Shape::node(*op, vec![row.clone(), column.clone()]);
     all.push(ByRow { table: Id(id), read: shape.clone(), places: rows.to_vec(), each, row, same });
@@ -214,8 +216,8 @@ impl<'a> Search<'a> {
             }
         }
         graph.settle();
-        graph.grow_enough(rules);
-        Search { program, wanted, graph, values, pieces, indices, slots: names, joined, rows, by_class: OnceLock::new() }
+        let saw_all = graph.grow_enough(rules);
+        Search { saw_all, program, wanted, graph, values, pieces, indices, slots: names, joined, rows, by_class: OnceLock::new() }
     }
 
     /// How many parts of the values the search looks at.
@@ -304,13 +306,10 @@ impl<'a> Search<'a> {
         for x in single {
             known.is(Length::Is(1), self.limit(*x)?);
         }
-        match guide.layout {
-            Layout::Free => {}
-            Layout::One(x) => {
-                let one = more.number(1.0);
-                known.is(Length::Of(x), one);
-            }
-            Layout::Same(..) => {}
+        // The special cases are told to the run here, and the equal sizes once all of them are known.
+        if let Some(x) = guide.special.one() {
+            let one = more.number(1.0);
+            known.is(Length::Of(x), one);
         }
         for (((goes, along), wanted), result) in guide.goes.iter().zip(&fit.along).zip(&self.wanted).zip(&of.results) {
             let there = |x: &Name| wanted.along.iter().zip(along).filter(|y| y.1 == x).map(|y| *y.0).collect::<Vec<Id>>();
@@ -383,7 +382,7 @@ impl<'a> Search<'a> {
             tables.insert(Id(*name), table);
             from.extend(step.map(|x| (Id(*name), x)));
         }
-        if let Layout::Same(a, b) = guide.layout {
+        if let Some([a, b]) = guide.special.same() {
             for (a, b) in [(a, b), (b, a)] {
                 if let Some(x) = known.sizes.get(&a).copied() {
                     known.is(Length::Of(b), x);

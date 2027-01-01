@@ -4,6 +4,7 @@
 
 use crate::kernel_selection::matching::graph::{Found, Graph, Inside, Name, Op, Rule, Shape, Slot, Use};
 use crate::kernel_selection::matching::maths::{Reach, maths};
+use crate::kernel_selection::matching::special_sizes::{Quotient, Special};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use trognon_user_program::{Id, One, Program, Step, Two};
 
@@ -44,15 +45,6 @@ pub enum Length {
     Changes,
 }
 
-/// What a size is when it is not free. It changes which places of a table are the same.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Layout {
-    Free,
-    One(Id),
-    /// The first size is the second one.
-    Same(Id, Id),
-}
-
 /// A writing with a hole for each table and each size of a kernel.
 #[derive(Debug, Clone)]
 pub struct Guide {
@@ -61,8 +53,8 @@ pub struct Guide {
     /// The kernel stops a number at a size, by their numbers in its program: first the size, then the table of the number. It
     /// fits only when the size is at least as large as every number of this table, because the program does not stop there.
     pub at_least: BTreeSet<(Name, Name)>,
-    /// The guide holds only for these sizes.
-    pub layout: Layout,
+    /// The guide holds only when this is true of the sizes.
+    pub special: Special,
     /// The indices of each of these tables, in the order in which a fit gives them.
     pub on: BTreeMap<Name, Vec<Name>>,
     /// How the numbers of each table that can hold any function of its indices follow each other.
@@ -157,7 +149,7 @@ fn reads<'a>(shape: &'a Shape, around: &[(Name, Limit<'a>)], all: &mut Vec<Read<
 
 /// The indices of a place that counts them one after the other without a hole, and how many places there are in each
 /// example. None for another place.
-fn turn(place: &Shape, limits: &BTreeMap<Name, Length>, layout: Layout, examples: &[Sizes]) -> Option<(Vec<Name>, Vec<f64>)> {
+fn turn(place: &Shape, limits: &BTreeMap<Name, Length>, special: Special, examples: &[Sizes]) -> Option<(Vec<Name>, Vec<f64>)> {
     let known = |x: &Shape| examples.iter().map(|sizes| value(x, &BTreeMap::new(), sizes)).collect::<Option<Vec<f64>>>();
     if let Shape::Node { op: Op::Index, args, .. } = place {
         let Inside::Name(name) = args[0] else { return None };
@@ -168,21 +160,19 @@ fn turn(place: &Shape, limits: &BTreeMap<Name, Length>, layout: Layout, examples
         };
         return Some((vec![name], examples.iter().map(length).collect::<Option<_>>()?));
     }
-    // The rank of an index in groups of one, or of all of them.
+    // The rank of a group, which only a special case can say.
     if let Shape::Node { op, args, .. } = place
         && *op == Op::One(One::Floor)
         && let Inside::Shape(inside) = &args[0]
-        && let Some([a, Shape::Node { op: Op::Fixed(size), .. }]) = inside.sides(Two::Divide)
+        && let Some([a, Shape::Node { op: Op::Fixed(by), .. }]) = inside.sides(Two::Divide)
     {
-        return match layout {
-            Layout::One(x) if x.0 == *size => turn(a, limits, layout, examples),
-            // An index under one of two equal sizes, divided by the other one, is always 0.
-            Layout::Same(x, y) if [x.0, y.0].contains(size) => {
-                let (names, _) = turn(a, limits, layout, examples)?;
-                let is_under = |name: &Name| matches!(limits.get(name), Some(Length::Of(id)) if [x, y].contains(id));
-                (matches!(a, Shape::Node { op: Op::Index, .. }) && names.iter().all(is_under)).then(|| (vec![], vec![1.0; examples.len()]))
-            }
+        let limit = match a {
+            Shape::Node { op: Op::Index, args, .. } => if let Inside::Name(name) = args[0] { limits.get(&name).copied() } else { None },
             _ => None,
+        };
+        return match special.quotient(limit, Id(*by))? {
+            Quotient::Index => turn(a, limits, special, examples),
+            Quotient::Zero => Some((vec![], vec![1.0; examples.len()])),
         };
     }
     if place.sides(Two::Add).is_none() && place.sides(Two::Multiply).is_none() {
@@ -206,7 +196,7 @@ fn turn(place: &Shape, limits: &BTreeMap<Name, Length>, layout: Layout, examples
             },
             None => (x, vec![1.0; examples.len()]),
         };
-        let (names, count) = turn(what, limits, layout, examples)?;
+        let (names, count) = turn(what, limits, special, examples)?;
         each.push((by, count, names));
     }
     // Of two terms that move by the same, the one that takes a single value is first.
@@ -345,9 +335,9 @@ fn change(shape: &Shape, to: &mut dyn FnMut(Shape) -> Shape) -> Shape {
 type Kinds = Vec<Option<Vec<Name>>>;
 
 impl Kernel<'_> {
-    /// Small sizes that the kernel accepts with this layout. For two sizes, there is an example where the first one is larger
+    /// Small sizes that the kernel accepts in this case. For two sizes, there is an example where the first one is larger
     /// and another where it is smaller, when the kernel accepts them, because some places meet only then.
-    fn examples(&self, layout: Layout) -> Vec<Sizes> {
+    fn examples(&self, special: Special) -> Vec<Sizes> {
         // The fewest values with which an index moves, and with which three sizes can all differ.
         const VALUES: std::ops::RangeInclusive<u64> = 2..=4;
         let mut all = vec![Sizes::new()];
@@ -357,11 +347,7 @@ impl Kernel<'_> {
         all.sort_by_key(|x| x.values().sum::<u64>());
         let (mut seen, mut found) = (BTreeSet::new(), vec![]);
         for mut sizes in all {
-            match layout {
-                Layout::Free => {}
-                Layout::One(a) => drop(sizes.insert(a, 1)),
-                Layout::Same(a, b) => drop(sizes.insert(a, sizes[&b])),
-            }
+            special.put_in(&mut sizes);
             let pairs = || self.that_move().flat_map(|a| self.that_move().map(move |b| (*a, *b))).filter(|(a, b)| sizes[a] > sizes[b]);
             if !found.is_empty() && pairs().all(|x| seen.contains(&x)) {
                 continue;
@@ -389,7 +375,7 @@ impl Kernel<'_> {
     }
 
     /// How the indices of these places follow each other, or None when a place of the table has no value of them.
-    fn order(&self, places: &[Shape], sizes: &[Length], around: &[(Name, Limit)], layout: Layout, examples: &[Sizes]) -> Option<Order> {
+    fn order(&self, places: &[Shape], sizes: &[Length], around: &[(Name, Limit)], special: Special, examples: &[Sizes]) -> Option<Order> {
         let limits: BTreeMap<Name, Length> = around
             .iter()
             .map(|(name, x)| (*name, match x {
@@ -407,7 +393,7 @@ impl Kernel<'_> {
                     _ => return None,
                 },
                 _ => {
-                    let (names, length) = turn(place, &limits, layout, examples)?;
+                    let (names, length) = turn(place, &limits, special, examples)?;
                     let whole = |(sizes, x): (&Sizes, &f64)| match size {
                         Length::Is(size) => *size as f64 == *x,
                         Length::Of(id) => sizes.get(id).is_some_and(|size| *size as f64 == *x) || self.is_free(*id),
@@ -420,7 +406,7 @@ impl Kernel<'_> {
                 }
             };
             // An index with a single value moves nothing.
-            let is_one = |x: &Name| matches!(layout, Layout::One(one) if limits[x] == Length::Of(one));
+            let is_one = |x: &Name| special.has_one_place(limits[x]);
             Some((*size, names.into_iter().filter(|x| !is_one(x)).map(|x| (x, limits[&x])).collect()))
         };
         places.iter().zip(sizes).enumerate().map(of).collect()
@@ -490,7 +476,7 @@ fn orders(count: usize) -> Vec<Vec<usize>> {
 }
 
 impl Guide {
-    /// The guides of a kernel, one for each layout of its tables that changes what they can hold.
+    /// The guides of a kernel, one for what always holds, then one for each special case that changes what its tables can hold.
     ///
     /// A table that never gives one number to two choices of the indices can hold any function of them, so the kernel can
     /// calculate with any function there. The other tables have to be read as they are.
@@ -507,21 +493,20 @@ impl Guide {
         for (shape, x) in shapes.iter().zip(&of.results) {
             reads(shape, &around(&x.along), &mut all);
         }
-        let layouts = [Layout::Free].into_iter().chain(of.that_move().map(|x| Layout::One(*x)));
-        let layouts = layouts.chain(of.that_move().flat_map(|a| of.that_move().filter(move |b| a != *b).map(|b| Layout::Same(*a, *b))));
+        let sizes: Vec<Id> = of.that_move().copied().collect();
         let (mut seen, mut guides): (Vec<Kinds>, _) = (vec![], vec![]);
-        for layout in layouts {
-            let examples = of.examples(layout);
+        for special in Special::all(&sizes) {
+            let examples = of.examples(special);
             if examples.is_empty() {
                 continue;
             }
             let kinds = of.kinds(&all, &examples);
             if !seen.contains(&kinds) {
-                let mut guide = Guide::new(of, &shapes, &kinds, layout, rules);
+                let mut guide = Guide::new(of, &shapes, &kinds, special, rules);
                 for (read, kind) in all.iter().zip(&kinds) {
                     let Some(names) = kind else { continue };
                     let places: Vec<Shape> = read.places.iter().map(|x| (*x).clone()).collect();
-                    let Some(order) = of.order(&places, &of.table(Id(read.table)), &read.around, layout, &examples) else { continue };
+                    let Some(order) = of.order(&places, &of.table(Id(read.table)), &read.around, special, &examples) else { continue };
                     if order.iter().map(|x| x.1.len()).sum::<usize>() == names.len() {
                         guide.on.entry(read.table).or_insert_with(|| names.clone());
                         guide.orders.entry(read.table).or_insert(order);
@@ -532,7 +517,7 @@ impl Guide {
                     .iter()
                     .map(|x| {
                         let places: Vec<Shape> = x.places.iter().map(|x| maths(of.program, *x, usize::MAX)).collect();
-                        of.order(&places, &x.sizes, &around(&x.along), layout, &examples)
+                        of.order(&places, &x.sizes, &around(&x.along), special, &examples)
                     })
                     .collect();
                 guides.push(guide);
@@ -542,7 +527,7 @@ impl Guide {
         guides
     }
 
-    fn new(of: &Kernel, shapes: &[Shape], kinds: &Kinds, layout: Layout, rules: &[Rule]) -> Guide {
+    fn new(of: &Kernel, shapes: &[Shape], kinds: &Kinds, special: Special, rules: &[Rule]) -> Guide {
         let (mut results, mut at_least) = (vec![], BTreeSet::new());
         let mut kinds = kinds.iter();
         for (shape, Gives { along: free, .. }) in shapes.iter().zip(&of.results) {
@@ -558,7 +543,7 @@ impl Guide {
                 },
                 x => x,
             });
-            // Its shortest writing asks the least of the program.
+            // Its simplest writing is the one that a program is turned into.
             let mut graph = Graph::new();
             let mut names = Found::default();
             for x in free {
@@ -568,7 +553,7 @@ impl Guide {
             graph.settle();
             graph.grow_enough(rules);
             let back = names.names.iter().map(|(name, slot)| (*slot, *name)).collect();
-            let shape = change(&graph.shortest(&root, &back), &mut |x| match x {
+            let shape = change(&graph.simplest(&root, &back, rules), &mut |x| match x {
                 Shape::Node { op: Op::Unknown(name), args, .. } => {
                     let on = args.iter().map(|x| match x {
                         Inside::Shape(Shape::Node { op: Op::Index, args, .. }) => match args[0] {
@@ -585,7 +570,7 @@ impl Guide {
             });
             results.push((shape, free.iter().map(|x| x.0).collect()));
         }
-        Guide { results, at_least, layout, on: BTreeMap::new(), orders: BTreeMap::new(), goes: vec![] }
+        Guide { results, at_least, special, on: BTreeMap::new(), orders: BTreeMap::new(), goes: vec![] }
     }
 
     /// How far a search for these guides follows a program. A person can write the same thing in a longer way, by `most`

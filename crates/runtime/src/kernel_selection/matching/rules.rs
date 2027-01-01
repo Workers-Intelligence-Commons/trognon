@@ -5,30 +5,26 @@ use crate::kernel_selection::trees::{Node, Tree, one, two};
 use std::collections::HashMap;
 use trognon_user_program::Two;
 
-/// Each line is a writing, then an equal one, then the holes that must not depend on an index, as `hole/index`,
+/// Each line is a writing, then an equal one, after `->` when nothing turns it back into the first one. Then come the holes that must not depend on an index, as `hole/index`,
 /// or on the value of a sum so far, as `hole/so-far-index`.
 /// `(sum k n x)` is the recursion that adds x for each k under n, and `(so-far k)` is its value before the step k.
 const RULES: &[&str] = &[
     "(* ?a ?b) | (* ?b ?a)",
     "(+ ?a ?b) | (+ ?b ?a)",
     "(* ?a (* ?b ?c)) | (* (* ?a ?b) ?c)",
-    "(/ ?a ?b) | (* ?a (inverse ?b))",
-    "(- ?a ?b) | (+ ?a (opposite ?b))",
-    "(opposite ?a) | (* -1 ?a)",
-    "(exp (+ ?a ?b)) | (* (exp ?a) (exp ?b))",
-    "(exp (opposite ?a)) | (inverse (exp ?a))",
-    "(* (exp ?a) (inverse (exp ?a))) | 1",
-    "(inverse (* ?a ?b)) | (* (inverse ?a) (inverse ?b))",
-    "(inverse (inverse ?a)) | ?a",
-    "(* 1 ?a) | ?a",
-    "(+ 0 ?a) | ?a",
-    "(sum k ?n 1) | ?n",
+    "(/ ?a ?b) -> (* ?a (inverse ?b))",
+    "(- ?a ?b) -> (+ ?a (opposite ?b))",
+    "(opposite ?a) -> (* -1 ?a)",
+    "(exp (+ ?a ?b)) -> (* (exp ?a) (exp ?b))",
+    "(exp (* -1 ?a)) -> (inverse (exp ?a))",
+    "(* (exp ?a) (inverse (exp ?a))) -> 1",
+    "(inverse (* ?a ?b)) -> (* (inverse ?a) (inverse ?b))",
+    "(inverse (inverse ?a)) -> ?a",
+    "(* 1 ?a) -> ?a",
+    "(+ 0 ?a) -> ?a",
+    "(sum k ?n 1) -> ?n",
     "(sum k ?n (* ?c ?x)) | (* ?c (sum k ?n ?x)) | ?c/k ?c/so-far-k ?x/so-far-k",
     "(* ?c (sum k ?n ?x)) | (sum k ?n (* ?c ?x)) | ?x/so-far-k",
-    // These follow from the others in many steps. An exponential is never 0, so it can leave both sides of a division.
-    "(sum k ?n (exp (- ?x ?c))) | (* (exp (opposite ?c)) (sum k ?n (exp ?x))) | ?c/k ?c/so-far-k ?x/so-far-k",
-    "(sum k ?n (* (exp (- ?x ?c)) ?y)) | (* (exp (opposite ?c)) (sum k ?n (* (exp ?x) ?y))) | ?c/k ?c/so-far-k ?x/so-far-k ?y/so-far-k",
-    "(/ (* (exp ?a) ?b) (* (exp ?a) ?c)) | (/ ?b ?c)",
 ];
 
 /// Reads a writing. The words that it does not know are indices, or tables when they come first in parentheses.
@@ -83,6 +79,8 @@ impl Reader {
 pub fn rules() -> Vec<Rule> {
     let read = |line: &&str| {
         let mut reader = Reader::default();
+        let is_one_way = line.contains(" -> ");
+        let line = line.replace(" -> ", " | ");
         let mut parts = line.split(" | ");
         let mut shape = || parts.next().map(|x| reader.shape(x)).expect("a rule has two writings");
         let (from, to) = (shape(), shape());
@@ -93,7 +91,7 @@ pub fn rules() -> Vec<Rule> {
             None => reader.name(word),
         };
         let without: Vec<_> = without.iter().map(|(hole, word)| (index(hole), index(word))).collect();
-        Rule { from, to, without }
+        Rule { from, to, without, is_one_way }
     };
     RULES.iter().map(read).collect()
 }
@@ -101,7 +99,7 @@ pub fn rules() -> Vec<Rule> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel_selection::matching::graph::{Found, Graph};
+    use crate::kernel_selection::matching::graph::{Arg, Found, Graph};
     use std::collections::BTreeMap;
 
     /// Whether the second writing is found equal to the first one. `i`, `j` and `m` are free.
@@ -129,6 +127,10 @@ mod tests {
             ("(- (a i j) (b i j))", "(+ (* -1 (b i j)) (a i j))"),
             // The largest score can be taken away from all of them.
             ("(/ (exp (- (s i j) (t i))) (sum k m (exp (- (s i k) (t i)))))", "(/ (exp (s i j)) (sum k m (exp (s i k))))"),
+            ("(sum k m (exp (- (a i k) (c i))))", "(* (exp (opposite (c i))) (sum k m (exp (a i k))))"),
+            ("(sum k m (* (exp (- (a i k) (c i))) (b k j)))", "(* (exp (opposite (c i))) (sum k m (* (exp (a i k)) (b k j))))"),
+            ("(/ (* (exp (a i j)) (b i j)) (* (exp (a i j)) (c i)))", "(/ (b i j) (c i))"),
+            ("(/ 1 (/ 1 (a i j)))", "(a i j)"),
             ("(sum k m 1)", "m"),
             ("(* 0.5 4)", "2"),
         ] {
@@ -141,8 +143,6 @@ mod tests {
     fn a_rule_about_sums_works_alone() {
         for (a, b, wrong) in [
             ("(sum k m (* (c i) (a i k)))", "(* (c i) (sum k m (a i k)))", "(* (c i) (sum k m (a i m)))"),
-            ("(sum k m (exp (- (a i k) (c i))))", "(* (exp (opposite (c i))) (sum k m (exp (a i k))))", "(* (exp (opposite (c i))) (sum k m (exp (a i i))))"),
-            ("(sum k m (* (exp (- (a i k) (c i))) (b k j)))", "(* (exp (opposite (c i))) (sum k m (* (exp (a i k)) (b k j))))", "(* (exp (opposite (c i))) (sum k m (* (exp (a i k)) (b i j))))"),
         ] {
             let alone = |rule: &Rule, b: &str| {
                 let (mut graph, mut reader) = (Graph::new(), Reader::default());
@@ -170,6 +170,10 @@ mod tests {
             ("(- (a i j) (b i j))", "(- (b i j) (a i j))"),
             ("(a i j)", "(a j i)"),
             ("(sum k m (exp (a k i)))", "(exp (sum k m (a k i)))"),
+            ("(sum k m (exp (- (a i k) (c i))))", "(* (exp (opposite (c i))) (sum k m (exp (a i i))))"),
+            ("(sum k m (* (exp (- (a i k) (c i))) (b k j)))", "(* (exp (opposite (c i))) (sum k m (* (exp (a i k)) (b i j))))"),
+            // Only what is never 0 can leave both sides of a division.
+            ("(/ (* (a i j) (b i j)) (* (a i j) (c i)))", "(/ (b i j) (c i))"),
             // A term that depends on the sum so far: with m = 2, one gives 8 and the other 6.
             ("(sum k m (* 2 (+ (so-far k) 1)))", "(* 2 (sum k m (+ (so-far k) 1)))"),
             ("(sum k m (* (so-far k) (a k)))", "(* (sum k m (so-far k)) (sum k m (a k)))"),
@@ -255,6 +259,29 @@ mod tests {
             // Far more than 64 bits round in so few steps, and far less than what a false rule changes.
             (a - b).abs() <= 1e-9 * (1.0 + a.abs().max(b.abs()))
         })
+    }
+
+    /// A rule that the others already give only makes the search longer. Two lines that say one equality in both directions are one rule.
+    #[test]
+    fn no_rule_follows_from_the_others() {
+        let sides = |text: &str| text.replace(" -> ", " | ").split(" | ").take(2).map(str::to_owned).collect::<std::collections::BTreeSet<String>>();
+        for (rule, text) in rules().iter().zip(RULES) {
+            let others: Vec<Rule> = rules().into_iter().zip(RULES).filter(|x| sides(x.1) != sides(text)).map(|x| x.0).collect();
+            let (mut on, mut graph, mut found) = (BTreeMap::new(), Graph::new(), Found::default());
+            scopes(&rule.from, &[], &mut on, &mut vec![]);
+            // Each hole is a table that nothing is known of, along every index that it can depend on.
+            for (hole, mut on) in on {
+                on.retain(|x| !rule.without.contains(&(hole, *x)));
+                let slots: Vec<_> = on.iter().map(|x| *found.names.entry(*x).or_insert_with(|| graph.slot())).collect();
+                let places = slots.into_iter().map(|x| Arg::Use(graph.put(Op::Index, vec![], vec![Arg::Slot(x)]))).collect();
+                let table = graph.put(Op::Table(hole), vec![], places);
+                found.holes.insert(hole, (vec![], table));
+            }
+            let (from, to) = (graph.build(&rule.from, &found), graph.build(&rule.to, &found));
+            graph.settle();
+            graph.grow(&others, 4000);
+            assert!(!graph.is_same(&from, &to), "{text} follows from the others");
+        }
     }
 
     #[test]
