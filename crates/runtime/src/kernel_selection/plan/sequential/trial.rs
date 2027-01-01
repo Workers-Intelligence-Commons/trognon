@@ -345,12 +345,9 @@ impl Sequential {
     /// The bytes that a plan needs, with room for what one part reads and never changes. None when a size has no answer.
     fn bytes_of(&mut self, plan: &mut Plan, x: &mut Try, all: &[Made]) -> Result<Option<u64>, Stop> {
         let found = self.ask(&plan.asked, &mut x.room, &x.given).and_then(|_| self.accept(&plan.items, &mut x.room, &x.given));
-        let found = found.and_then(|_| self.needed(plan, &mut x.room, &x.given, all));
+        let found = found.and_then(|_| self.layout(plan, &mut x.room, &x.given, all));
         match found {
-            Ok(needed) => {
-                let constants = needed.constants.iter().map(|x| self.constants.bytes(x)).max().unwrap_or(0);
-                Ok(Some(needed.all.saturating_add(constants)))
-            }
+            Ok(layout) => Ok(Some(layout.most)),
             Err(Stop::Hardware(failure)) => Err(Stop::Hardware(failure)),
             Err(_) => Ok(None),
         }

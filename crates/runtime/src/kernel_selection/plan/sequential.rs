@@ -2,6 +2,7 @@
 
 mod forced;
 mod kernels;
+mod layout;
 mod length;
 mod rows;
 mod trial;
@@ -9,15 +10,13 @@ mod trial;
 use crate::kernel_selection::plan::{
     backend::{self, After, Backend, Failure, Launch, Memory, Outside, Prepared, Threads},
     cache::Cache,
-    check::{self, accepts},
     chosen::Chosen,
     constants::{Constants, sent},
     groups::{groups, one_by_one},
-    moments::Moments,
-    places::{Life, places},
 };
 pub use crate::kernel_selection::plan::chosen::{Origin, To, Ways};
 use kernels::{Accepted, Used, next_groups};
+use layout::{Checked, Places, Sharing};
 use rows::Rows;
 use std::{
     cell::RefCell,
@@ -120,14 +119,10 @@ struct Plan {
     extents: Vec<Extent>,
     /// The first and the last group that use each table, then the first and the last piece when they run one by one.
     lives: [HashMap<Table, (usize, usize)>; 2],
-    /// Whether there is no room to run parts together.
-    is_apart: bool,
     /// The values that could have a table of their own, and whether they need one before anything is measured.
     choices: Ways,
-    /// Where the tables were in the last run, and what they needed.
-    places: (Vec<Life>, Vec<u64>, u64),
-    /// Whether the check accepted these places.
-    accepted: Option<(Vec<u64>, bool, bool)>,
+    /// Where the tables that share memory were in the last run that had them together, then in the last one that had them apart.
+    places: [Places; 2],
 }
 
 struct Kept {
@@ -136,23 +131,6 @@ struct Kept {
     /// How many numbers it has.
     count: u64,
     rows: Option<Arc<Rows>>,
-}
-
-/// The memory that a run needs beside what never changes.
-struct Needed {
-    /// What is given back or kept has a memory of its own. The others share some with those of other moments.
-    own: Vec<(u64, Table)>,
-    others: Vec<Table>,
-    /// The memories that those share.
-    shared: Vec<u64>,
-    /// The most bytes that one memory can have.
-    largest: u64,
-    /// What the run gives.
-    numbers: Vec<(Table, u64)>,
-    held: u64,
-    /// What never changes and that each part reads.
-    constants: Vec<Vec<Id>>,
-    all: u64,
 }
 
 /// The memory of one run.
@@ -640,7 +618,7 @@ impl Sequential {
             }
             lives
         });
-        Ok(Plan { choices, work, items, made, asked, extents, lives, is_apart: false, places: Default::default(), accepted: None })
+        Ok(Plan { choices, work, items, made, asked, extents, lives, places: Default::default() })
     }
 
     /// Calculates one run, and gives the bytes of what is wanted. A run that fails leaves what is kept as it was.
@@ -803,96 +781,6 @@ impl Sequential {
         Ok((count, bytes(count, parts::store_of(&self.program, table).bits())))
     }
 
-    /// The memory that this plan needs, found before anything runs (ADR 0054).
-    ///
-    /// Parts that run together need all their tables at once. When there is no room for that, they run one by one.
-    fn needed(&self, plan: &mut Plan, room: &mut Room, given: &Given, all: &[Made]) -> Result<Needed, Stop> {
-        plan.is_apart = false;
-        let needed = self.needed_so(plan, room, given, all)?;
-        let constants = needed.constants.iter().map(|x| self.constants.bytes(x)).max().unwrap_or(0);
-        if needed.all.saturating_add(constants) <= self.available() {
-            return Ok(needed);
-        }
-        plan.is_apart = true;
-        self.needed_so(plan, room, given, all)
-    }
-    fn needed_so(&self, plan: &mut Plan, room: &mut Room, given: &Given, all: &[Made]) -> Result<Needed, Stop> {
-        let largest = self.backend.largest_memory() / 8 * 8;
-        room.is_large = self.is_always_large;
-        for &extent in &plan.extents {
-            room.is_large |= self.extent(extent, room, given)? > u32::MAX as u64;
-        }
-        for table in plan.lives[0].keys().filter(|x| !matches!(x, Table::Faults(..))) {
-            room.is_large |= self.size_of(table, room, given)?.0 > u32::MAX as u64;
-        }
-        let mut needed = vec![];
-        for (made, &can_fail) in &plan.made {
-            let table = Table::Made(made.clone());
-            let (count, size) = self.size_of(&table, room, given)?;
-            room.is_large |= count > u32::MAX as u64;
-            needed.push((size, table));
-            if can_fail {
-                needed.extend([0, 1, 2].map(|k| (bytes(count, 64), Table::Faults(made.clone(), k))));
-            }
-        }
-        let held = self.held(&plan.work.all, room, given)?;
-        let mut numbers = given.tables.iter().map(|(&id, x)| Ok((Table::Numbers(id), self.room_for(id, x, room, given)?))).collect::<Result<Vec<_>, Stop>>()?;
-        for table in plan.lives[0].keys().filter(|x| matches!(x, Table::Starts(_))) {
-            numbers.push((table.clone(), self.size_of(table, room, given)?.1));
-        }
-        let mut constants = vec![];
-        read_by(&plan.work, plan.is_apart, &self.constants, &mut constants);
-        let is_own = |table: &Table| matches!(table, Table::Made(made) | Table::Faults(made, _) if all.contains(made));
-        let (own, others): (Vec<_>, Vec<_>) = needed.into_iter().partition(|x| is_own(&x.1));
-        let lives: Vec<Life> = others.iter().map(|(bytes, table)| plan.lives[plan.is_apart as usize].get(table).map_or(Life { bytes: *bytes, first: 0, last: 0 }, |&(first, last)| Life { bytes: *bytes, first, last })).collect();
-        if plan.places.0 != lives {
-            let (mut found, end) = places(&lives, largest);
-            if self.is_wrong {
-                found.fill(0);
-            }
-            plan.places = (lives, found, end);
-        }
-        let shared: Vec<u64> = (0..plan.places.2.div_ceil(largest)).map(|k| largest.min(plan.places.2 - k * largest)).collect();
-        let all = own.iter().map(|x| x.0).chain(shared.iter().copied()).chain(numbers.iter().map(|x| x.1)).chain([held]).fold(0, u64::saturating_add);
-        Ok(Needed { own, others: others.into_iter().map(|x| x.1).collect(), shared, largest, numbers, held, constants, all })
-    }
-
-    /// Whether the check accepts this plan. The memories of the run do not overlap, so only the places in those that are
-    /// shared can change the answer.
-    fn is_accepted(&self, plan: &mut Plan, needed: &Needed, room: &Room, given: &Given, all: &[Made]) -> Result<bool, Stop> {
-        if let Some((places, is_apart, is_accepted)) = &plan.accepted
-            && *places == plan.places.1
-            && *is_apart == plan.is_apart
-        {
-            return Ok(*is_accepted);
-        }
-        let is_accepted = self.accepts(plan, needed, room, given, all)?;
-        plan.accepted = Some((plan.places.1.clone(), plan.is_apart, is_accepted));
-        Ok(is_accepted)
-    }
-    fn accepts(&self, plan: &Plan, needed: &Needed, room: &Room, given: &Given, all: &[Made]) -> Result<bool, Stop> {
-        // The first memories are the shared ones, then there is that of what threads hold.
-        let held = needed.shared.len();
-        let mut at: HashMap<&Table, (usize, u64, u64)> = HashMap::new();
-        for ((table, place), life) in needed.others.iter().zip(&plan.places.1).zip(&plan.places.0) {
-            let start = place % needed.largest;
-            at.insert(table, ((place / needed.largest) as usize, start, start + life.bytes));
-        }
-        for (k, table) in needed.own.iter().map(|x| &x.1).chain(plan.lives[0].keys().filter(|x| matches!(x, Table::Numbers(_) | Table::Kept(_) | Table::Starts(_)))).enumerate() {
-            at.insert(table, (held + 1 + k, 0, self.size_of(table, room, given)?.1));
-        }
-        let mut threads: HashMap<*const Part, bool> = HashMap::new();
-        holding(&plan.work.all, &mut threads);
-        let places = |table: &Table| at[table];
-        let of_threads = |part: &Part| threads[&(part as *const Part)].then_some(check::Table { name: 0, memory: held, start: 0, end: needed.held });
-        let mut moments = Moments::new(&places, &of_threads);
-        moments.is_together = !plan.is_apart;
-        moments.tell(&plan.items);
-        let results: Vec<Table> = all.iter().flat_map(|made| [Table::Made(made.clone())].into_iter().chain((0..3).filter(|_| plan.made[made]).map(|k| Table::Faults(made.clone(), k)))).collect();
-        moments.end(&results);
-        Ok(accepts(&moments.all, &moments.given, &moments.claims()))
-    }
-
     fn run_in(&mut self, plan: &mut Plan, room: &mut Room, given: &Given, all: &[Made], kept: &[(Id, Id)], is_strict: bool) -> Result<Vec<Vec<u8>>, Stop> {
         self.ask(&plan.asked, room, given)?;
         self.accept(&plan.items, room, given)?;
@@ -907,52 +795,40 @@ impl Sequential {
                 }
             }
         }
-        let mut needed = self.needed(plan, room, given, all)?;
-        if !self.is_accepted(plan, &needed, room, given, all)? {
-            self.refused += 1;
-            // Without shared memory, no part can write over what another one needs.
-            let apart = plan.places.0.iter().map(|x| x.bytes).zip(needed.others.drain(..));
-            needed.own.extend(apart);
-            needed.all = needed.own.iter().map(|x| x.0).chain(needed.numbers.iter().map(|x| x.1)).chain([needed.held]).fold(0, u64::saturating_add);
-            needed.shared.clear();
-            // Nor can one of them be wrong because it runs beside another one.
-            plan.is_apart = true;
-            if !self.accepts(plan, &needed, room, given, all)? {
-                return Err(Stop::WrongPlan);
-            }
-        }
-        let Needed { own, others, shared, largest, numbers, held, constants, all: bytes } = needed;
-        self.constants.make_room(&mut *self.backend, bytes, &constants)?;
-        for (bytes, table) in own {
-            let memory = self.with_room(bytes, |on| on.new_memory(bytes))?;
+        let checked = self.checked(plan, room, given, all)?;
+        self.constants.make_room(&mut *self.backend, checked.all, &checked.constants)?;
+        for (bytes, table) in &checked.own {
+            let memory = self.with_room(*bytes, |on| on.new_memory(*bytes))?;
             room.all.push(memory);
-            room.tables.insert(table, (memory, 0));
+            room.tables.insert(table.clone(), (memory, 0));
         }
         let mut memories = vec![];
-        for bytes in shared {
+        for &bytes in &checked.shared {
             memories.push(self.with_room(bytes, |on| on.new_memory(bytes))?);
             room.all.extend(memories.last());
         }
-        for (table, place) in others.into_iter().zip(&plan.places.1) {
-            room.tables.insert(table, (memories[(place / largest) as usize], place % largest));
+        for (table, place, _) in &checked.others {
+            room.tables.insert(table.clone(), (memories[(place / checked.largest) as usize], place % checked.largest));
         }
+        let held = checked.held;
         if held > 0 {
             let memory = self.with_room(held, |on| on.new_memory(held))?;
             room.all.push(memory);
             room.held = Some(memory);
         }
-        for (table, bytes) in numbers {
+        for (table, bytes) in &checked.numbers {
+            let bytes = *bytes;
             let memory = if let Table::Numbers(id) = table {
-                self.with_room(bytes, |on| sent(on, &given.tables[&id], bytes))?
+                self.with_room(bytes, |on| sent(on, &given.tables[id], bytes))?
             } else {
-                let starts = self.read_first(&table, room, given)?;
+                let starts = self.read_first(table, room, given)?;
                 self.with_room(bytes, |on| sent(on, &starts, bytes))?
             };
             room.all.push(memory);
-            room.tables.insert(table, (memory, 0));
+            room.tables.insert(table.clone(), (memory, 0));
         }
 
-        self.work(&mut plan.work, plan.is_apart, room, given)?;
+        self.work(&mut plan.work, &checked, room, given)?;
 
         let mut results = vec![];
         for made in all {
@@ -987,9 +863,10 @@ impl Sequential {
         Ok(results)
     }
 
-    fn work(&mut self, list: &mut List, is_apart: bool, room: &mut Room, given: &Given) -> Result<(), Stop> {
+    /// Only a plan that the check accepted can run.
+    fn work(&mut self, list: &mut List, plan: &Checked, room: &mut Room, given: &Given) -> Result<(), Stop> {
         let List { all, groups } = list;
-        let apart = is_apart.then(|| one_by_one(all.len()));
+        let apart = (plan.sharing != Sharing::Together).then(|| one_by_one(all.len()));
         for group in apart.as_ref().unwrap_or(groups) {
             if group.len() > 1 {
                 self.run_group(all, group, room, given)?;
@@ -1000,10 +877,10 @@ impl Sequential {
                     self.launch(ready, room, given)?;
                 }
                 Work::Steps { along, count, starts, nexts } => {
-                    self.work(starts, is_apart, room, given)?;
+                    self.work(starts, plan, room, given)?;
                     for step in 1..=self.extent(*count, room, given)? {
                         room.steps.insert(*along, step);
-                        self.work(nexts, is_apart, room, given)?;
+                        self.work(nexts, plan, room, given)?;
                     }
                 }
             }
