@@ -74,13 +74,6 @@ struct Maths<'a> {
     names: BTreeMap<Name, Id>,
 }
 
-fn node(op: Op, args: Vec<Shape>) -> Shape {
-    Shape::Node { op, bound: vec![], args: args.into_iter().map(Inside::Shape).collect() }
-}
-fn named(op: Op, name: Name) -> Shape {
-    Shape::Node { op, bound: vec![], args: [Inside::Name(name)].into() }
-}
-
 impl Maths<'_> {
     /// A new name, so that what replaces an index never meets another one with the same name.
     fn name(&mut self) -> Name {
@@ -89,13 +82,13 @@ impl Maths<'_> {
     }
 
     fn index(&self, id: Id, scope: &Scope) -> Shape {
-        scope.get(&id).cloned().unwrap_or_else(|| named(Op::Index, id.0))
+        scope.get(&id).cloned().unwrap_or_else(|| Shape::index(id.0))
     }
 
     /// The value as a table of its indices, without saying what is in it.
     fn closed(&self, id: Id, scope: &Scope) -> Shape {
         let places = self.program.known(id).free.iter().map(|&i| self.index(i, scope)).collect();
-        node(Op::Table(id.0), places)
+        Shape::node(Op::Table(id.0), places)
     }
 
     fn all(&mut self, ids: &[Id], scope: &Scope) -> Vec<Shape> {
@@ -125,14 +118,14 @@ impl Maths<'_> {
         self.left -= 1;
         match p.step(id) {
             // A person writes an infinite number or this division, and IEEE 754 makes them equal.
-            Step::Number(x) if x.is_infinite() => node(Two::Divide.into(), vec![node(x.signum().into(), vec![]), node(0.0.into(), vec![])]),
-            Step::Number(x) => node((*x).into(), vec![]),
-            Step::AtMost(_) | Step::Runs => node(Op::Fixed(id.0), vec![]),
+            Step::Number(x) if x.is_infinite() => Shape::node(Two::Divide, vec![Shape::node(x.signum(), vec![]), Shape::node(0.0, vec![])]),
+            Step::Number(x) => Shape::node(*x, vec![]),
+            Step::AtMost(_) | Step::Runs => Shape::node(Op::Fixed(id.0), vec![]),
             Step::Index { .. } => self.index(id, scope),
             Step::SizeOf { index } => self.of(self.limit(*index), scope),
-            Step::One(what, a) => node((*what).into(), self.all(&[*a], scope)),
-            Step::Two(what, a, b) => node((*what).into(), self.all(&[*a, *b], scope)),
-            Step::If { condition, yes, no } => node(Op::If, self.all(&[*condition, *yes, *no], scope)),
+            Step::One(what, a) => Shape::node(*what, self.all(&[*a], scope)),
+            Step::Two(what, a, b) => Shape::node(*what, self.all(&[*a, *b], scope)),
+            Step::If { condition, yes, no } => Shape::node(Op::If, self.all(&[*condition, *yes, *no], scope)),
             Step::Before { index, .. } => match scope.get(&id) {
                 Some(value) => self.before(id, value, scope),
                 None if p.is_along_runs(id) => self.closed(id, scope),
@@ -154,7 +147,7 @@ impl Maths<'_> {
                     // is and through such a table is then written the same way.
                     Step::ForAll { value, .. } if !self.replaced.contains(table) && !matches!(p.step(*value), Step::At { .. }) => {
                         self.met.insert(*table);
-                        node(Op::Table(table.0), places)
+                        Shape::node(Op::Table(table.0), places)
                     }
                     Step::ForAll { value, indices } => {
                         let mut inside = scope.clone();
@@ -163,7 +156,7 @@ impl Maths<'_> {
                         inside.extend(indices.iter().copied().zip(places));
                         self.of(*value, &inside)
                     }
-                    _ => node(Op::Table(table.0), places),
+                    _ => Shape::node(Op::Table(table.0), places),
                 }
             }
             Step::ForAll { .. } | Step::Given { .. } | Step::Constant { .. } | Step::Replace { .. } | Step::Copy { .. } => {
@@ -212,14 +205,14 @@ impl Maths<'_> {
             for x in &across {
                 bound.push(self.name());
                 self.names.insert(bound[bound.len() - 1], *x);
-                inside.insert(*x, named(Op::Index, bound[bound.len() - 1]));
+                inside.insert(*x, Shape::index(bound[bound.len() - 1]));
             }
             let first = self.of(*start, &inside);
             inside.retain(|x, _| !is_along(x));
             let around = p.known(before).free.iter().filter(|x| *x != index).map(|x| (*x, self.index(*x, &inside))).collect();
             let around = self.around.insert(before, around);
-            inside.insert(*index, named(Op::Index, bound[0]));
-            inside.insert(before, named(Op::Before, bound[1]));
+            inside.insert(*index, Shape::index(bound[0]));
+            inside.insert(before, Shape::before(bound[1]));
             self.open.push(this.clone());
             let next = self.of(*next, &inside);
             self.open.pop();
@@ -375,7 +368,7 @@ mod tests {
         for most in [100, 200, 100_000] {
             let Shape::Node { args, .. } = maths(&p, both, most) else { unreachable!("it is a comparison") };
             let [Inside::Shape(direct), Inside::Shape(Shape::Node { op, args: added, .. })] = &args[..] else { unreachable!("it compares numbers") };
-            assert_eq!(*op, Two::Add.into(), "the other table is replaced with {most} steps");
+            assert_eq!(*op, Op::Two(Two::Add), "the other table is replaced with {most} steps");
             let Inside::Shape(inside) = &added[0] else { unreachable!("it adds numbers") };
             let (mut graph, mut names) = (Graph::new(), Found::default());
             names.names.insert(i.0, graph.slot());

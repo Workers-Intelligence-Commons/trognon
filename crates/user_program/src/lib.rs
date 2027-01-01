@@ -25,7 +25,7 @@ impl Id {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum One {
     Exp,
     Log,
@@ -33,8 +33,20 @@ pub enum One {
     Cos,
     Floor,
 }
+impl One {
+    /// Its value, rounded to 64 bits.
+    pub fn of(self, x: f64) -> f64 {
+        match self {
+            One::Exp => x.exp(),
+            One::Log => x.ln(),
+            One::Sin => x.sin(),
+            One::Cos => x.cos(),
+            One::Floor => x.floor(),
+        }
+    }
+}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Two {
     Add,
     Subtract,
@@ -42,6 +54,19 @@ pub enum Two {
     Divide,
     Less,
     Equal,
+}
+impl Two {
+    /// Its value, rounded to 64 bits. A comparison gives 1 when it is true, and 0 when it is not.
+    pub fn of(self, x: f64, y: f64) -> f64 {
+        match self {
+            Two::Add => x + y,
+            Two::Subtract => x - y,
+            Two::Multiply => x * y,
+            Two::Divide => x / y,
+            Two::Less => f64::from(x < y),
+            Two::Equal => f64::from(x == y),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

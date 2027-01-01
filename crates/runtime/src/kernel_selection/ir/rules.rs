@@ -54,16 +54,15 @@ impl Reader {
     }
 
     fn next(&mut self, words: &mut Peekable<SplitWhitespace>) -> Shape {
-        let node = |op: Op, args: Vec<Shape>| Shape::Node { op, bound: vec![], args: args.into_iter().map(Inside::Shape).collect() };
         let word = words.next().expect("the writing is whole");
         if word != "(" {
             if let Some(name) = word.strip_prefix('?') {
                 return Shape::Hole { name: self.name(&format!("?{name}")), on: None };
             }
             if let Ok(number) = word.parse::<f64>() {
-                return node(number.into(), vec![]);
+                return Shape::node(number, vec![]);
             }
-            return Shape::Node { op: Op::Index, bound: vec![], args: [Inside::Name(self.name(word))].into() };
+            return Shape::index(self.name(word));
         }
         let head = words.next().expect("the writing is whole");
         if head == "sum" {
@@ -71,14 +70,14 @@ impl Reader {
             let before = self.name(&format!("before {step}"));
             let (count, term) = (self.next(words), self.next(words));
             assert_eq!(words.next(), Some(")"));
-            let before_step = Shape::Node { op: Op::Before, bound: vec![], args: [Inside::Name(before)].into() };
-            let args = [count, node(0.0.into(), vec![]), node(Two::Add.into(), vec![before_step, term])];
+            let before_step = Shape::before(before);
+            let args = [count, Shape::node(0.0, vec![]), Shape::node(Two::Add, vec![before_step, term])];
             return Shape::Node { op: Op::Recursion, bound: vec![step, before], args: args.map(Inside::Shape).into() };
         }
         if head == "so-far" {
             let step = self.name(words.next().expect("it names the index of a sum"));
             assert_eq!(words.next(), Some(")"));
-            return Shape::Node { op: Op::Before, bound: vec![], args: [Inside::Name(self.name(&format!("before {step}")))].into() };
+            return Shape::before(self.name(&format!("before {step}")));
         }
         let op = match head {
             "+" => Two::Add.into(),
@@ -102,7 +101,7 @@ impl Reader {
             args.push(self.next(words));
         }
         words.next();
-        node(op, args)
+        Shape::node(op, args)
     }
 }
 
@@ -237,11 +236,8 @@ mod tests {
                 inside.extend([(bound[0], f64::from(step)), (bound[1], before)]);
                 of(2, &inside)
             }),
-            _ if op == One::Exp.into() => x(0).exp(),
-            _ if op == Two::Add.into() => x(0) + x(1),
-            _ if op == Two::Subtract.into() => x(0) - x(1),
-            _ if op == Two::Multiply.into() => x(0) * x(1),
-            _ if op == Two::Divide.into() => x(0) / x(1),
+            Op::One(what) => what.of(x(0)),
+            Op::Two(what) => what.of(x(0), x(1)),
             _ => panic!("no rule uses {op:?} yet, so say here how to calculate it"),
         }
     }

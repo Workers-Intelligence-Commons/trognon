@@ -863,27 +863,8 @@ pub fn size(p: &Program, id: Id, given: &HashMap<Id, u32>) -> Option<f64> {
         Step::Number(x) => *x,
         Step::AtMost(_) => *given.get(&id)? as f64,
         Step::SizeOf { index } => of(&limit(p, *index))?,
-        Step::One(what, a) => {
-            let x = of(a)?;
-            match what {
-                One::Floor => x.floor(),
-                One::Exp => x.exp(),
-                One::Log => x.ln(),
-                One::Sin => x.sin(),
-                One::Cos => x.cos(),
-            }
-        }
-        Step::Two(what, a, b) => {
-            let (x, y) = (of(a)?, of(b)?);
-            match what {
-                Two::Add => x + y,
-                Two::Subtract => x - y,
-                Two::Multiply => x * y,
-                Two::Divide => x / y,
-                Two::Less => (x < y) as u8 as f64,
-                Two::Equal => (x == y) as u8 as f64,
-            }
-        }
+        Step::One(what, a) => what.of(of(a)?),
+        Step::Two(what, a, b) => what.of(of(a)?, of(b)?),
         Step::If { condition, yes, no } => if of(condition)? != 0.0 { of(yes)? } else { of(no)? },
         _ => return None,
     })

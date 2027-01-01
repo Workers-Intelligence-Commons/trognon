@@ -106,20 +106,14 @@ fn value(shape: &Shape, names: &BTreeMap<Name, f64>, sizes: &BTreeMap<Id, u64>) 
         Inside::Name(name) => names.get(name).copied(),
         Inside::Shape(shape) => value(shape, names, sizes),
     };
-    let one = |f: fn(f64) -> f64| x(0).map(f);
-    let two = |f: fn(f64, f64) -> f64| Some(f(x(0)?, x(1)?));
     match *op {
         Op::Index => x(0),
         Op::Number(bits) => Some(f64::from_bits(bits)),
         Op::Fixed(id) => sizes.get(&Id(id)).map(|x| *x as f64),
         Op::If => if x(0)? != 0.0 { x(1) } else { x(2) },
-        op if op == One::Floor.into() => one(f64::floor),
-        op if op == Two::Add.into() => two(|a, b| a + b),
-        op if op == Two::Subtract.into() => two(|a, b| a - b),
-        op if op == Two::Multiply.into() => two(|a, b| a * b),
-        op if op == Two::Divide.into() => two(|a, b| a / b),
-        op if op == Two::Less.into() => two(|a, b| f64::from(a < b)),
-        op if op == Two::Equal.into() => two(|a, b| f64::from(a == b)),
+        // The others are not exact, and the writings are equal for exact numbers.
+        Op::One(One::Floor) => Some(One::Floor.of(x(0)?)),
+        Op::Two(what) => Some(what.of(x(0)?, x(1)?)),
         _ => None,
     }
 }
@@ -131,7 +125,7 @@ fn largest(shape: &Shape, names: &BTreeMap<Name, f64>, sizes: &BTreeMap<Id, u64>
     }
     let Shape::Node { op: Op::If, args, .. } = shape else { return None };
     let [Inside::Shape(Shape::Node { op, args: compared, .. }), yes, no] = &args[..] else { return None };
-    if *op != Two::Less.into() || compared[..] != [yes.clone(), no.clone()] {
+    if *op != Op::Two(Two::Less) || compared[..] != [yes.clone(), no.clone()] {
         return None;
     }
     let Inside::Shape(no) = no else { return None };
@@ -160,17 +154,6 @@ fn reads<'a>(shape: &'a Shape, around: &[(Name, Limit<'a>)], all: &mut Vec<Read<
     }
 }
 
-/// Both sides of an operation.
-fn sides(shape: &Shape, op: Two) -> Option<[&Shape; 2]> {
-    match shape {
-        Shape::Node { op: here, args, .. } if *here == op.into() => match &args[..] {
-            [Inside::Shape(a), Inside::Shape(b)] => Some([a, b]),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// The indices of a place that counts them one after the other without a hole, and how many places there are in each
 /// example. None for another place.
 fn turn(place: &Shape, limits: &BTreeMap<Name, Length>, layout: Layout, examples: &[Sizes]) -> Option<(Vec<Name>, Vec<f64>)> {
@@ -186,9 +169,9 @@ fn turn(place: &Shape, limits: &BTreeMap<Name, Length>, layout: Layout, examples
     }
     // The rank of an index in groups of one, or of all of them.
     if let Shape::Node { op, args, .. } = place
-        && *op == One::Floor.into()
+        && *op == Op::One(One::Floor)
         && let Inside::Shape(inside) = &args[0]
-        && let Some([a, Shape::Node { op: Op::Fixed(size), .. }]) = sides(inside, Two::Divide)
+        && let Some([a, Shape::Node { op: Op::Fixed(size), .. }]) = inside.sides(Two::Divide)
     {
         return match layout {
             Layout::One(x) if x.0 == *size => turn(a, limits, layout, examples),
@@ -201,20 +184,20 @@ fn turn(place: &Shape, limits: &BTreeMap<Name, Length>, layout: Layout, examples
             _ => None,
         };
     }
-    if sides(place, Two::Add).is_none() && sides(place, Two::Multiply).is_none() {
+    if place.sides(Two::Add).is_none() && place.sides(Two::Multiply).is_none() {
         return None;
     }
     // Terms, each one so many times what it counts. The smallest one moves by 1, and the next ones by all of those before.
     let (mut terms, mut left) = (vec![], vec![place]);
     while let Some(x) = left.pop() {
-        match sides(x, Two::Add) {
+        match x.sides(Two::Add) {
             Some([a, b]) => left.extend([a, b]),
             None => terms.push(x),
         }
     }
     let mut each = vec![];
     for x in terms {
-        let (what, by) = match sides(x, Two::Multiply) {
+        let (what, by) = match x.sides(Two::Multiply) {
             Some([a, b]) => match (known(a), known(b)) {
                 (_, Some(by)) => (a, by),
                 (Some(by), _) => (b, by),
@@ -319,7 +302,7 @@ impl Read<'_> {
 fn most_of(shape: &Shape) -> Option<Id> {
     let Shape::Node { op: Op::If, args, .. } = shape else { return None };
     match &args[..] {
-        [Inside::Shape(Shape::Node { op, args: compared, .. }), number, size] if *op == Two::Less.into() && compared[..] == [number.clone(), size.clone()] => match size {
+        [Inside::Shape(Shape::Node { op, args: compared, .. }), number, size] if *op == Op::Two(Two::Less) && compared[..] == [number.clone(), size.clone()] => match size {
             Inside::Shape(Shape::Node { op: Op::Fixed(size), .. }) => Some(Id(*size)),
             _ => None,
         },
@@ -330,7 +313,7 @@ fn most_of(shape: &Shape) -> Option<Id> {
 /// The size and the table, when these are the arguments of `if number < size then number else size`.
 fn stop(args: &[Inside]) -> Option<(Name, Name)> {
     let [Inside::Shape(Shape::Node { op, args: compared, .. }), number, size] = args else { return None };
-    if *op != Two::Less.into() || compared[..] != [number.clone(), size.clone()] {
+    if *op != Op::Two(Two::Less) || compared[..] != [number.clone(), size.clone()] {
         return None;
     }
     match (size, number) {
@@ -346,7 +329,7 @@ fn free_places<'a>(shape: &Shape, kinds: &mut impl Iterator<Item = &'a Option<Ve
     let kind = if let Op::Table(table) = op { kinds.next().expect("one for each read").as_ref().map(|x| (*table, x)) } else { None };
     let args = args.iter().map(|x| if let Inside::Shape(x) = x { Inside::Shape(free_places(x, kinds)) } else { x.clone() }).collect();
     match kind {
-        Some((table, names)) => Shape::Node { op: Op::Unknown(table), bound: vec![], args: names.iter().map(|x| Inside::Shape(index(*x))).collect() },
+        Some((table, names)) => Shape::Node { op: Op::Unknown(table), bound: vec![], args: names.iter().map(|x| Inside::Shape(Shape::index(*x))).collect() },
         None => Shape::Node { op: *op, bound: bound.clone(), args },
     }
 }
@@ -357,10 +340,6 @@ fn change(shape: &Shape, to: &mut dyn FnMut(Shape) -> Shape) -> Shape {
     let args = args.iter().map(|x| if let Inside::Shape(x) = x { Inside::Shape(change(x, to)) } else { x.clone() }).collect();
     to(Shape::Node { op: *op, bound: bound.clone(), args })
 }
-fn index(name: Name) -> Shape {
-    Shape::Node { op: Op::Index, bound: vec![], args: [Inside::Name(name)].into() }
-}
-
 /// The indices of each table that is read, in the order of the reads. None when this table has to be read as it is.
 type Kinds = Vec<Option<Vec<Name>>>;
 
@@ -644,7 +623,7 @@ impl Guide {
                         let all: Vec<usize> = (0..mine.len()).filter(|&k| along[k] == x).collect();
                         // The value of the index itself is used, so exactly one has to stand there.
                         is_possible &= all.len() == 1;
-                        index(all.first().map_or(x, |&k| own(k)))
+                        Shape::index(all.first().map_or(x, |&k| own(k)))
                     }
                     x => x,
                 });

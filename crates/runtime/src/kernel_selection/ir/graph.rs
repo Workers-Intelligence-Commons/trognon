@@ -19,8 +19,8 @@ pub enum Op {
     Before,
     /// A number, by its bits.
     Number(u64),
-    One(u8),
-    Two(u8),
+    One(One),
+    Two(Two),
     /// 1 divided by a number.
     Inverse,
     /// 0 less a number.
@@ -40,12 +40,12 @@ pub enum Op {
 }
 impl From<One> for Op {
     fn from(x: One) -> Op {
-        Op::One(x as u8)
+        Op::One(x)
     }
 }
 impl From<Two> for Op {
     fn from(x: Two) -> Op {
-        Op::Two(x as u8)
+        Op::Two(x)
     }
 }
 impl From<f64> for Op {
@@ -421,7 +421,7 @@ impl Graph {
             Some(Use { class: side.class, slots })
         };
         let both = |node: &Node| match &node.args[..] {
-            [Arg::Use(a), Arg::Use(b)] if node.op == of.into() => Some([there(a)?, there(b)?]),
+            [Arg::Use(a), Arg::Use(b)] if node.op == Op::Two(of) => Some([there(a)?, there(b)?]),
             _ => None,
         };
         self.classes[x.class].nodes.iter().filter_map(both).collect()
@@ -627,20 +627,41 @@ fn exact(op: Op, x: &[f64]) -> Option<f64> {
         let rest = s - a;
         Some(s).filter(|_| (a - (s - rest)) + (b - rest) == 0.0)
     };
-    let of = |two: Two| op == two.into();
     let result = match (op, x) {
         (Op::Inverse, &[a]) => quotient(1.0, a),
         (Op::Opposite, &[a]) => Some(-a),
-        (_, &[a, b]) if of(Two::Add) => sum(a, b),
-        (_, &[a, b]) if of(Two::Subtract) => sum(a, -b),
-        (_, &[a, b]) if of(Two::Multiply) => Some(a * b).filter(|p| is_product(a, b, *p)),
-        (_, &[a, b]) if of(Two::Divide) => quotient(a, b),
+        (Op::Two(Two::Add), &[a, b]) => sum(a, b),
+        (Op::Two(Two::Subtract), &[a, b]) => sum(a, -b),
+        (Op::Two(Two::Multiply), &[a, b]) => Some(a * b).filter(|p| is_product(a, b, *p)),
+        (Op::Two(Two::Divide), &[a, b]) => quotient(a, b),
         _ => None,
     };
     result.filter(|x| x.is_finite())
 }
 
 impl Shape {
+    pub fn node(op: impl Into<Op>, args: Vec<Shape>) -> Shape {
+        Shape::Node { op: op.into(), bound: vec![], args: args.into_iter().map(Inside::Shape).collect() }
+    }
+    pub fn index(name: Name) -> Shape {
+        Shape::Node { op: Op::Index, bound: vec![], args: [Inside::Name(name)].into() }
+    }
+    pub fn before(name: Name) -> Shape {
+        Shape::Node { op: Op::Before, bound: vec![], args: [Inside::Name(name)].into() }
+    }
+    pub fn number(&self) -> Option<f64> {
+        if let Shape::Node { op: Op::Number(bits), .. } = self { Some(f64::from_bits(*bits)) } else { None }
+    }
+    /// Both sides, when it is this operation.
+    pub fn sides(&self, of: Two) -> Option<[&Shape; 2]> {
+        match self {
+            Shape::Node { op, args, .. } if *op == Op::Two(of) => match &args[..] {
+                [Inside::Shape(a), Inside::Shape(b)] => Some([a, b]),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
     /// How many operations are written.
     pub fn length(&self) -> usize {
         match self {

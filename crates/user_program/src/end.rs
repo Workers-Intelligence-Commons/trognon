@@ -369,10 +369,10 @@ fn after_all_turns(steps: &[Step], all: &[Option<Value>], before: Id, (index, st
     let mut added = HashMap::from([(before, Range::only(0.0))]);
     for id in passing {
         let there = |x: Id| added.get(&x).copied();
-        let plus = |a: Id, b: Id| Some(corners(there(a)?, range(b)?, |x, y| x + y)).filter(|x| x.is_exact());
+        let plus = |a: Id, b: Id| Some(corners(Two::Add, there(a)?, range(b)?)).filter(|x| x.is_exact());
         let mine = match steps[id.at()] {
             Step::Two(Two::Add, a, b) => plus(a, b).or_else(|| plus(b, a)),
-            Step::Two(Two::Subtract, a, b) => there(a).zip(range(b)).map(|(x, y)| corners(x, y, |x, y| x - y)),
+            Step::Two(Two::Subtract, a, b) => there(a).zip(range(b)).map(|(x, y)| corners(Two::Subtract, x, y)),
             Step::If { yes, no, .. } => there(yes).zip(there(no)).map(|(x, y)| x.with(y)),
             _ => None,
         };
@@ -413,7 +413,7 @@ pub(crate) fn one_of(steps: &[Step], what: One, a: Id, of: &mut impl FnMut(Id) -
     if let (One::Floor, Step::Two(Two::Divide, x, y)) = (what, &steps[a.at()]) {
         let (x, y) = (of(*x), of(*y));
         if x.kind == Kind::Whole && y.kind == Kind::Whole && y.range.low > 0.0 && x.range.is_exact() {
-            let all = corners(x.range, y.range, |x, y| x / y);
+            let all = corners(Two::Divide, x.range, y.range);
             found.range = Range::new(all.low.floor(), all.high.floor());
         }
     }
@@ -481,8 +481,8 @@ pub(crate) fn one(what: One, a: Value) -> Value {
 }
 
 /// The range of what goes only up or only down with each of the two.
-fn corners(x: Range, y: Range, f: fn(f64, f64) -> f64) -> Range {
-    let all = [f(x.low, y.low), f(x.low, y.high), f(x.high, y.low), f(x.high, y.high)];
+fn corners(what: Two, x: Range, y: Range) -> Range {
+    let all = [(x.low, y.low), (x.low, y.high), (x.high, y.low), (x.high, y.high)].map(|(x, y)| what.of(x, y));
     if all.iter().any(|x| x.is_nan()) {
         return Range::ALL;
     }
@@ -490,19 +490,16 @@ fn corners(x: Range, y: Range, f: fn(f64, f64) -> f64) -> Range {
 }
 
 fn two(what: Two, a: Value, b: Value) -> Value {
-    let corners = |f| corners(a.range, b.range, f);
     let is_whole = a.kind == Kind::Whole && b.kind == Kind::Whole;
     let range = match what {
         Two::Less | Two::Equal => return Value::whole(Range::new(0.0, 1.0)),
         // By the maths. The format of what follows comes from it.
         Two::Divide if is_whole && b.range.low > 0.0 => {
-            return Value { range: corners(|x, y| x / y), ..real(&[a, b]) };
+            return Value { range: corners(what, a.range, b.range), ..real(&[a, b]) };
         }
         _ if !is_whole => return real(&[a, b]),
         Two::Divide => return real(&[a, b]),
-        Two::Add => corners(|x, y| x + y),
-        Two::Subtract => corners(|x, y| x - y),
-        Two::Multiply => corners(|x, y| x * y),
+        Two::Add | Two::Subtract | Two::Multiply => corners(what, a.range, b.range),
     };
     Value {
         kind: Kind::Whole,

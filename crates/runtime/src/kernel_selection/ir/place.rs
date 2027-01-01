@@ -101,21 +101,20 @@ fn by_rows(p: &Program, shape: &Shape, all: &mut Vec<ByRow>) {
     if places.len() < 3 || p.known(Id(id)).sizes.len() != places.len() || all.iter().any(|x| x.read == *shape) {
         return;
     }
-    let node = |op: Op, args: Vec<Shape>| Shape::Node { op, bound: vec![], args: args.into_iter().map(Inside::Shape).collect() };
     let size = |x: &Size| {
         let Size::Of(id) = x else { return None };
         match p.step(*id) {
-            Step::Number(x) => Some((*id, node((*x).into(), vec![]))),
-            Step::AtMost(_) => Some((*id, node(Op::Fixed(id.0), vec![]))),
+            Step::Number(x) => Some((*id, Shape::node(*x, vec![]))),
+            Step::AtMost(_) => Some((*id, Shape::node(Op::Fixed(id.0), vec![]))),
             _ => None,
         }
     };
     let (column, rows) = places.split_last().expect("there are three");
     let Some(sizes) = p.known(Id(id)).sizes[1..rows.len()].iter().map(size).collect::<Option<Vec<_>>>() else { return };
     let (each, sizes): (Vec<Id>, Vec<Shape>) = sizes.into_iter().unzip();
-    let next = |row, (x, size): (&Shape, Shape)| node(Two::Add.into(), vec![node(Two::Multiply.into(), vec![row, size]), x.clone()]);
+    let next = |row, (x, size): (&Shape, Shape)| Shape::node(Two::Add, vec![Shape::node(Two::Multiply, vec![row, size]), x.clone()]);
     let row = rows[1..].iter().zip(sizes).fold(rows[0].clone(), next);
-    let same = node(*op, vec![row.clone(), column.clone()]);
+    let same = Shape::node(*op, vec![row.clone(), column.clone()]);
     all.push(ByRow { table: Id(id), read: shape.clone(), places: rows.to_vec(), each, row, same });
 }
 
@@ -184,7 +183,7 @@ impl<'a> Search<'a> {
                         let mut scope: BTreeMap<Id, Shape> = piece.scope.iter().map(|(id, y)| (*id, x.put_in(y, &mut done))).collect();
                         for name in [x.outer, x.inner] {
                             if let Some(id) = indices.get(&name) {
-                                scope.entry(*id).or_insert_with(|| x.put_in(&Shape::Node { op: Op::Index, bound: vec![], args: [Inside::Name(name)].into() }, &mut done));
+                                scope.entry(*id).or_insert_with(|| x.put_in(&Shape::index(name), &mut done));
                             }
                         }
                         more.push(Piece { shape: x.put_in(&piece.shape, &mut done), step: piece.step, scope: scope.into_iter().collect() });
@@ -650,7 +649,7 @@ impl<'a> Search<'a> {
     /// What stands for each of these indices of the program in this piece.
     fn directions(&self, piece: &Piece, indices: &[Id]) -> Option<Vec<Shape>> {
         let one = |index: &Id| match self.program.step(*index) {
-            Step::Index { .. } => Some(piece.scope.iter().find(|x| x.0 == *index).map_or_else(|| Shape::Node { op: Op::Index, bound: vec![], args: [Inside::Name(index.0)].into() }, |x| x.1.clone())),
+            Step::Index { .. } => Some(piece.scope.iter().find(|x| x.0 == *index).map_or_else(|| Shape::index(index.0), |x| x.1.clone())),
             _ => None,
         };
         indices.iter().map(one).collect()
@@ -904,13 +903,11 @@ impl<'a> More<'a> {
             return names.get(name).copied();
         }
         let all = args.iter().map(|x| if let Inside::Shape(x) = x { self.shape(x, names) } else { None }).collect::<Option<Vec<Id>>>()?;
-        let one = |k: u8| [One::Exp, One::Log, One::Sin, One::Cos, One::Floor].into_iter().find(|x| *x as u8 == k);
-        let two = |k: u8| [Two::Add, Two::Subtract, Two::Multiply, Two::Divide, Two::Less, Two::Equal].into_iter().find(|x| *x as u8 == k);
         Some(match (*op, &all[..]) {
             (Op::Number(bits), []) => self.number(f64::from_bits(bits)),
             (Op::Fixed(id), []) => Id(id),
-            (Op::One(k), [a]) => self.writing.one(one(k)?, *a),
-            (Op::Two(k), [a, b]) => self.two(two(k)?, *a, *b),
+            (Op::One(what), [a]) => self.writing.one(what, *a),
+            (Op::Two(what), [a, b]) => self.two(what, *a, *b),
             (Op::If, [a, b, c]) => self.writing.choose(*a, *b, *c),
             (Op::Table(id), places) if self.program.known(Id(id)).sizes.len() == places.len() && !places.is_empty() => self.writing.read(Id(id), places),
             _ => return None,
