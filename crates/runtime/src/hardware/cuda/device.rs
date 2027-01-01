@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     ffi::{CStr, CString, c_char, c_void},
     ptr::null_mut,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use crate::kernel_selection::assembler::Code;
 use crate::kernel_selection::plan::{
@@ -326,9 +326,11 @@ impl Backend for Device {
         self.enough(widest, stages.len() + widest)?;
         let (main, ends) = (self.streams[0], &self.events[stages.len()..]);
         let (mut places, mut beside) = (places.into_iter().zip(records), vec![]);
+        let mut sent_at = vec![];
         let mut send = || -> Result<()> {
             check(unsafe { (cu.mark)(self.events[0], main) })?;
             for (k, launches) in stages.iter().enumerate() {
+                sent_at.push(Instant::now());
                 for (rank, launch) in launches.iter().enumerate() {
                     let ((tables, sizes), record) = places.next().expect("one for each launch");
                     let (range, groups, threads) = match launch.threads {
@@ -378,13 +380,15 @@ impl Backend for Device {
             check(unsafe { (cu.wait)(stream) })?;
         }
         sent?;
+        let end = Instant::now();
         let mut mistake = Mistake::default();
         check(unsafe { (cu.read)((&raw mut mistake).cast(), start, size_of::<Mistake>()) })?;
         let mut times = vec![];
-        for k in 0..stages.len() {
+        for (k, sent_at) in sent_at.into_iter().enumerate() {
             let mut milliseconds = 0f32;
             check(unsafe { (cu.between)(&mut milliseconds, self.events[k], self.events[k + 1]) })?;
-            times.push(Duration::from_secs_f64(milliseconds.max(0.0) as f64 / 1000.0));
+            // The system can stop this thread after the first mark and before the launch, and the hardware then does nothing.
+            times.push(Duration::from_secs_f64(milliseconds.max(0.0) as f64 / 1000.0).min(end - sent_at));
         }
         let outside = (mistake.is_there != 0).then_some(Outside { step: mistake.step, place: mistake.place, size: mistake.size as u64 });
         Ok(Done { times, outside, is_finished: mistake.unfinished == 0 })
