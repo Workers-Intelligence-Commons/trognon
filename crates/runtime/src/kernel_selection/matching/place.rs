@@ -374,8 +374,22 @@ impl<'a> Search<'a> {
             let mut slots: BTreeMap<Name, Vec<Slot>> = BTreeMap::new();
             let mut left = on.iter().copied();
             for x in names {
-                let is_result = of.results.iter().any(|y| y.along.contains(&Id(*x)));
-                let count = if is_result { fit.along.iter().zip(&of.results).find(|y| y.1.along.contains(&Id(*x)))?.0.iter().filter(|y| *y == x).count() } else { 1 };
+                let mut count = 1;
+                // Every result that reads the table along this index, with the indices of the program that stand for it there.
+                let reads = guide.results.iter().zip(&fit.along).zip(&self.wanted).filter(|((y, _), _)| y.1.contains(x) && y.0.reads_along(*name, *x));
+                let mut limits = reads.map(|((_, along), wanted)| along.iter().zip(wanted.along).filter(|y| y.0 == x).map(|y| self.limit(*y.1)).collect::<Option<Vec<Id>>>());
+                if let Some(first) = limits.next() {
+                    let first = first?;
+                    count = first.len();
+                    // A table has one order. Two results can only share it when their indices go as far, one after the other.
+                    for other in limits {
+                        let other = other?;
+                        if other.len() != count {
+                            return None;
+                        }
+                        first.iter().zip(other).for_each(|(a, b)| known.equal(*a, b));
+                    }
+                }
                 slots.insert(*x, left.by_ref().take(count).collect());
             }
             let (table, step) = self.table(hole, order, &slots, more, &mut known)?;
@@ -759,6 +773,13 @@ impl Known {
 }
 
 impl Shape {
+    /// Whether this unknown table is read somewhere along this index.
+    fn reads_along(&self, table: Name, index: Name) -> bool {
+        match self {
+            Shape::Hole { name, on } => *name == table && on.iter().flatten().any(|x| *x == index),
+            Shape::Node { args, .. } => args.iter().any(|x| matches!(x, Inside::Shape(x) if x.reads_along(table, index))),
+        }
+    }
     /// The names that nothing in the writing binds.
     pub(super) fn open_names(&self) -> Vec<Name> {
         fn of(shape: &Shape, inside: &mut Vec<Name>, all: &mut Vec<Name>) {

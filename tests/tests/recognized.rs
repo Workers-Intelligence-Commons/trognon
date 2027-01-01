@@ -918,6 +918,48 @@ fn a_kernel_is_found_where_its_sizes_are_special() {
     }
 }
 
+/// Two results read one table along one index of the kernel, and this index stands for p, q and r. The program can write its results
+/// in two orders, and one table then has its numbers in the order of both only for some sizes. The reference judges each place.
+#[test]
+fn a_table_that_two_results_read_has_one_order() {
+    let text = "(kernel (sizes n) (take a real_32 n) (take b real_32 n) (take c real_32 n) (give y real_32 (for (i n) (* (a i) (b i)))) (give z real_32 (for (i n) (+ (c i) (b i)))))";
+    let kernel = Known::new(Description::read(text, "two_results").unwrap_or_else(|x| panic!("{x}"))).unwrap_or_else(|x| panic!("{x}"));
+    // The order of the second result, which can also leave out an index.
+    let orders: [&[usize]; 8] = [&[0, 1, 2], &[0, 2, 1], &[1, 0, 2], &[1, 2, 0], &[2, 0, 1], &[2, 1, 0], &[0, 1], &[1, 0]];
+    // The indices that the shared table depends on.
+    let shared: [&[usize]; 3] = [&[0], &[1], &[0, 1]];
+    let sizes = [[2, 4, 1], [1, 4, 2], [2, 2, 2], [4, 1, 2], [2, 3, 1], [1, 1, 4]];
+    let found = shared_out(0..(orders.len() * shared.len() * sizes.len()) as u64, |n| {
+        let n = n as usize;
+        let (order, rest) = (orders[n % orders.len()], n / orders.len());
+        let (shared, sizes) = (shared[rest % shared.len()], sizes[rest / shared.len()]);
+        let mut w = Writing::new();
+        let sizes = sizes.map(|x| w.number(x as f64));
+        let at = sizes.map(|x| w.within(x));
+        let (mine, along): (Vec<Id>, Vec<Id>) = order.iter().map(|k| (sizes[*k], at[*k])).unzip();
+        let (a, c) = (w.given(REAL, &sizes), w.given(REAL, &mine));
+        let b = w.given(REAL, &shared.iter().map(|k| sizes[*k]).collect::<Vec<_>>());
+        let (a, c, b) = (w.read(a, &at), w.read(c, &along), w.read(b, &shared.iter().map(|k| at[*k]).collect::<Vec<_>>()));
+        let (y, z) = (times(&mut w, a, b), w.two(Two::Add, c, b));
+        w.for_all(y, &at);
+        w.for_all(z, &along);
+        let p = w.end().unwrap_or_else(|x| panic!("{x:?}"));
+        let values: [(Id, &[Id]); 2] = [(y, &at), (z, &along)];
+        let wanted = values.iter().map(|x| Wanted { value: x.0, along: x.1, has_any_order: false }).collect();
+        let mut search = Search::new(&p, wanted, &rules(), Guide::reach(&kernel.guides, MOST));
+        let mut more = More::new(&p);
+        let found: Vec<Placed> = kernel.guides.iter().flat_map(|guide| kernel.with(|of| search.places(of, guide, &mut more))).collect();
+        let p = more.writing.end().unwrap_or_else(|x| panic!("{x:?}"));
+        let number = |id: Id| parts::size(&p, id, &Default::default()).expect("every size is a number");
+        // A run refuses the other ones, because they ask that two sizes are equal.
+        let right: Vec<&Placed> = found.iter().filter(|x| x.same.iter().all(|(a, b)| number(*a) == number(*b))).collect();
+        right.iter().for_each(|x| judge(&kernel, &p, &values, x));
+        (order.len() == 3 && order.is_sorted(), right.len())
+    });
+    assert!(found.iter().all(|(is_same_order, count)| !is_same_order || *count > 0), "the results have the same order, and the kernel is not found");
+    println!("{} places for {} programs with two results", found.iter().map(|x| x.1).sum::<usize>(), found.len());
+}
+
 /// The kernel takes the largest score away from all of them, and the person did not.
 #[test]
 fn attention_is_found_and_not_with_two_limits() {
