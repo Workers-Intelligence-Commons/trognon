@@ -4,7 +4,7 @@
 //! with the sizes at their minimum, in the middle and at their maximum. Between two of them the time follows a straight
 //! line. A part runs alone, with tables full of one number, and is measured for all the places where it is the same.
 
-use super::{Aim, Does, Extent, Given, Item, Made, Parts, Plan, Ready, Room, Sequential, Step, Stop, Table, Ways, Work, longest_of};
+use super::{Aim, Does, Extent, Given, Item, Made, Parts, Plan, Planner, Ready, Room, Step, Stop, Table, Ways, Work, layout::Layout, longest_of};
 use crate::kernel_selection::plan::{
     backend::Failure,
     chosen::{Chosen, changes},
@@ -71,52 +71,53 @@ fn forget(judged: &mut HashSet<Vec<usize>>, changed: &[HashSet<usize>], before: 
     judged.retain(|all| all.iter().all(|&k| !is_touched[k]));
 }
 
-impl Sequential {
+impl Planner {
     /// Everything that the choice depends on, but the memory. What is not here must not change a choice.
     fn facts(&self, all: &[Made]) -> Facts {
         let mut found = vec![("trognon.version", env!("CARGO_PKG_VERSION").into()), ("trognon.content", env!("TROGNON_CONTENT").into())];
-        found.extend(self.on.facts());
-        found.extend(facts::of_system());
+        found.extend(self.limits.facts.iter().cloned());
         found.push(("program", fingerprint([format!("{:?}", self.program.steps()).as_bytes()])));
         found.push(("results", fingerprint([format!("{all:?}").as_bytes()])));
         let kernels: Vec<&[u8]> = self.used.iter().map(|x| x.kernel.content.as_bytes()).collect();
         found.push(("kernels.places", kernels.len().to_string()));
         found.push(("kernels", fingerprint(kernels)));
-        found.push(("launch.longest", format!("{} us", self.on.longest.as_micros())));
+        found.push(("launch.longest", format!("{} us", self.limits.longest.as_micros())));
         facts::cleaned(found)
     }
 
     /// Does this, and leaves none of the plans that it tried. Without a table, a value is calculated again everywhere it
     /// serves, so the code of a try can grow without end. It is given up when it is longer than those of the first plan by
     /// more than what this machine prepares at once.
-    pub(super) fn tried<T>(&mut self, all: &[Made], search: impl FnOnce(&mut Sequential) -> Result<T, Stop>) -> Result<T, Stop> {
+    pub(super) async fn tried<T>(&mut self, all: &[Made], search: impl AsyncFnOnce(&mut Planner) -> Result<T, Stop>) -> Result<T, Stop> {
         let before: HashSet<_> = self.plans.keys().cloned().collect();
         // The search writes it again with each of its choices, and this can be longer.
         let first = self.write(all, &[])?;
         let again = self.write(all, &first.2)?;
         self.written.longest = Some(longest_of(&first.0).max(longest_of(&again.0)) + self.at_once);
-        let found = search(self);
+        let found = search(self).await;
         self.written.longest = None;
         self.plans.retain(|x, _| before.contains(x));
         found
     }
 
     /// The fastest ways for the sizes of this run.
-    pub(super) fn fastest(&mut self, given: &Given, all: &[Made]) -> Result<Ways, Stop> {
+    pub(super) async fn fastest(&mut self, given: &Given, all: &[Made]) -> Result<Ways, Stop> {
         if !self.found.contains_key(all) {
-            let cache = self.cache.clone().filter(|x| x.is_wanted());
-            let facts = cache.as_ref().map(|_| self.facts(all)).unwrap_or_default();
-            let known = cache.as_ref().and_then(|x| x.find(&facts, self.on.available()));
+            let facts = if self.asks.is_remembering().await { Some(self.facts(all)) } else { None };
+            let known = match &facts {
+                Some(facts) => self.asks.remembered(facts.clone()).await,
+                None => None,
+            };
             let chosen = match known {
                 Some(chosen) => chosen,
                 None => {
-                    let chosen = match self.tried(all, |x| x.measure(all)) {
+                    let chosen = match self.tried(all, async |x: &mut Planner| x.measure(all).await).await {
                         // Whatever the search met, the first plan serves (ADR 0064).
                         Err(Stop::NotYet(_)) => Chosen::default(),
                         found => found?,
                     };
-                    if let Some(cache) = cache.filter(|_| !chosen.ways.is_empty()) {
-                        cache.add(&facts, &chosen);
+                    if let Some(facts) = facts.filter(|_| !chosen.ways.is_empty()) {
+                        self.asks.remember(facts, chosen.clone()).await;
                     }
                     chosen
                 }
@@ -128,20 +129,20 @@ impl Sequential {
 
     /// The first ways that fit, when those that serve before anything is measured do not. A value without a table is
     /// calculated again each time, so the tables that spare the fewest calculations for their size leave first.
-    pub(super) fn leaner(&mut self, given: &Given, all: &[Made]) -> Result<Option<Ways>, Stop> {
+    pub(super) async fn leaner(&mut self, given: &Given, all: &[Made]) -> Result<Option<Ways>, Stop> {
         let mut x = Try { given: given.clone(), ..Try::default() };
         let Parts { choices, .. } = Parts::new(&self.program, all, Origins::FIRST, &mut self.written)?;
         let mut stored: Vec<(Id, f64)> = choices.into_iter().filter(|x| x.1.has_table_at_first()).map(|(id, counts)| (id, counts.times / counts.cells)).collect();
         stored.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         let without = |count: usize| -> Ways { stored[..count].iter().map(|x| (x.0, Origin::Again)).collect() };
-        let mut is_fit = |new: &mut Sequential, count: usize| match new.plan(all, &without(count)) {
-            Ok(mut plan) => new.fits(&mut plan, &mut x, all, &mut { u64::MAX }),
+        let mut is_fit = async |new: &mut Planner, count: usize| match new.plan(all, &without(count)) {
+            Ok(mut plan) => new.fits(&mut plan, &mut x, all, &mut { u64::MAX }).await,
             // This way cannot be prepared.
             Err(_) => Ok(false),
         };
         // Few at first, because each one that leaves can make the code of the others longer.
         let (mut low, mut high) = (0, 1.min(stored.len()));
-        while high > low && !is_fit(self, high)? {
+        while high > low && !is_fit(self, high).await? {
             (low, high) = (high, (high * 2).min(stored.len()));
         }
         if high == low {
@@ -149,44 +150,45 @@ impl Sequential {
         }
         while low + 1 < high {
             let middle = (low + high) / 2;
-            if is_fit(self, middle)? { high = middle } else { low = middle }
+            if is_fit(self, middle).await? { high = middle } else { low = middle }
         }
         Ok(Some(without(high)))
     }
 
     /// The fastest ways that fit for a run of this size, when those chosen for all the sizes do not.
-    pub(super) fn smallest(&mut self, given: &Given, all: &[Made]) -> Result<Ways, Stop> {
+    pub(super) async fn smallest(&mut self, given: &Given, all: &[Made]) -> Result<Ways, Stop> {
         let of_this_run = || Try { given: given.clone(), ..Try::default() };
         let ways = self.plan(all, &[])?.choices;
-        let mut ways = self.that_fit(ways, of_this_run(), all)?;
+        let mut ways = self.that_fit(ways, of_this_run(), all).await?;
         let mut plan = self.plan(all, &ways)?;
-        if self.fits(&mut plan, &mut of_this_run(), all, &mut { u64::MAX })?
-            && let Some(found) = self.search(&ways, &ways, &mut of_this_run(), all, &mut { u64::MAX })?
+        if self.fits(&mut plan, &mut of_this_run(), all, &mut { u64::MAX }).await?
+            && let Some(found) = self.search(&ways, &ways, &mut of_this_run(), all, &mut { u64::MAX }).await?
         {
             ways = found;
         }
-        self.smallest.insert((all.to_vec(), size_of(given)), (ways.clone(), self.on.available()));
+        self.smallest.insert((all.to_vec(), size_of(given)), (ways.clone(), self.asks.available().await));
         Ok(ways)
     }
     /// The same, when they were already looked for. With more memory than then, others can be faster.
-    pub(super) fn known_smallest(&self, given: &Given, all: &[Made]) -> Option<Ways> {
+    pub(super) async fn known_smallest(&self, given: &Given, all: &[Made]) -> Option<Ways> {
         if self.smallest.is_empty() {
             return None;
         }
-        self.smallest.get(&(all.to_vec(), size_of(given))).filter(|x| self.on.available() <= x.1).map(|x| x.0.clone())
+        let available = self.asks.available().await;
+        self.smallest.get(&(all.to_vec(), size_of(given))).filter(|x| available <= x.1).map(|x| x.0.clone())
     }
 
     /// The fastest settings of each kernel for these sizes, each one measured alone: they change neither what it reads nor what
     /// it gives.
-    fn settle(&mut self, x: &mut Try, ways: &Ways) -> Result<(), Stop> {
+    async fn settle(&mut self, x: &mut Try, ways: &Ways) -> Result<(), Stop> {
         for rank in 0..self.placed.len() {
             if ways.iter().any(|x| self.placed[rank].gives.value() == Some(x.0)) {
-                self.settle_one(x, rank)?;
+                self.settle_one(x, rank).await?;
             }
         }
         Ok(())
     }
-    fn settle_one(&mut self, x: &mut Try, rank: usize) -> Result<(), Stop> {
+    async fn settle_one(&mut self, x: &mut Try, rank: usize) -> Result<(), Stop> {
         if x.settings.contains_key(&rank) {
             return Ok(());
         }
@@ -196,7 +198,7 @@ impl Sequential {
             // How far a table that the kernel reads goes can depend on what the runs keep.
             let read = self.placed[rank].tables.iter().filter_map(|x| if let Table::Made(made) = x { Some(made) } else { None });
             let (_, asked) = self.sizes_of(&items, read);
-            match self.ask(&asked, &mut x.room, &x.given) {
+            match self.ask(&asked, &mut x.room, &x.given).await {
                 Ok(()) => {}
                 Err(Stop::Hardware(failure)) => return Err(Stop::Hardware(failure)),
                 Err(_) => break,
@@ -206,13 +208,13 @@ impl Sequential {
                 found => found?,
             }
             let mut work = self.ready(&items).all;
-            match self.prepare(&work) {
+            match Box::pin(self.prepare(&work)).await {
                 Ok(()) => {}
                 Err(Stop::Hardware(Failure::Lacks(_) | Failure::Refused)) => continue,
                 Err(stop) => return Err(stop),
             }
             // The first one that serves is known even when there is no room to measure it.
-            let time = self.time_of(&mut work, x, best.1)?.unwrap_or(f64::INFINITY);
+            let time = Box::pin(self.time_of(&mut work, x, best.1)).await?.unwrap_or(f64::INFINITY);
             if best.0 == 0 || time < best.1 {
                 best = (setting, time);
             }
@@ -221,32 +223,32 @@ impl Sequential {
         Ok(())
     }
     /// The settings of this kernel for a run whose sizes those that were chosen do not accept, or 0 when none does.
-    pub(super) fn other_settings(&mut self, rank: usize, given: &Given) -> Result<u32, Stop> {
+    pub(super) async fn other_settings(&mut self, rank: usize, given: &Given) -> Result<u32, Stop> {
         let key = (rank, size_of(given));
         if let Some(x) = self.others.get(&key) {
             return Ok(*x);
         }
         let mut x = Try { given: given.clone(), ..Try::default() };
-        self.settle_one(&mut x, rank)?;
+        self.settle_one(&mut x, rank).await?;
         self.others.insert(key, x.settings[&rank]);
         Ok(x.settings[&rank])
     }
 
-    fn measure(&mut self, all: &[Made]) -> Result<Chosen, Stop> {
+    async fn measure(&mut self, all: &[Made]) -> Result<Chosen, Stop> {
         let ways = self.plan(all, &[])?.choices;
         if ways.is_empty() {
             return Ok(Chosen::default());
         }
-        let ways = self.that_fit(ways, self.invented(0.0), all)?;
+        let ways = self.that_fit(ways, self.invented(0.0), all).await?;
         let mut first = self.plan(all, &ways)?;
         let mut most = u64::MAX;
-        let mut tries = self.tries(&mut first, all, &mut most)?;
+        let mut tries = self.tries(&mut first, all, &mut most).await?;
         // The fastest plan at each size.
         let mut plans: Vec<Ways> = vec![];
         let mut fastest = ways.clone();
         for (k, x) in tries.iter_mut().enumerate() {
             // A plan that cannot be measured at a size says nothing there, nor at the larger ones.
-            let Some(found) = self.search(&ways, &fastest, x, all, &mut most)? else {
+            let Some(found) = self.search(&ways, &fastest, x, all, &mut most).await? else {
                 tries.truncate(k);
                 break;
             };
@@ -255,7 +257,7 @@ impl Sequential {
         }
         let Some(last) = tries.last_mut() else { return Ok(Chosen::default()) };
         let mut plan = self.plan(all, &fastest)?;
-        let least = self.bytes_of(&mut plan, last, all)?.unwrap_or(0);
+        let least = self.bytes_of(&mut plan, last, all).await?.unwrap_or(0);
         let sizes: Vec<u64> = tries.iter().map(Try::size).collect();
         // The choices of a plan serve together, so all of them change at the same size. Apart, a kernel could end before the
         // one that takes its place begins.
@@ -263,8 +265,11 @@ impl Sequential {
         for k in 1..plans.len() {
             let mut more = [0.0; 2];
             for (more, x) in more.iter_mut().zip(&mut tries[k - 1..=k]) {
-                let [before, after] = [k - 1, k].map(|k| self.total(all, &plans[k], x, f64::INFINITY).map(|x| x.and_then(|x| x.0).unwrap_or(f64::INFINITY)));
-                *more = after? - before?;
+                let mut times = [0.0; 2];
+                for (time, k) in times.iter_mut().zip([k - 1, k]) {
+                    *time = self.total(all, &plans[k], x, f64::INFINITY).await?.and_then(|x| x.0).unwrap_or(f64::INFINITY);
+                }
+                *more = times[1] - times[0];
             }
             let start = match changes(&sizes[k - 1..=k], &more)[..] {
                 [_, (start, _)] => start,
@@ -279,14 +284,14 @@ impl Sequential {
 
     /// The minimum, the middle and the maximum. The maximum is that of the program, or the largest that fits. `most` is
     /// what a larger one needs.
-    fn tries(&mut self, plan: &mut Plan, all: &[Made], most: &mut u64) -> Result<Vec<Try>, Stop> {
+    async fn tries(&mut self, plan: &mut Plan, all: &[Made], most: &mut u64) -> Result<Vec<Try>, Stop> {
         let mut found = vec![self.invented(0.0)];
-        if !self.fits(plan, &mut found[0], all, most)? {
+        if !self.fits(plan, &mut found[0], all, most).await? {
             return Ok(vec![]);
         }
         let mut last = self.invented(1.0);
         let mut part = 1.0;
-        if last.given.sizes != found[0].given.sizes && !self.fits(plan, &mut last, all, most)? {
+        if last.given.sizes != found[0].given.sizes && !self.fits(plan, &mut last, all, most).await? {
             let (mut low, mut high) = ((0.0, self.invented(0.0)), (1.0, last));
             loop {
                 let middle = (low.0 + high.0) / 2.0;
@@ -295,12 +300,12 @@ impl Sequential {
                     break;
                 }
                 // Only the maximum of the program says that more memory would serve.
-                if self.fits(plan, &mut x, all, &mut { u64::MAX })? { low = (middle, x) } else { high = (middle, x) }
+                if self.fits(plan, &mut x, all, &mut { u64::MAX }).await? { low = (middle, x) } else { high = (middle, x) }
             }
             (part, last) = low;
         }
         let mut middle = self.invented(part / 2.0);
-        if self.fits(plan, &mut middle, all, &mut { u64::MAX })? {
+        if self.fits(plan, &mut middle, all, &mut { u64::MAX }).await? {
             found.push(middle);
         }
         found.push(last);
@@ -337,20 +342,23 @@ impl Sequential {
         is_small(&values.iter().map(|&k| self.others(ways, k, settings).len()).collect::<Vec<_>>())
     }
 
+    async fn layout_for(&mut self, plan: &mut Plan, x: &mut Try, all: &[Made]) -> Result<Layout, Stop> {
+        self.asked_for(&plan.asked, &plan.items, x).await?;
+        self.layout(plan, &mut x.room, &x.given, all).await
+    }
     /// The bytes that a plan needs, with room for what one part reads and never changes. None when a size has no answer.
-    fn bytes_of(&mut self, plan: &mut Plan, x: &mut Try, all: &[Made]) -> Result<Option<u64>, Stop> {
-        let found = self.ask(&plan.asked, &mut x.room, &x.given).and_then(|_| self.accept(&plan.items, &mut x.room, &x.given));
-        let found = found.and_then(|_| self.layout(plan, &mut x.room, &x.given, all));
-        match found {
+    async fn bytes_of(&mut self, plan: &mut Plan, x: &mut Try, all: &[Made]) -> Result<Option<u64>, Stop> {
+        match self.layout_for(plan, x, all).await {
             Ok(layout) => Ok(Some(layout.most)),
             Err(Stop::Hardware(failure)) => Err(Stop::Hardware(failure)),
             Err(_) => Ok(None),
         }
     }
     /// Whether a plan fits. When it does not, `most` is not more than what it needs.
-    fn fits(&mut self, plan: &mut Plan, x: &mut Try, all: &[Made], most: &mut u64) -> Result<bool, Stop> {
-        let bytes = self.bytes_of(plan, x, all)?;
-        let is_fit = bytes.is_some_and(|x| x <= self.on.available());
+    async fn fits(&mut self, plan: &mut Plan, x: &mut Try, all: &[Made], most: &mut u64) -> Result<bool, Stop> {
+        let bytes = self.bytes_of(plan, x, all).await?;
+        let available = self.asks.available().await;
+        let is_fit = bytes.is_some_and(|x| x <= available);
         if !is_fit {
             *most = bytes.unwrap_or(u64::MAX).min(*most);
         }
@@ -359,8 +367,8 @@ impl Sequential {
 
     /// The fastest ways found at these sizes. The search starts from `near`, the fastest ways at other sizes, because few of them
     /// change with the size.
-    fn search(&mut self, first: &Ways, near: &Ways, x: &mut Try, all: &[Made], most: &mut u64) -> Result<Option<Ways>, Stop> {
-        self.settle(x, first)?;
+    async fn search(&mut self, first: &Ways, near: &Ways, x: &mut Try, all: &[Made], most: &mut u64) -> Result<Option<Ways>, Stop> {
+        self.settle(x, first).await?;
         // The settings of a kernel are those of these sizes, and it does not serve when none is accepted.
         let of_these_sizes = |&(id, origin): &(Id, Origin)| match origin {
             Origin::Kernel { rank, to, .. } => match x.settings[&rank] {
@@ -371,12 +379,12 @@ impl Sequential {
         };
         let near: Ways = near.iter().map(of_these_sizes).collect();
         let mut now = first.clone();
-        let Some((Some(mut best), mut items)) = self.total(all, &now, x, f64::INFINITY)? else { return Ok(None) };
+        let Some((Some(mut best), mut items)) = self.total(all, &now, x, f64::INFINITY).await? else { return Ok(None) };
         // At other sizes it can be much slower than the first ones, so it is given up as soon as it takes longer.
         if near != now
-            && let Some((Some(time), new)) = self.total(all, &near, x, best)?
+            && let Some((Some(time), new)) = self.total(all, &near, x, best).await?
             && let Ok(mut plan) = self.plan(all, &near)
-            && self.fits(&mut plan, x, all, most)?
+            && self.fits(&mut plan, x, all, most).await?
         {
             (now, best, items) = (near, time, new);
         }
@@ -392,7 +400,7 @@ impl Sequential {
         loop {
             let Some(k) = waiting.pop_front() else {
                 // No value alone makes it faster, so several are changed at once.
-                let Some((ways, time, new, pair)) = self.together(&now, x, all, most, (best, &items), &changed, &refused, &mut judged)? else {
+                let Some((ways, time, new, pair)) = self.together(&now, x, all, most, (best, &items), &changed, &refused, &mut judged).await? else {
                     if is_whole {
                         break;
                     }
@@ -410,11 +418,11 @@ impl Sequential {
             let mut better: Option<(Ways, f64, HashSet<usize>)> = None;
             for ways in self.others(&now, k, &x.settings) {
                 let least = better.as_ref().map_or(best, |x| x.1);
-                let Some((time, new)) = self.total(all, &ways, x, least)? else { continue };
+                let Some((time, new)) = self.total(all, &ways, x, least).await? else { continue };
                 touched.get_or_insert_default().extend(items.symmetric_difference(&new));
                 let Some(time) = time.filter(|x| *x < least) else { continue };
                 let Ok(mut plan) = self.plan(all, &ways) else { continue };
-                if !self.fits(&mut plan, x, all, most)? {
+                if !self.fits(&mut plan, x, all, most).await? {
                     refused.insert(k);
                     continue;
                 }
@@ -432,7 +440,7 @@ impl Sequential {
 
     /// A faster plan that fits, where the ways of several values change.
     #[allow(clippy::too_many_arguments)]
-    fn together(&mut self, now: &Ways, x: &mut Try, all: &[Made], most: &mut u64, (best, items): (f64, &HashSet<usize>), changed: &[HashSet<usize>], refused: &HashSet<usize>, judged: &mut HashSet<Vec<usize>>) -> Result<Option<Better>, Stop> {
+    async fn together(&mut self, now: &Ways, x: &mut Try, all: &[Made], most: &mut u64, (best, items): (f64, &HashSet<usize>), changed: &[HashSet<usize>], refused: &HashSet<usize>, judged: &mut HashSet<Vec<usize>>) -> Result<Option<Better>, Stop> {
         // Values that share no part can be judged apart, unless one has to make room for another.
         let mut left: Vec<usize> = (0..now.len()).collect();
         while let Some(first) = left.pop() {
@@ -447,7 +455,7 @@ impl Sequential {
             }
             group.sort_unstable();
             if self.is_small(now, &group, &x.settings) && !judged.contains(&group) {
-                if let Some(better) = self.every(now, &group, x, all, most, best)? {
+                if let Some(better) = self.every(now, &group, x, all, most, best).await? {
                     return Ok(Some(better));
                 }
                 judged.insert(group);
@@ -456,14 +464,14 @@ impl Sequential {
         if self.is_small(now, &(0..now.len()).collect::<Vec<_>>(), &x.settings) {
             return Ok(None);
         }
-        match self.pair(now, x, all, most, best, changed, refused, judged)? {
-            None => self.chain(now, x, all, most, (best, items), changed),
+        match self.pair(now, x, all, most, best, changed, refused, judged).await? {
+            None => self.chain(now, x, all, most, (best, items), changed).await,
             found => Ok(found),
         }
     }
 
     /// The fastest plan that fits among all those where only these values change, when it is faster.
-    fn every(&mut self, now: &Ways, group: &[usize], x: &mut Try, all: &[Made], most: &mut u64, best: f64) -> Result<Option<Better>, Stop> {
+    async fn every(&mut self, now: &Ways, group: &[usize], x: &mut Try, all: &[Made], most: &mut u64, best: f64) -> Result<Option<Better>, Stop> {
         let mut faster = vec![];
         let mut every = vec![(now.clone(), vec![])];
         for &k in group {
@@ -478,11 +486,11 @@ impl Sequential {
             // those that fit are measured.
             if best.is_infinite() {
                 let Ok(mut plan) = self.plan(all, &ways) else { continue };
-                if !self.fits(&mut plan, x, all, most)? {
+                if !self.fits(&mut plan, x, all, most).await? {
                     continue;
                 }
             }
-            if let Some((Some(time), items)) = self.total(all, &ways, x, best)?
+            if let Some((Some(time), items)) = self.total(all, &ways, x, best).await?
                 && time < best
             {
                 faster.push((ways, time, items, values));
@@ -491,7 +499,7 @@ impl Sequential {
         faster.sort_by(|a, b| a.1.total_cmp(&b.1));
         for better in faster {
             if let Ok(mut plan) = self.plan(all, &better.0)
-                && self.fits(&mut plan, x, all, most)?
+                && self.fits(&mut plan, x, all, most).await?
             {
                 return Ok(Some(better));
             }
@@ -502,7 +510,7 @@ impl Sequential {
     /// A faster plan that fits, where the ways of two values change. They have to share a part, or one of them has to make
     /// room for the other.
     #[allow(clippy::too_many_arguments)]
-    fn pair(&mut self, now: &Ways, x: &mut Try, all: &[Made], most: &mut u64, best: f64, changed: &[HashSet<usize>], refused: &HashSet<usize>, judged: &mut HashSet<Vec<usize>>) -> Result<Option<Better>, Stop> {
+    async fn pair(&mut self, now: &Ways, x: &mut Try, all: &[Made], most: &mut u64, best: f64, changed: &[HashSet<usize>], refused: &HashSet<usize>, judged: &mut HashSet<Vec<usize>>) -> Result<Option<Better>, Stop> {
         for i in 0..now.len() {
             for j in i + 1..now.len() {
                 if changed[i].is_disjoint(&changed[j]) && !refused.contains(&i) && !refused.contains(&j) {
@@ -513,10 +521,10 @@ impl Sequential {
                 }
                 let mut is_faster = false;
                 for ways in self.others(now, i, &x.settings).iter().flat_map(|ways| self.others(ways, j, &x.settings)).collect::<Vec<_>>() {
-                    let Some((Some(time), items)) = self.total(all, &ways, x, best)?.filter(|x| x.0.is_some_and(|time| time < best)) else { continue };
+                    let Some((Some(time), items)) = self.total(all, &ways, x, best).await?.filter(|x| x.0.is_some_and(|time| time < best)) else { continue };
                     is_faster = true;
                     let Ok(mut plan) = self.plan(all, &ways) else { continue };
-                    if self.fits(&mut plan, x, all, most)? {
+                    if self.fits(&mut plan, x, all, most).await? {
                         return Ok(Some((ways, time, items, vec![i, j])));
                     }
                 }
@@ -531,7 +539,7 @@ impl Sequential {
     /// A faster plan that fits, where the ways of more than two values change. Each value changes once, the one that gives the
     /// fastest plan first, even when this plan is slower than the one before. One of the plans on the way can be the fastest.
     /// It ends when the new parts alone would take as long as the whole plan that they have to beat.
-    fn chain(&mut self, now: &Ways, x: &mut Try, all: &[Made], most: &mut u64, (best, items): (f64, &HashSet<usize>), changed: &[HashSet<usize>]) -> Result<Option<Better>, Stop> {
+    async fn chain(&mut self, now: &Ways, x: &mut Try, all: &[Made], most: &mut u64, (best, items): (f64, &HashSet<usize>), changed: &[HashSet<usize>]) -> Result<Option<Better>, Stop> {
         let (mut ways, mut done): (Ways, Vec<usize>) = (now.clone(), vec![]);
         let (mut time, mut items) = (best, items.clone());
         // How much longer the plan takes with each value changed, and the parts that change. It is the same while they stay.
@@ -545,7 +553,7 @@ impl Sequential {
                     Some((Time::Is(more), _)) => *more,
                     Some((Time::Over(more), _)) if time + more >= most => continue,
                     _ => {
-                        let found = self.total(all, &new, x, most)?;
+                        let found = self.total(all, &new, x, most).await?;
                         let touched = found.as_ref().map_or_else(|| changed[k].clone(), |x| items.symmetric_difference(&x.1).copied().collect());
                         let more = match found {
                             Some((Some(found), _)) => Time::Is(found - time),
@@ -563,13 +571,13 @@ impl Sequential {
             }
             let Some((_, k, faster)) = next else { break };
             ways = faster;
-            let Some((Some(found), new)) = self.total(all, &ways, x, f64::INFINITY)? else { break };
+            let Some((Some(found), new)) = self.total(all, &ways, x, f64::INFINITY).await? else { break };
             known.retain(|_, x| items.symmetric_difference(&new).all(|item| !x.1.contains(item)));
             (time, items) = (found, new);
             done.push(k);
             if time < best
                 && let Ok(mut plan) = self.plan(all, &ways)
-                && self.fits(&mut plan, x, all, most)?
+                && self.fits(&mut plan, x, all, most).await?
             {
                 return Ok(Some((ways, time, items, done)));
             }
@@ -578,22 +586,22 @@ impl Sequential {
     }
 
     /// These ways, or others that need less memory until a run fits.
-    fn that_fit(&mut self, mut ways: Ways, mut x: Try, all: &[Made]) -> Result<Ways, Stop> {
-        self.settle(&mut x, &ways)?;
+    async fn that_fit(&mut self, mut ways: Ways, mut x: Try, all: &[Made]) -> Result<Ways, Stop> {
+        self.settle(&mut x, &ways).await?;
         let settings = x.settings.clone();
-        let mut bytes = |new: &mut Sequential, ways: &Ways| match new.plan(all, ways) {
-            Ok(mut plan) => new.bytes_of(&mut plan, &mut x, all).map(|x| x.unwrap_or(u64::MAX)),
+        let mut bytes = async |new: &mut Planner, ways: &Ways| match new.plan(all, ways) {
+            Ok(mut plan) => new.bytes_of(&mut plan, &mut x, all).await.map(|x| x.unwrap_or(u64::MAX)),
             Err(_) => Ok(u64::MAX),
         };
-        let mut least = bytes(self, &ways)?;
+        let mut least = bytes(self, &ways).await?;
         let group: Vec<usize> = (0..ways.len()).collect();
-        if least > self.on.available() && self.is_small(&ways, &group, &settings) {
-            return Ok(self.every(&ways, &group, &mut x, all, &mut { u64::MAX }, f64::INFINITY)?.map_or(ways, |x| x.0));
+        if least > self.asks.available().await && self.is_small(&ways, &group, &settings) {
+            return Ok(self.every(&ways, &group, &mut x, all, &mut { u64::MAX }, f64::INFINITY).await?.map_or(ways, |x| x.0));
         }
-        while least > self.on.available() {
+        while least > self.asks.available().await {
             let mut better = None;
             for ways in (0..ways.len()).flat_map(|k| self.others(&ways, k, &settings)).collect::<Vec<_>>() {
-                let found = bytes(self, &ways)?;
+                let found = bytes(self, &ways).await?;
                 if found < least {
                     (least, better) = (found, Some(ways));
                 }
@@ -604,14 +612,18 @@ impl Sequential {
         Ok(ways)
     }
 
+    async fn asked_for(&mut self, asked: &[Made], items: &[Item], x: &mut Try) -> Result<(), Stop> {
+        self.ask(asked, &mut x.room, &x.given).await?;
+        self.accept(items, &mut x.room, &x.given)
+    }
     /// The seconds that a plan takes, when it is at most `most`, and the addresses of its items. None when it cannot be
     /// prepared.
-    fn total(&mut self, all: &[Made], ways: &Ways, x: &mut Try, most: f64) -> Result<Option<(Option<f64>, HashSet<usize>)>, Stop> {
+    async fn total(&mut self, all: &[Made], ways: &Ways, x: &mut Try, most: f64) -> Result<Option<(Option<f64>, HashSet<usize>)>, Stop> {
         let Ok((items, made, _)) = self.write(all, ways) else { return Ok(None) };
         let addresses = items.iter().map(Item::address).collect();
         let new: Vec<Item> = items.iter().filter(|item| !x.items.contains_key(&item.address())).cloned().collect();
         let (_, asked) = self.sizes_of(&items, made.keys());
-        match self.ask(&asked, &mut x.room, &x.given).and_then(|_| self.accept(&items, &mut x.room, &x.given)) {
+        match self.asked_for(&asked, &items, x).await {
             Ok(()) => {}
             Err(Stop::Hardware(failure)) => return Err(Stop::Hardware(failure)),
             Err(_) => return Ok(None),
@@ -622,14 +634,14 @@ impl Sequential {
             time += match x.asked.get(&asked) {
                 Some(time) => *time,
                 None => {
-                    let Some((Some(found), _)) = self.total(std::slice::from_ref(&asked), &vec![], x, f64::INFINITY)? else { return Ok(None) };
+                    let Some((Some(found), _)) = Box::pin(self.total(std::slice::from_ref(&asked), &vec![], x, f64::INFINITY)).await? else { return Ok(None) };
                     x.asked.insert(asked, found);
                     found
                 }
             };
         }
         for (item, work) in new.iter().zip(&mut self.ready(&new).all) {
-            let found = match self.time_of(std::slice::from_mut(work), x, most - time) {
+            let found = match Box::pin(self.time_of(std::slice::from_mut(work), x, most - time)).await {
                 Err(Stop::Hardware(Failure::Lacks(_) | Failure::Refused)) => return Ok(None),
                 found => found?,
             };
@@ -641,18 +653,18 @@ impl Sequential {
     }
 
     /// The seconds that this work takes. None when it takes more than `most`, or when a part has no room.
-    fn time_of(&mut self, work: &mut [Work], x: &mut Try, most: f64) -> Result<Option<f64>, Stop> {
+    async fn time_of(&mut self, work: &mut [Work], x: &mut Try, most: f64) -> Result<Option<f64>, Stop> {
         let mut all = 0.0;
         for work in work {
             let time = match work {
-                Work::Part(ready) => self.time_of_part(ready, x, most - all)?,
+                Work::Part(ready) => self.time_of_part(ready, x, most - all).await?,
                 // One step in the middle counts for all of them.
                 Work::Steps { along, count, starts, nexts } => {
                     let count = self.extent(*count, &x.room, &x.given)?;
-                    let starts = self.time_of(&mut starts.all, x, most - all)?;
+                    let starts = Box::pin(self.time_of(&mut starts.all, x, most - all)).await?;
                     x.room.steps.insert(*along, count.div_ceil(2));
                     match starts {
-                        Some(starts) if count > 0 => self.time_of(&mut nexts.all, x, (most - all - starts) / count as f64)?.map(|x| starts + x * count as f64),
+                        Some(starts) if count > 0 => Box::pin(self.time_of(&mut nexts.all, x, (most - all - starts) / count as f64)).await?.map(|x| starts + x * count as f64),
                         starts => starts,
                     }
                 }
@@ -666,7 +678,7 @@ impl Sequential {
         Ok(Some(all))
     }
 
-    fn time_of_part(&mut self, ready: &mut Ready, x: &mut Try, most: f64) -> Result<Option<f64>, Stop> {
+    async fn time_of_part(&mut self, ready: &mut Ready, x: &mut Try, most: f64) -> Result<Option<f64>, Stop> {
         let (count, _) = self.size_of_work(&ready.part, &x.room, &x.given)?;
         // The rank of a step only names it in an error, and it is the one difference between two layers of a model.
         let of = |&size: &Extent| if let Extent::Rank(_) = size { Ok(0) } else { self.extent(size, &x.room, &x.given) };
@@ -677,8 +689,8 @@ impl Sequential {
             Some(Time::Over(time)) if *time >= most => return Ok(None),
             _ => {}
         }
-        let done = self.alone(ready, x, most);
-        self.on.free(x.room.all.drain(..));
+        let done = self.alone(ready, x, most).await;
+        self.asks.free(std::mem::take(&mut x.room.all)).await;
         x.room.tables.clear();
         x.room.held = None;
         let time = match done {
@@ -692,10 +704,10 @@ impl Sequential {
     }
 
     /// The shortest time of a part that runs with its own tables only.
-    fn alone(&mut self, ready: &mut Ready, x: &mut Try, most: f64) -> Result<Duration, Stop> {
+    async fn alone(&mut self, ready: &mut Ready, x: &mut Try, most: f64) -> Result<Duration, Stop> {
         let Try { given, room, .. } = x;
         let mut tables = vec![];
-        room.is_large = self.is_always_large;
+        room.is_large = self.is_large();
         for &extent in ready.part.sizes.iter().chain(&ready.part.threads) {
             // The largest natural says what the code holds, and not how large something is.
             room.is_large |= extent != Extent::Most && self.extent(extent, room, given)? > u32::MAX as u64;
@@ -704,7 +716,7 @@ impl Sequential {
             let (count, bytes) = self.size_of(table, room, given)?;
             room.is_large |= count > u32::MAX as u64;
             let is_there = match table {
-                Table::Numbers(id) => self.on.constants().has(*id),
+                Table::Numbers(id) => self.constants.contains_key(id),
                 Table::Kept(_) => true,
                 _ => false,
             };
@@ -724,11 +736,11 @@ impl Sequential {
             let memory = match &table {
                 Table::Starts(_) => {
                     let starts = self.read_first(&table, room, given)?;
-                    self.on.sent(&starts, bytes)?
+                    self.asks.new_memory_with(starts, bytes).await?
                 }
                 // The sizes of this part follow from these numbers, so it reads the same ones.
-                Table::Numbers(id) if goes_to.is_none() => self.on.sent(&given.tables[id], bytes)?,
-                _ => self.on.new_memory(bytes)?,
+                Table::Numbers(id) if goes_to.is_none() => self.asks.new_memory_with(given.tables[id].clone(), bytes).await?,
+                _ => self.asks.new_memory(bytes).await?,
             };
             room.all.push(memory);
             if goes_to.is_some() || !matches!(table, Table::Starts(_) | Table::Numbers(_)) {
@@ -741,22 +753,22 @@ impl Sequential {
                     (None, Store::Wide) => number.to_le_bytes(),
                     (None, Store::Real(_)) => [0; 8],
                 };
-                self.on.fill(memory, bytes, with)?;
+                self.asks.fill(memory, bytes, with).await?;
             }
             room.tables.insert(table, (memory, 0));
         }
         let held: u64 = ready.held.iter().map(|&of| super::bytes(self.count(&ready.part.threads, room, given).unwrap_or(0), super::bits(of, room.is_large))).sum();
         if held > 0 {
-            let memory = self.on.new_memory(held)?;
+            let memory = self.asks.new_memory(held).await?;
             room.all.push(memory);
             room.held = Some(memory);
         }
         let aim = Aim::Measure(Duration::try_from_secs_f64(most.max(0.0)).unwrap_or(Duration::MAX));
         // Hardware that was at rest is slower at first, and so is a code that never ran. So the part runs again while it gets
         // faster.
-        let mut shortest = self.launch(ready, room, given, aim)?;
+        let mut shortest = self.launch(ready, room, given, aim).await?;
         loop {
-            let time = self.launch(ready, room, given, aim)?;
+            let time = self.launch(ready, room, given, aim).await?;
             if time >= shortest {
                 return Ok(shortest);
             }

@@ -3,7 +3,7 @@
 use crate::{
     Outcome,
     project::Project,
-    rules::{built, files, mistakes, names, proofs, versions},
+    rules::{built, files, mistakes, names, passages, proofs, versions},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -89,7 +89,8 @@ pub const LIST: &[Check] = &[
     test("0072", "a new folder is enough to add a kernel", How::Rule(built::a_new_folder_is_enough)),
     verify("0073", "both parts of a description agree, and the solver speaks for every size", How::Tests(&["tests/descriptions::", "tests/solved::"])),
     test("0073", "every kernel passes its tests, and mistakes are refused", How::Tests(&["tests/kernels::"])),
-    verify("0074", "a run is always in a state that has a name, and only the written passages are accepted", How::Waits(&["tests/states::"])),
+    verify("0074", "a run is always in a state that has a name, whatever the hardware answers", How::Tests(&["tests/states::"])),
+    verify("0074", "a passage that is not written does not compile", How::Rule(passages::the_others_do_not_compile)),
 ];
 
 /// The records with nothing to check: a promise between people, questions, and what another record replaced.

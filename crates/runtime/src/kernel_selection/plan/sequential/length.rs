@@ -1,6 +1,6 @@
 //! How many steps a code can have before the driver of this machine prepares two halves of it faster (ADR 0064).
 
-use super::{Sequential, Stop};
+use super::{Planner, Stop};
 use crate::kernel_selection::assembler::{Code, Given as Value, Line, Type, base::PIECES, long::cuts};
 
 /// A code of this many additions, one after the other. `with` is a number that the driver has not seen, because a driver
@@ -24,9 +24,9 @@ fn additions(count: usize, with: f32) -> Code {
     code
 }
 
-impl Sequential {
+impl Planner {
     /// Chooses where to cut the codes of this program, once.
-    pub(super) fn cut_long_codes(&mut self) -> Result<(), Stop> {
+    pub(super) async fn cut_long_codes(&mut self) -> Result<(), Stop> {
         if std::mem::replace(&mut self.is_cut, true) {
             return Ok(());
         }
@@ -36,9 +36,9 @@ impl Sequential {
         if found.is_empty() {
             return Ok(());
         }
-        let mut half = self.on.time_to_prepare(|x| additions(most, x))?;
+        let mut half = self.asks.time_to_prepare(additions, most).await?;
         while !found.is_empty() {
-            let whole = self.on.time_to_prepare(|x| additions(2 * most, x))?;
+            let whole = self.asks.time_to_prepare(additions, 2 * most).await?;
             if whole > 2 * half {
                 break;
             }

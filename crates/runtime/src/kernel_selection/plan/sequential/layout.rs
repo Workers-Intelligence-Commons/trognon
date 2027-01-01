@@ -1,6 +1,6 @@
 //! Where each table of a plan sits during a run, and the check without which no plan runs (ADR 0063).
 
-use super::{Given, Made, Plan, Room, Sequential, Stop, Table, bytes, holding, read_by};
+use super::{Given, Made, Plan, Room, Planner, Stop, Table, bytes, holding, read_by};
 use crate::kernel_selection::plan::{
     check::{self, accepts},
     moments::Moments,
@@ -60,10 +60,10 @@ impl Deref for Checked {
     }
 }
 
-impl Sequential {
+impl Planner {
     /// The first layout that fits and that the check accepts.
-    pub(super) fn checked(&mut self, plan: &mut Plan, room: &mut Room, given: &Given, all: &[Made]) -> Result<Checked, Stop> {
-        let layout = self.layout(plan, room, given, all)?;
+    pub(super) async fn checked(&mut self, plan: &mut Plan, room: &mut Room, given: &Given, all: &[Made]) -> Result<Checked, Stop> {
+        let layout = self.layout(plan, room, given, all).await?;
         if self.is_accepted(plan, &layout, room, given, all)? {
             return Ok(Checked(layout));
         }
@@ -75,13 +75,13 @@ impl Sequential {
     /// The memory that this plan needs, found before anything runs (ADR 0054).
     ///
     /// Parts that run together need all their tables at once. When there is no room for that, they run one by one.
-    pub(super) fn layout(&self, plan: &mut Plan, room: &mut Room, given: &Given, all: &[Made]) -> Result<Layout, Stop> {
+    pub(super) async fn layout(&self, plan: &mut Plan, room: &mut Room, given: &Given, all: &[Made]) -> Result<Layout, Stop> {
         let together = self.layout_with(Sharing::Together, plan, room, given, all)?;
-        if together.most <= self.on.available() { Ok(together) } else { self.layout_with(Sharing::Memory, plan, room, given, all) }
+        if together.most <= self.asks.available().await { Ok(together) } else { self.layout_with(Sharing::Memory, plan, room, given, all) }
     }
     fn layout_with(&self, sharing: Sharing, plan: &mut Plan, room: &mut Room, given: &Given, all: &[Made]) -> Result<Layout, Stop> {
-        let largest = self.on.largest_memory() / 8 * 8;
-        room.is_large = self.is_always_large;
+        let largest = self.limits.largest_memory / 8 * 8;
+        room.is_large = self.is_large();
         for &extent in &plan.extents {
             room.is_large |= self.extent(extent, room, given)? > u32::MAX as u64;
         }
@@ -105,7 +105,7 @@ impl Sequential {
         }
         let mut constants = vec![];
         let is_apart = sharing != Sharing::Together;
-        read_by(&plan.work, is_apart, self.on.constants(), &mut constants);
+        read_by(&plan.work, is_apart, &self.constants, &mut constants);
         let is_own = |table: &Table| sharing == Sharing::Nothing || matches!(table, Table::Made(made) | Table::Faults(made, _) if all.contains(made));
         let (own, others): (Vec<_>, Vec<_>) = needed.into_iter().partition(|x| is_own(&x.1));
         let lives: Vec<Life> = others.iter().map(|(bytes, table)| plan.lives[is_apart as usize].get(table).map_or(Life { bytes: *bytes, first: 0, last: 0 }, |&(first, last)| Life { bytes: *bytes, first, last })).collect();
@@ -120,7 +120,7 @@ impl Sequential {
         let others = others.into_iter().zip(&there.places).map(|((bytes, table), &place)| (table, place, bytes)).collect();
         let shared: Vec<u64> = (0..there.end.div_ceil(largest)).map(|k| largest.min(there.end - k * largest)).collect();
         let all = own.iter().map(|x| x.0).chain(shared.iter().copied()).chain(numbers.iter().map(|x| x.1)).chain([held]).fold(0, u64::saturating_add);
-        let most = constants.iter().map(|x| self.on.constants().bytes(x)).max().unwrap_or(0).saturating_add(all);
+        let most = constants.iter().map(|x| x.iter().map(|id| self.constants[id]).sum()).max().unwrap_or(0).saturating_add(all);
         Ok(Layout { sharing, own, others, shared, largest, numbers, held, constants, all, most })
     }
 

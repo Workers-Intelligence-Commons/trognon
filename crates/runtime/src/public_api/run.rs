@@ -13,7 +13,6 @@ use crate::public_api::{
 use std::{
     collections::HashMap,
     ffi::c_void,
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, MutexGuard,
         mpsc::{Sender, channel},
@@ -40,8 +39,7 @@ unsafe impl Send for Lent {}
 pub struct Ready {
     number: u32,
     program: Done,
-    /// Or why nothing can run. The runs give this error.
-    machine: Mutex<Result<Sequential, Stop>>,
+    machine: Mutex<Sequential>,
     line: Mutex<Line>,
 }
 
@@ -81,7 +79,7 @@ pub struct Run {
 }
 
 fn locked<T>(x: &Mutex<T>) -> MutexGuard<'_, T> {
-    // Only the work of a program can panic while it holds one of these, and [`Ready::guarded`] replaces what it leaves.
+    // A program is unusable from the moment when its work begins until it ends, so nothing wrong stays behind a panic.
     x.lock().unwrap_or_else(|x| x.into_inner())
 }
 
@@ -120,6 +118,8 @@ impl Ready {
             machine.remember_in(cache());
             Ok(machine)
         });
+        // The runs give this error.
+        let machine = machine.unwrap_or_else(Sequential::unusable);
         Ready { number, program, machine: Mutex::new(machine), line: Mutex::default() }
     }
 
@@ -144,23 +144,9 @@ impl Ready {
             Stop::Hardware(failure) => (Code::WrongProgram, format!("the hardware failed: {failure:?}")),
         }
     }
-    /// Does this work of the machine. When Trognon itself fails in the middle of it, the runs still have to end with an error,
-    /// because the software waits for them (ADR 0053).
-    fn guarded<T>(&self, work: impl FnOnce(&mut Sequential) -> Result<T, Stop>) -> Result<T, Stop> {
-        let found = catch_unwind(AssertUnwindSafe(|| match &mut *locked(&self.machine) {
-            Ok(machine) => work(machine),
-            Err(stop) => Err(stop.clone()),
-        }));
-        found.unwrap_or_else(|_| {
-            // Nobody knows what it holds now. Giving its memory back can fail too.
-            let old = std::mem::replace(&mut *locked(&self.machine), Err(Stop::Broken));
-            let _ = catch_unwind(AssertUnwindSafe(|| drop(old)));
-            Err(Stop::Broken)
-        })
-    }
     fn run(&self, given: &Given, writes: &[(Id, Set, Lent)]) -> Result<(), (Code, String)> {
         let wanted: Vec<Id> = writes.iter().map(|x| x.0).collect();
-        let found = self.guarded(|machine| machine.run(given, &wanted));
+        let found = locked(&self.machine).run(given, &wanted);
         for (&(id, set, to), bytes) in writes.iter().zip(&found.map_err(|x| self.held(&x))?) {
             let bytes = turned(bytes, store(&self.program, id), set).ok_or_else(|| (Code::Outside, format!("{}: a result does not fit in 32 bits", self.at(id))))?;
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), to.0.cast(), bytes.len()) };
@@ -453,7 +439,7 @@ mod tests {
         let result = w.for_all(i, &[i]);
         let program = w.end().unwrap();
         let on = Counted::new(Box::new(Broken), Arc::default());
-        let machine = Sequential::new(program.clone(), Box::new(on), Duration::MAX, &HashMap::new());
+        let machine = Sequential::new(program.clone(), Box::new(on), Duration::MAX, &HashMap::new()).unwrap();
         let ready = Arc::new(Ready { number: 0, program, machine: Mutex::new(machine), line: Mutex::default() });
         let mut numbers = [0u32; 4];
         let (to, from) = channel::<String>();

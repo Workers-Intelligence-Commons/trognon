@@ -1,6 +1,6 @@
 //! Puts the kernels in the program, and says whether one serves for the sizes of a run.
 
-use super::{Extent, Given, Made, Room, Sequential, Stop, Table, Written};
+use super::{Extent, Given, Made, Room, Planner, Stop, Table, Written};
 use crate::kernel_selection::plan::{cases::encoded, kernels::{Compiled, MOST}};
 use std::{collections::HashSet, sync::Arc};
 use crate::kernel_selection::assembler::{
@@ -42,9 +42,9 @@ struct Wish {
     along: Vec<Id>,
 }
 
-impl Sequential {
+impl Planner {
     /// Finds every place of the program where one of these kernels fits (ADR 0060). It is called before the first run.
-    pub fn use_kernels(&mut self, kernels: &[Arc<Compiled>]) {
+    pub async fn use_kernels(&mut self, kernels: &[Arc<Compiled>]) {
         // A table that is changed in place, or several tables made at once, have no place in a plan yet.
         let usable: Vec<&Arc<Compiled>> = kernels.iter().filter(|x| x.known.what.results.len() == 1 && x.known.of.tables.values().all(|x| x.way != Way::Change)).collect();
         if usable.is_empty() {
@@ -71,13 +71,17 @@ impl Sequential {
         let (mut placed, mut used): (Vec<Placed>, Vec<Used>) = (vec![], vec![]);
         for (wish, kernel, x) in found {
             // A table that the kernel knows by heart is a constant with exactly these numbers.
-            let mut is_known = |(name, id): (&String, &Id)| {
+            let mut is_known = true;
+            for (name, id) in &kernel.known.what.tables {
                 let table = &kernel.known.of.tables[name];
-                let Some(numbers) = &table.numbers else { return true };
+                let Some(numbers) = &table.numbers else { continue };
                 let there = x.tables.get(id).filter(|x| matches!(program.step(**x), Step::Constant { set, .. } if *set == table.set));
-                there.is_some_and(|x| self.on.is_constant(*x, &encoded(table.set, numbers)))
-            };
-            if !kernel.known.what.tables.iter().all(&mut is_known) {
+                is_known &= match there {
+                    Some(x) => self.asks.is_constant(*x, encoded(table.set, numbers)).await,
+                    None => false,
+                };
+            }
+            if !is_known {
                 continue;
             }
             if let Some((mine, how)) = whole(&program, wish, kernel, &x)

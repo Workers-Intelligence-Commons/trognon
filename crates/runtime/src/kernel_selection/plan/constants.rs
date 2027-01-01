@@ -26,10 +26,6 @@ pub struct Constants {
 }
 
 impl Constants {
-    pub fn has(&self, id: Id) -> bool {
-        self.all.contains_key(&id)
-    }
-
     /// Keeps these numbers, on the hardware when there is room.
     pub fn add(&mut self, on: &mut dyn Backend, id: Id, numbers: &[u8], bytes: u64) -> Result<(), Failure> {
         let place = match sent(on, numbers, bytes) {
@@ -68,10 +64,6 @@ impl Constants {
     /// The bytes on the hardware, which can all leave.
     pub fn there(&self) -> u64 {
         self.all.iter().filter(|(id, x)| matches!(x.place, Place::There(_)) || self.copies.iter().any(|y| y.0 == **id)).map(|x| x.1.size.1).sum()
-    }
-    /// The bytes of these on the hardware.
-    pub fn bytes(&self, all: &[Id]) -> u64 {
-        all.iter().filter_map(|x| self.all.get(x)).map(|x| x.size.1).sum()
     }
 
     fn copied(&self, all: &[Id]) -> u64 {

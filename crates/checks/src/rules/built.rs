@@ -22,7 +22,7 @@ const LIBRARIES: [&str; 2] = if cfg!(windows) { ["trognon.dll", "trognon.lib"] }
 const SOURCES: &[&str] = &["Cargo.", "rust-toolchain.toml", "requirements.toml", "include/", "kernels/", "crates/", "tests/"];
 
 /// Copies the project there, writing only what changed so that cargo builds only what changed.
-fn copy(project: &Project, to: &Path) {
+pub fn copy(project: &Project, to: &Path) {
     for file in project.under(SOURCES) {
         let (new, place) = (fs::read(project.root.join(file)).unwrap(), to.join(file));
         if fs::read(&place).is_ok_and(|old| old == new) {
