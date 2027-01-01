@@ -4,7 +4,7 @@
 //! with the sizes at their minimum, in the middle and at their maximum. Between two of them the time follows a straight
 //! line. A part runs alone, with tables full of one number, and is measured for all the places where it is the same.
 
-use super::{Does, Extent, Given, Item, Made, Parts, Plan, Ready, Room, Sequential, Step, Stop, Table, Ways, Work, longest_of};
+use super::{Aim, Does, Extent, Given, Item, Made, Parts, Plan, Ready, Room, Sequential, Step, Stop, Table, Ways, Work, longest_of};
 use crate::kernel_selection::plan::{
     backend::Failure,
     chosen::{Chosen, changes},
@@ -75,14 +75,14 @@ impl Sequential {
     /// Everything that the choice depends on, but the memory. What is not here must not change a choice.
     fn facts(&self, all: &[Made]) -> Facts {
         let mut found = vec![("trognon.version", env!("CARGO_PKG_VERSION").into()), ("trognon.content", env!("TROGNON_CONTENT").into())];
-        found.extend(self.backend.facts());
+        found.extend(self.on.facts());
         found.extend(facts::of_system());
         found.push(("program", fingerprint([format!("{:?}", self.program.steps()).as_bytes()])));
         found.push(("results", fingerprint([format!("{all:?}").as_bytes()])));
         let kernels: Vec<&[u8]> = self.used.iter().map(|x| x.kernel.content.as_bytes()).collect();
         found.push(("kernels.places", kernels.len().to_string()));
         found.push(("kernels", fingerprint(kernels)));
-        found.push(("launch.longest", format!("{} us", self.longest.as_micros())));
+        found.push(("launch.longest", format!("{} us", self.on.longest.as_micros())));
         facts::cleaned(found)
     }
 
@@ -106,7 +106,7 @@ impl Sequential {
         if !self.found.contains_key(all) {
             let cache = self.cache.clone().filter(|x| x.is_wanted());
             let facts = cache.as_ref().map(|_| self.facts(all)).unwrap_or_default();
-            let known = cache.as_ref().and_then(|x| x.find(&facts, self.available()));
+            let known = cache.as_ref().and_then(|x| x.find(&facts, self.on.available()));
             let chosen = match known {
                 Some(chosen) => chosen,
                 None => {
@@ -165,7 +165,7 @@ impl Sequential {
         {
             ways = found;
         }
-        self.smallest.insert((all.to_vec(), size_of(given)), (ways.clone(), self.available()));
+        self.smallest.insert((all.to_vec(), size_of(given)), (ways.clone(), self.on.available()));
         Ok(ways)
     }
     /// The same, when they were already looked for. With more memory than then, others can be faster.
@@ -173,7 +173,7 @@ impl Sequential {
         if self.smallest.is_empty() {
             return None;
         }
-        self.smallest.get(&(all.to_vec(), size_of(given))).filter(|x| self.available() <= x.1).map(|x| x.0.clone())
+        self.smallest.get(&(all.to_vec(), size_of(given))).filter(|x| self.on.available() <= x.1).map(|x| x.0.clone())
     }
 
     /// The fastest settings of each kernel for these sizes, each one measured alone: they change neither what it reads nor what
@@ -230,11 +230,6 @@ impl Sequential {
         self.settle_one(&mut x, rank)?;
         self.others.insert(key, x.settings[&rank]);
         Ok(x.settings[&rank])
-    }
-
-    /// The bytes that a run can have, when what never changes leaves the hardware.
-    pub(super) fn available(&self) -> u64 {
-        self.backend.free_bytes().saturating_add(self.constants.there())
     }
 
     fn measure(&mut self, all: &[Made]) -> Result<Chosen, Stop> {
@@ -355,7 +350,7 @@ impl Sequential {
     /// Whether a plan fits. When it does not, `most` is not more than what it needs.
     fn fits(&mut self, plan: &mut Plan, x: &mut Try, all: &[Made], most: &mut u64) -> Result<bool, Stop> {
         let bytes = self.bytes_of(plan, x, all)?;
-        let is_fit = bytes.is_some_and(|x| x <= self.available());
+        let is_fit = bytes.is_some_and(|x| x <= self.on.available());
         if !is_fit {
             *most = bytes.unwrap_or(u64::MAX).min(*most);
         }
@@ -592,10 +587,10 @@ impl Sequential {
         };
         let mut least = bytes(self, &ways)?;
         let group: Vec<usize> = (0..ways.len()).collect();
-        if least > self.available() && self.is_small(&ways, &group, &settings) {
+        if least > self.on.available() && self.is_small(&ways, &group, &settings) {
             return Ok(self.every(&ways, &group, &mut x, all, &mut { u64::MAX }, f64::INFINITY)?.map_or(ways, |x| x.0));
         }
-        while least > self.available() {
+        while least > self.on.available() {
             let mut better = None;
             for ways in (0..ways.len()).flat_map(|k| self.others(&ways, k, &settings)).collect::<Vec<_>>() {
                 let found = bytes(self, &ways)?;
@@ -683,10 +678,7 @@ impl Sequential {
             _ => {}
         }
         let done = self.alone(ready, x, most);
-        self.trial = None;
-        for memory in x.room.all.drain(..) {
-            self.backend.free_memory(memory);
-        }
+        self.on.free(x.room.all.drain(..));
         x.room.tables.clear();
         x.room.held = None;
         let time = match done {
@@ -712,7 +704,7 @@ impl Sequential {
             let (count, bytes) = self.size_of(table, room, given)?;
             room.is_large |= count > u32::MAX as u64;
             let is_there = match table {
-                Table::Numbers(id) => self.constants.has(*id),
+                Table::Numbers(id) => self.on.constants().has(*id),
                 Table::Kept(_) => true,
                 _ => false,
             };
@@ -721,52 +713,50 @@ impl Sequential {
             }
         }
         for (table, bytes) in tables {
-            let memory = self.with_room(bytes, |on| on.new_memory(bytes))?;
-            room.all.push(memory);
-            if let Table::Starts(_) = table {
-                let starts = self.read_first(&table, room, given)?;
-                self.backend.write(memory, 0, &starts)?;
-                room.tables.insert(table, (memory, 0));
-                continue;
-            }
-            // Nobody calculated it, so it holds a number that it can hold. A kernel does nothing when each number that says how far
-            // it goes is 0.
-            let number = parts::held(&table).map_or(0.0, |id| parts::nearest(&self.program, id));
-            let mut filled = match parts::store_of(&self.program, &table) {
-                Store::Natural => (number as u32).to_le_bytes().repeat(2),
-                Store::Wide => number.to_le_bytes().to_vec(),
-                Store::Real(_) => vec![0; 8],
+            // How far a kernel goes, when this table says it. It does nothing when this is 0.
+            let goes_to = match ready.part.does {
+                Does::Kernel { rank, setting, .. } if ready.part.of_kernel().contains(&table) => match self.used[rank].at_least.iter().find(|x| x.0 == table) {
+                    Some((_, size)) => Some(room.accepted.get(&(rank, setting)).ok_or(Stop::Unfit(rank))?.values[size] as u32),
+                    None => None,
+                },
+                _ => None,
             };
-            if let Does::Kernel { rank, setting, .. } = ready.part.does
-                && ready.part.of_kernel().contains(&table)
-                && let Some((_, size)) = self.used[rank].at_least.iter().find(|x| x.0 == table)
-            {
-                filled = (room.accepted.get(&(rank, setting)).ok_or(Stop::Unfit(rank))?.values[size] as u32).to_le_bytes().repeat(2);
-            } else if let Table::Numbers(id) = table {
+            let memory = match &table {
+                Table::Starts(_) => {
+                    let starts = self.read_first(&table, room, given)?;
+                    self.on.sent(&starts, bytes)?
+                }
                 // The sizes of this part follow from these numbers, so it reads the same ones.
-                self.backend.write(memory, 0, &given.tables[&id])?;
-                room.tables.insert(table, (memory, 0));
-                continue;
+                Table::Numbers(id) if goes_to.is_none() => self.on.sent(&given.tables[id], bytes)?,
+                _ => self.on.new_memory(bytes)?,
+            };
+            room.all.push(memory);
+            if goes_to.is_some() || !matches!(table, Table::Starts(_) | Table::Numbers(_)) {
+                // Nobody calculated it, so it holds a number that it can hold.
+                let number = parts::held(&table).map_or(0.0, |id| parts::nearest(&self.program, id));
+                let two = |x: u32| (x as u64 | (x as u64) << 32).to_le_bytes();
+                let with = match (goes_to, parts::store_of(&self.program, &table)) {
+                    (Some(x), _) => two(x),
+                    (None, Store::Natural) => two(number as u32),
+                    (None, Store::Wide) => number.to_le_bytes(),
+                    (None, Store::Real(_)) => [0; 8],
+                };
+                self.on.fill(memory, bytes, with)?;
             }
             room.tables.insert(table, (memory, 0));
-            // Only so that the processor does not hold a whole table.
-            let all: Vec<u8> = filled.repeat(bytes.min(1 << 24).div_ceil(8) as usize);
-            for start in (0..bytes).step_by(all.len()) {
-                self.backend.write(memory, start, &all[..all.len().min((bytes - start) as usize)])?;
-            }
         }
         let held: u64 = ready.held.iter().map(|&of| super::bytes(self.count(&ready.part.threads, room, given).unwrap_or(0), super::bits(of, room.is_large))).sum();
         if held > 0 {
-            let memory = self.with_room(held, |on| on.new_memory(held))?;
+            let memory = self.on.new_memory(held)?;
             room.all.push(memory);
             room.held = Some(memory);
         }
-        self.trial = Some(Duration::try_from_secs_f64(most.max(0.0)).unwrap_or(Duration::MAX));
+        let aim = Aim::Measure(Duration::try_from_secs_f64(most.max(0.0)).unwrap_or(Duration::MAX));
         // Hardware that was at rest is slower at first, and so is a code that never ran. So the part runs again while it gets
         // faster.
-        let mut shortest = self.launch(ready, room, given)?;
+        let mut shortest = self.launch(ready, room, given, aim)?;
         loop {
-            let time = self.launch(ready, room, given)?;
+            let time = self.launch(ready, room, given, aim)?;
             if time >= shortest {
                 return Ok(shortest);
             }

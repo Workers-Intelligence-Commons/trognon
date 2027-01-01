@@ -1,7 +1,6 @@
 //! How many steps a code can have before the driver of this machine prepares two halves of it faster (ADR 0064).
 
 use super::{Sequential, Stop};
-use std::time::{Duration, Instant, SystemTime};
 use crate::kernel_selection::assembler::{Code, Given as Value, Line, Type, base::PIECES, long::cuts};
 
 /// A code of this many additions, one after the other. `with` is a number that the driver has not seen, because a driver
@@ -37,9 +36,9 @@ impl Sequential {
         if found.is_empty() {
             return Ok(());
         }
-        let mut half = self.time_to_prepare(most)?;
+        let mut half = self.on.time_to_prepare(|x| additions(most, x))?;
         while !found.is_empty() {
-            let whole = self.time_to_prepare(2 * most)?;
+            let whole = self.on.time_to_prepare(|x| additions(2 * most, x))?;
             if whole > 2 * half {
                 break;
             }
@@ -56,15 +55,5 @@ impl Sequential {
         self.is_cut = true;
         self.at_once = most;
         self.written.cuts = cuts(&self.program, most);
-    }
-
-    fn time_to_prepare(&mut self, count: usize) -> Result<Duration, Stop> {
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-        let code = additions(count, 1.0 + now.subsec_nanos() as f32 / 1e9);
-        let start = Instant::now();
-        let prepared = self.backend.prepare(&code)?;
-        let time = start.elapsed();
-        self.backend.free_prepared(prepared);
-        Ok(time)
     }
 }

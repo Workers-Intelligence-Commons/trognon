@@ -68,17 +68,16 @@ impl Sequential {
             debug_assert!(false, "the tables of a kernel are made of pieces of a right program");
             return;
         };
-        let (constants, backend) = (&self.constants, &mut self.backend);
         let (mut placed, mut used): (Vec<Placed>, Vec<Used>) = (vec![], vec![]);
         for (wish, kernel, x) in found {
             // A table that the kernel knows by heart is a constant with exactly these numbers.
-            let is_known = |(name, id): (&String, &Id)| {
+            let mut is_known = |(name, id): (&String, &Id)| {
                 let table = &kernel.known.of.tables[name];
                 let Some(numbers) = &table.numbers else { return true };
                 let there = x.tables.get(id).filter(|x| matches!(program.step(**x), Step::Constant { set, .. } if *set == table.set));
-                there.is_some_and(|x| constants.is(&mut **backend, *x, &encoded(table.set, numbers)))
+                there.is_some_and(|x| self.on.is_constant(*x, &encoded(table.set, numbers)))
             };
-            if !kernel.known.what.tables.iter().all(is_known) {
+            if !kernel.known.what.tables.iter().all(&mut is_known) {
                 continue;
             }
             if let Some((mine, how)) = whole(&program, wish, kernel, &x)

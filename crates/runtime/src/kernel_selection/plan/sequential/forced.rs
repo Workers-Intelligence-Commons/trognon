@@ -49,7 +49,7 @@ impl Sequential {
     }
     /// How many launches had a kernel joined with what comes next.
     pub fn joined(&self) -> usize {
-        self.joined
+        self.on.joined
     }
     /// How many times a run had to start again.
     pub fn restarts(&self) -> usize {

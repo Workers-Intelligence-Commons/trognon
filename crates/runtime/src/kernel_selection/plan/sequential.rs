@@ -3,20 +3,22 @@
 mod forced;
 mod kernels;
 mod layout;
+mod on_hardware;
 mod length;
 mod rows;
 mod trial;
 
 use crate::kernel_selection::plan::{
-    backend::{self, After, Backend, Failure, Launch, Memory, Outside, Prepared, Threads},
+    backend::{After, Backend, Failure, Launch, Memory, Outside, Threads},
     cache::Cache,
     chosen::Chosen,
-    constants::{Constants, sent},
+    constants::Constants,
     groups::{groups, one_by_one},
 };
 pub use crate::kernel_selection::plan::chosen::{Origin, To, Ways};
-use kernels::{Accepted, Used, next_groups};
+use kernels::{Accepted, Used};
 use layout::{Checked, Places, Sharing};
+use on_hardware::{Aim, FIRST, OnHardware, Pace};
 use rows::Rows;
 use std::{
     cell::RefCell,
@@ -83,21 +85,6 @@ struct Ready {
     last: Option<(u64, f64)>,
 }
 
-/// How large a launch is.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Pace {
-    threads: u32,
-    /// The most steps of each thread.
-    steps: u32,
-}
-/// What is looked for to do more steps in the same time.
-#[derive(Clone, Copy, PartialEq)]
-enum Search {
-    FewerThreads,
-    MoreThreads,
-    Done,
-}
-const FIRST: Pace = Pace { threads: 1, steps: 1 };
 enum Work {
     Part(Ready),
     Steps { along: Id, count: Extent, starts: List, nexts: List },
@@ -155,19 +142,9 @@ struct Room {
     is_large: bool,
 }
 
-/// What the driver is given.
-enum Source {
-    Code(Arc<Code>),
-    /// The kernel, and what comes after it.
-    Kernel { rank: usize, setting: u32, next: Option<Arc<Code>> },
-}
-
 pub struct Sequential {
     program: Program,
-    backend: Box<dyn Backend>,
-    /// How long the hardware can be kept busy at once (ADR 0064).
-    longest: Duration,
-    constants: Constants,
+    on: OnHardware,
     kept: HashMap<Id, Kept>,
     /// Each place where a kernel fits, and what has to be true for it to serve.
     placed: Vec<Placed>,
@@ -186,15 +163,8 @@ pub struct Sequential {
     smallest: HashMap<(Vec<Made>, u64), (Ways, u64)>,
     /// Where it is remembered for the next time.
     cache: Option<Arc<Cache>>,
-    /// Set while a part runs only to be measured: past this time, it is of no use.
-    trial: Option<Duration>,
     /// How many runs came before.
     runs: u64,
-    /// Each code, and what is ready of it: with naturals of 32 bits, then with those of 64 bits. None once no plan uses it.
-    codes: Vec<Option<(Source, [Option<Prepared>; 2])>>,
-    /// The rank of each code, and of each kernel with its settings.
-    ranks: HashMap<Arc<Code>, usize>,
-    ranks_of_kernels: HashMap<(String, u32, Option<Arc<Code>>), usize>,
     /// Whether naturals of 64 bits always serve.
     is_always_large: bool,
     /// Whether the places where the codes are cut were chosen, and how many steps this machine prepares at once.
@@ -205,8 +175,6 @@ pub struct Sequential {
     refused: usize,
     /// How many times several parts were sent at once.
     side_by_side: usize,
-    /// How many launches had a kernel joined with what comes next.
-    joined: usize,
     /// The kernels that read a table with a fault that nobody else reads. They would give wrong numbers at each run.
     wary: HashSet<usize>,
     /// How many times a run had to start again.
@@ -343,12 +311,12 @@ fn bytes(numbers: u64, bits: u64) -> u64 {
 
 impl Sequential {
     pub fn new(program: Program, backend: Box<dyn Backend>, longest: Duration, constants: &HashMap<Id, &[u8]>) -> Result<Sequential, Stop> {
-        let mut new = Sequential { program, backend, longest, constants: Constants::default(), kept: HashMap::new(), placed: vec![], used: vec![], others: HashMap::new(), plans: HashMap::new(), written: Written::default(), cuts: HashMap::new(), found: HashMap::new(), cache: None, trial: None, runs: 0, codes: vec![], ranks: HashMap::new(), ranks_of_kernels: HashMap::new(), is_always_large: false, smallest: HashMap::new(), is_cut: false, at_once: PIECES.len(), is_wrong: false, refused: 0, side_by_side: 0, joined: 0, wary: HashSet::new(), restarts: 0 };
+        let mut new = Sequential { program, on: OnHardware::new(backend, longest), kept: HashMap::new(), placed: vec![], used: vec![], others: HashMap::new(), plans: HashMap::new(), written: Written::default(), cuts: HashMap::new(), found: HashMap::new(), cache: None, runs: 0, is_always_large: false, smallest: HashMap::new(), is_cut: false, at_once: PIECES.len(), is_wrong: false, refused: 0, side_by_side: 0, wary: HashSet::new(), restarts: 0 };
         let none = Given::default();
         for id in new.program.ids().filter(|&id| matches!(new.program.step(id), Step::Constant { .. })).collect::<Vec<_>>() {
             let numbers = constants.get(&id).ok_or(Stop::NotGiven(id))?;
             let bytes = new.room_for(id, numbers, &Room::default(), &none)?;
-            new.constants.add(&mut *new.backend, id, numbers, bytes)?;
+            new.on.add_constant(id, numbers, bytes)?;
         }
         Ok(new)
     }
@@ -371,21 +339,6 @@ impl Sequential {
             return Err(Stop::NotGiven(id));
         }
         Ok(bytes(count, bits))
-    }
-
-    /// Does this again with less on the hardware, as long as there is no room and something can leave.
-    fn with_room(&mut self, bytes: u64, take: impl Fn(&mut dyn Backend) -> Result<Memory, Failure>) -> Result<Memory, Stop> {
-        loop {
-            match take(&mut *self.backend) {
-                Err(Failure::NoRoom) => {
-                    let missing = bytes.saturating_sub(self.backend.free_bytes());
-                    if !self.constants.free_some(&mut *self.backend, missing, &[])? {
-                        return Err(Stop::NoRoom);
-                    }
-                }
-                found => return Ok(found?),
-            }
-        }
     }
 
     fn extent(&self, extent: Extent, room: &Room, given: &Given) -> Result<u64, Stop> {
@@ -460,66 +413,6 @@ impl Sequential {
         all.iter().try_fold(1u64, |count, &x| Ok(count.saturating_mul(self.extent(x, room, given)?)))
     }
 
-    /// The layers of a model often have the same codes, and a driver takes long to prepare one.
-    fn rank_of(&mut self, code: &Code) -> usize {
-        self.is_always_large |= code.has_large_naturals();
-        if let Some(rank) = self.ranks.get(code) {
-            return *rank;
-        }
-        let code = Arc::new(code.clone());
-        self.codes.push(Some((Source::Code(code.clone()), [None; 2])));
-        self.ranks.insert(code, self.codes.len() - 1);
-        self.codes.len() - 1
-    }
-    /// Two places can have the same kernel with the same settings, and the same code after it.
-    fn rank_of_kernel(&mut self, rank: usize, setting: u32, next: Option<Arc<Code>>) -> usize {
-        self.is_always_large |= next.as_ref().is_some_and(|x| x.has_large_naturals());
-        *self.ranks_of_kernels.entry((self.used[rank].kernel.content.clone(), setting, next.clone())).or_insert_with(|| {
-            self.codes.push(Some((Source::Kernel { rank, setting, next }, [None; 2])));
-            self.codes.len() - 1
-        })
-    }
-    /// Frees the codes that no plan uses. A search tries many more of them than the plan that it takes.
-    fn forget_codes(&mut self) {
-        let mut used = HashSet::new();
-        self.plans.values().for_each(|x| codes_of(&x.work.all, &mut used));
-        self.ranks.retain(|_, rank| used.contains(rank));
-        self.ranks_of_kernels.retain(|_, rank| used.contains(rank));
-        for (_, code) in self.codes.iter_mut().enumerate().filter(|x| !used.contains(&x.0)) {
-            let ready = code.take().map(|x| x.1).unwrap_or_default();
-            ready.into_iter().flatten().for_each(|x| self.backend.free_prepared(x));
-        }
-    }
-    fn prepared(&mut self, rank: usize, is_large: bool) -> Result<Prepared, Stop> {
-        let (source, ready) = self.codes[rank].as_mut().expect("a code stays while a plan uses it");
-        let is_large = is_large && !matches!(source, Source::Kernel { next: None, .. });
-        if let Some(prepared) = ready[is_large as usize] {
-            return Ok(prepared);
-        }
-        let prepared = match source {
-            Source::Code(code) => {
-                self.backend.prepare(&Code { is_large, ..Code::clone(code) })?
-            }
-            Source::Kernel { rank, setting, next } => {
-                let next = next.as_ref().map(|x| Code { is_large, ..Code::clone(x) });
-                let kernel = &self.used[*rank].kernel;
-                let (of, k) = (&kernel.known.of, *setting as usize - 1);
-                let settings: Vec<u32> = kernel.settings[k].values().map(|x| *x as u32).collect();
-                self.backend.prepare_kernel(&backend::Kernel {
-                    name: &of.kernel,
-                    code: if next.is_some() { kernel.joined.as_ref().expect("only a kernel that can be joined is") } else { &kernel.code },
-                    settings: &settings,
-                    tables: of.order.len(),
-                    sizes: of.sizes.len(),
-                    threads: kernel.how.threads,
-                    shared: kernel.shared[k],
-                    together: kernel.how.together,
-                    next: next.as_ref(),
-                })?
-            }
-        };
-        Ok(*ready[is_large as usize].insert(prepared))
-    }
     fn ready(&mut self, all: &[Item]) -> List {
         let mut work = vec![];
         for item in all {
@@ -529,11 +422,15 @@ impl Sequential {
                     let (code, held) = known.unwrap_or_else(|| {
                         let whole = match &part.does {
                             Does::Code(code) => code,
-                            Does::Kernel { rank, setting, next } => return (self.rank_of_kernel(*rank, *setting, next.as_ref().map(|x| x.code.clone())), vec![]),
+                            Does::Kernel { rank, setting, next } => {
+                                self.is_always_large |= next.as_ref().is_some_and(|x| x.code.has_large_naturals());
+                                return (self.on.rank_of_kernel(&self.used[*rank].kernel, *setting, next.as_ref().map(|x| x.code.clone())), vec![]);
+                            }
                         };
                         let cut = cut(whole, part.tables.len(), part.sizes.len());
                         let (code, held) = cut.as_ref().map_or((whole, &[][..]), |x| (&x.code, &x.held));
-                        let found = (self.rank_of(code), held.to_vec());
+                        self.is_always_large |= code.has_large_naturals();
+                        let found = (self.on.rank_of(code), held.to_vec());
                         self.cuts.insert(item.address(), found.clone());
                         found
                     });
@@ -552,7 +449,7 @@ impl Sequential {
         for work in work {
             match work {
                 Work::Part(ready) => {
-                    self.prepared(ready.code, self.is_always_large)?;
+                    self.on.prepared(ready.code, self.is_always_large)?;
                 }
                 Work::Steps { starts, nexts, .. } => {
                     self.prepare(&starts.all)?;
@@ -661,7 +558,10 @@ impl Sequential {
         });
         // The addresses in `cuts` are those of what is written.
         if !self.cuts.is_empty() {
-            self.forget_codes();
+            // A search tries many more codes than those of the plan that it takes.
+            let mut used = HashSet::new();
+            self.plans.values().for_each(|x| codes_of(&x.work.all, &mut used));
+            self.on.forget_codes(&used);
         }
         self.written.forget();
         self.cuts.clear();
@@ -720,9 +620,7 @@ impl Sequential {
         let found = loop {
             let mut room = Room::default();
             let found = self.run_in(&mut plan, &mut room, given, all, kept, is_strict);
-            for memory in room.all {
-                self.backend.free_memory(memory);
-            }
+            self.on.free(room.all);
             match &found {
                 // Only the hardware met a number of steps that 32 bits cannot hold. Nothing was kept, so the run starts again.
                 Err(Stop::Outside(x)) if !room.is_large && x.size == u32::MAX as u64 && x.place >= x.size as f64 => self.is_always_large = true,
@@ -796,33 +694,31 @@ impl Sequential {
             }
         }
         let checked = self.checked(plan, room, given, all)?;
-        self.constants.make_room(&mut *self.backend, checked.all, &checked.constants)?;
+        self.on.make_room(checked.all, &checked.constants)?;
         for (bytes, table) in &checked.own {
-            let memory = self.with_room(*bytes, |on| on.new_memory(*bytes))?;
+            let memory = self.on.new_memory(*bytes)?;
             room.all.push(memory);
             room.tables.insert(table.clone(), (memory, 0));
         }
         let mut memories = vec![];
         for &bytes in &checked.shared {
-            memories.push(self.with_room(bytes, |on| on.new_memory(bytes))?);
+            memories.push(self.on.new_memory(bytes)?);
             room.all.extend(memories.last());
         }
         for (table, place, _) in &checked.others {
             room.tables.insert(table.clone(), (memories[(place / checked.largest) as usize], place % checked.largest));
         }
-        let held = checked.held;
-        if held > 0 {
-            let memory = self.with_room(held, |on| on.new_memory(held))?;
+        if checked.held > 0 {
+            let memory = self.on.new_memory(checked.held)?;
             room.all.push(memory);
             room.held = Some(memory);
         }
         for (table, bytes) in &checked.numbers {
-            let bytes = *bytes;
             let memory = if let Table::Numbers(id) = table {
-                self.with_room(bytes, |on| sent(on, &given.tables[id], bytes))?
+                self.on.sent(&given.tables[id], *bytes)?
             } else {
                 let starts = self.read_first(table, room, given)?;
-                self.with_room(bytes, |on| sent(on, &starts, bytes))?
+                self.on.sent(&starts, *bytes)?
             };
             room.all.push(memory);
             room.tables.insert(table.clone(), (memory, 0));
@@ -841,8 +737,8 @@ impl Sequential {
                     self.look_in(made, room, given)?;
                 } else {
                     let mut faults = vec![0; count as usize * 8];
-                    self.backend.read(room.tables[&Table::Faults(made.clone(), 0)].0, 0, &mut faults)?;
-                    self.backend.read(room.tables[&table].0, 0, &mut bytes)?;
+                    self.on.read(room.tables[&Table::Faults(made.clone(), 0)].0, &mut faults)?;
+                    self.on.read(room.tables[&table].0, &mut bytes)?;
                     // Only whole numbers are asked in this way, so each one has whole bytes.
                     let size = bits as usize / 8;
                     results.push(bytes.chunks(size).zip(faults.chunks(8)).filter(|(_, fault)| fault.iter().all(|&x| x == 0)).flat_map(|x| x.0).copied().collect());
@@ -854,7 +750,7 @@ impl Sequential {
                 results.push(vec![]);
                 continue;
             }
-            self.backend.read(room.tables[&table].0, 0, &mut bytes)?;
+            self.on.read(room.tables[&table].0, &mut bytes)?;
             results.push(bytes);
         }
         if !kept.is_empty() {
@@ -874,7 +770,7 @@ impl Sequential {
             }
             match &mut all[group[0]] {
                 Work::Part(ready) => {
-                    self.launch(ready, room, given)?;
+                    self.launch(ready, room, given, Aim::Run)?;
                 }
                 Work::Steps { along, count, starts, nexts } => {
                     self.work(starts, plan, room, given)?;
@@ -916,13 +812,13 @@ impl Sequential {
     /// Runs parts that do not need each other. Those that are short enough together are sent at once, by what they took in
     /// the last run. The others, and those that never ran, go alone.
     fn run_group(&mut self, all: &mut [Work], group: &[usize], room: &Room, given: &Given) -> Result<(), Stop> {
-        let most = self.longest.as_secs_f64() / 2.0;
+        let most = self.on.longest.as_secs_f64() / 2.0;
         // The parts to send at once, with their threads and their seconds.
         let mut next: Vec<(usize, u64, f64)> = vec![];
         for (k, &rank) in group.iter().enumerate() {
             let Work::Part(ready) = &mut all[rank] else { unreachable!("a recursion is alone") };
             let (count, groups) = self.size_of_work(&ready.part, room, given)?;
-            let is_one = groups.map_or(count <= u32::MAX as u64, |x| x.iter().zip(self.backend.most_groups()).all(|(x, most)| *x <= most));
+            let is_one = groups.map_or(count <= u32::MAX as u64, |x| x.iter().zip(self.on.most_groups()).all(|(x, most)| *x <= most));
             let expected = ready.last.filter(|x| x.0 > 0 && is_one).map(|(threads, time)| time * count as f64 / threads as f64);
             match expected {
                 Some(time) if time < most => {
@@ -931,7 +827,7 @@ impl Sequential {
                     }
                     next.push((rank, count, time));
                 }
-                _ => drop(self.launch(ready, room, given)?),
+                _ => drop(self.launch(ready, room, given, Aim::Run)?),
             }
             if k + 1 == group.len() {
                 self.at_once(all, &std::mem::take(&mut next), room, given)?;
@@ -943,15 +839,15 @@ impl Sequential {
         let ready = |all: &[Work], rank: usize| if let Work::Part(ready) = &all[rank] { (ready.part.clone(), ready.code) } else { unreachable!("a recursion is alone") };
         if let [(rank, ..)] = parts {
             let Work::Part(ready) = &mut all[*rank] else { unreachable!("a recursion is alone") };
-            return self.launch(ready, room, given).map(drop);
+            return self.launch(ready, room, given, Aim::Run).map(drop);
         }
         if parts.is_empty() {
             return Ok(());
         }
-        let constants: Vec<Id> = parts.iter().flat_map(|x| constants_of(&ready(all, x.0).0, &self.constants)).collect();
-        self.constants.bring(&mut *self.backend, &constants)?;
+        let constants: Vec<Id> = parts.iter().flat_map(|x| constants_of(&ready(all, x.0).0, self.on.constants())).collect();
+        self.on.bring(&constants)?;
         for (rank, ..) in parts {
-            self.look_at(&ready(all, *rank).0, room, given)?;
+            self.look_at(&ready(all, *rank).0, room, given, Aim::Run)?;
         }
         let mut launches = vec![];
         for &(rank, count, _) in parts {
@@ -964,7 +860,7 @@ impl Sequential {
             launches.push(launch);
         }
         self.side_by_side += 1;
-        let (time, _) = self.sent(launches)?;
+        let (time, _) = self.on.send(launches, Aim::Run)?;
         let expected: f64 = parts.iter().map(|x| x.2).sum();
         for &(rank, count, part) in parts {
             let Work::Part(ready) = &mut all[rank] else { unreachable!("a recursion is alone") };
@@ -989,10 +885,10 @@ impl Sequential {
         let numbers = |all: &[Extent]| all.iter().map(|&x| self.extent(x, room, given)).collect::<Result<Vec<u64>, Stop>>();
         let sizes = numbers(&part.sizes[..sizes])?;
         let more = next.map(|x| numbers(&part.sizes[x.sizes..])).transpose()?;
-        let code = self.prepared(code, room.is_large)?;
+        let code = self.on.prepared(code, room.is_large)?;
         let any = room.all.first().copied();
         let memory = |table: &Table| match table {
-            Table::Numbers(id) => self.constants.at(*id).map(|x| (x, 0)).or(room.tables.get(table).copied()),
+            Table::Numbers(id) => self.on.constants().at(*id).map(|x| (x, 0)).or(room.tables.get(table).copied()),
             // Nothing is read there before a run kept something, but the hardware wants an address.
             Table::Kept(id) => self.kept.get(id).map(|x| x.memory).or(any).map(|x| (x, 0)),
             _ => room.tables.get(table).copied(),
@@ -1004,8 +900,8 @@ impl Sequential {
 
     /// Looks for a fault in what a kernel reads, because what it gives after a fault is wrong. Nothing is there yet when a part is
     /// only measured.
-    fn look_at(&mut self, part: &Part, room: &Room, given: &Given) -> Result<(), Stop> {
-        if self.trial.is_some() {
+    fn look_at(&mut self, part: &Part, room: &Room, given: &Given, aim: Aim) -> Result<(), Stop> {
+        if aim != Aim::Run {
             return Ok(());
         }
         for table in part.of_kernel() {
@@ -1019,10 +915,10 @@ impl Sequential {
     fn look_in(&mut self, made: &Made, room: &Room, given: &Given) -> Result<(), Stop> {
         let tables = [0, 1, 2].map(|k| room.tables[&Table::Faults(made.clone(), k)]);
         let count = self.size_of(&Table::Faults(made.clone(), 0), room, given)?.0;
-        let look = self.rank_of(&look());
-        let look = self.prepared(look, room.is_large)?;
+        let look = self.on.rank_of(&look());
+        let look = self.on.prepared(look, room.is_large)?;
         let look = Launch { code: look, tables: tables.to_vec(), sizes: vec![], threads: Threads::Each { first: 0, end: 0 }, next: None };
-        self.in_pieces(look, (count, None), &mut { FIRST }).map(drop)
+        self.on.in_pieces(look, (count, None), &mut { FIRST }, Aim::Run).map(drop)
     }
 
     /// How many threads of a code there are, or how many groups of a kernel and how many in each direction.
@@ -1033,13 +929,13 @@ impl Sequential {
     }
 
     /// Runs a part, and says how long the hardware took.
-    fn launch(&mut self, ready: &mut Ready, room: &Room, given: &Given) -> Result<Duration, Stop> {
+    fn launch(&mut self, ready: &mut Ready, room: &Room, given: &Given, aim: Aim) -> Result<Duration, Stop> {
         let (count, groups) = self.size_of_work(&ready.part, room, given)?;
-        self.look_at(&ready.part.clone(), room, given)?;
-        self.constants.bring(&mut *self.backend, &constants_of(&ready.part, &self.constants))?;
+        self.look_at(&ready.part.clone(), room, given, aim)?;
+        self.on.bring(&constants_of(&ready.part, self.on.constants()))?;
         let mut launch = self.launched(&ready.part, ready.code, room, given)?;
         if ready.held.is_empty() {
-            let time = self.in_pieces(launch, (count, groups), &mut ready.pace)?;
+            let time = self.on.in_pieces(launch, (count, groups), &mut ready.pace, aim)?;
             ready.last = Some((count, time.as_secs_f64()));
             return Ok(time);
         }
@@ -1048,7 +944,7 @@ impl Sequential {
             launch.tables.push((room.held.expect("there is room for what the threads hold"), place));
             place += bytes(count, bits(of, room.is_large));
         }
-        self.in_steps(launch, count, &mut ready.pace)
+        self.on.in_steps(launch, count, &mut ready.pace, aim)
     }
 
     /// The most bytes that the threads of one of these parts hold between two launches.
@@ -1065,129 +961,6 @@ impl Sequential {
             });
         }
         Ok(most)
-    }
-
-    /// Runs one launch, and says how long it took and whether its threads are done.
-    fn once(&mut self, launch: Launch) -> Result<(Duration, bool), Stop> {
-        self.sent(vec![launch])
-    }
-    fn sent(&mut self, launches: Vec<Launch>) -> Result<(Duration, bool), Stop> {
-        self.joined += launches.iter().filter(|x| x.next.is_some()).count();
-        let done = self.backend.run(&[launches])?;
-        match done.outside {
-            // The numbers of a trial are not those of the person.
-            Some(outside) if self.trial.is_none() => Err(Stop::Outside(outside)),
-            _ => Ok((done.times.iter().sum(), done.is_finished)),
-        }
-    }
-
-    /// Sends pieces that grow until each one takes between a quarter and a half of the longest time. Gives the time of all.
-    /// A trial stops at the first piece of that length, and calculates the time from it.
-    fn in_pieces(&mut self, launch: Launch, (count, groups): (u64, Option<[u32; 3]>), pace: &mut Pace) -> Result<Duration, Stop> {
-        let (mut first, mut all) = (0, Duration::ZERO);
-        while first < count {
-            let (threads, end) = match groups {
-                Some(groups) => {
-                    let (from, many) = next_groups(groups, first, pace.threads as u64, self.backend.most_groups());
-                    (Threads::Groups { first: from, count: many }, first + many.iter().map(|x| *x as u64).product::<u64>())
-                }
-                None => {
-                    let end = first.saturating_add(pace.threads as u64).min(count);
-                    (Threads::Each { first, end }, end)
-                }
-            };
-            let (time, _) = self.once(Launch { threads, ..launch.clone() })?;
-            all += time;
-            if self.trial.is_some() && end < count && time >= self.longest / 4 {
-                return Ok(time.mul_f64(count as f64 / (end - first) as f64));
-            }
-            if time > self.longest / 2 {
-                pace.threads = (pace.threads / 2).max(1);
-            } else if time < self.longest / 4 && (groups.is_some() || end - first == pace.threads as u64) {
-                pace.threads = pace.threads.saturating_mul(2);
-            }
-            first = end;
-        }
-        Ok(all)
-    }
-
-    /// The same for threads that can stop. A thread alone can be too long, and fewer threads do not make it shorter. So
-    /// each launch does some steps of some threads, and more threads can start while others are not done.
-    fn in_steps(&mut self, mut launch: Launch, count: u64, pace: &mut Pace) -> Result<Duration, Stop> {
-        let (mut first, mut old, mut all) = (0, 0, Duration::ZERO);
-        let mut search = Search::FewerThreads;
-        // The pace before the last try, and how many steps it did each second.
-        let mut before: Option<(Pace, f64)> = None;
-        let own = launch.sizes.len();
-        while first < count {
-            let end = first.saturating_add(pace.threads as u64).min(count);
-            launch.sizes.truncate(own);
-            launch.sizes.extend([pace.steps as u64, old]);
-            let (time, is_finished) = self.once(Launch { threads: Threads::Each { first, end }, ..launch.clone() })?;
-            // What was left of threads that began before can be short, and says nothing of the next ones.
-            let is_rest = is_finished && first < old;
-            old = old.max(end);
-            all += time;
-            let is_whole = end - first == pace.threads as u64;
-            if is_finished {
-                first = end;
-            }
-            if let Some(most) = self.trial {
-                if first > 0 && first < count && time >= self.longest / 4 {
-                    return Ok(all.mul_f64(count as f64 / first as f64));
-                }
-                if all > most {
-                    return Ok(all);
-                }
-            }
-            // When all threads are done, some of them stopped early, so the time says little of the speed.
-            let speed = (!is_finished).then(|| (end - first) as f64 * pace.steps as f64 / time.as_secs_f64().max(1e-9));
-            if time > self.longest / 2 {
-                if let Some((old_pace, _)) = before.take() {
-                    *pace = old_pace;
-                    search = search.after();
-                } else if pace.steps > 1 {
-                    pace.steps /= 2;
-                } else {
-                    pace.threads = (pace.threads / 2).max(1);
-                }
-            } else if let (Some((old_pace, old_speed)), Some(speed)) = (before, speed) {
-                before = None;
-                if speed <= old_speed {
-                    *pace = old_pace;
-                    search = search.after();
-                }
-            } else if time < self.longest / 4 && !is_rest {
-                before = None;
-                if is_whole && end < count {
-                    pace.threads = pace.threads.saturating_mul(2);
-                } else if !is_finished {
-                    pace.steps = pace.steps.saturating_mul(2);
-                }
-            } else if let Some(speed) = speed {
-                let tried = match search {
-                    Search::FewerThreads if pace.threads > 1 => Pace { threads: pace.threads / 2, steps: pace.steps.saturating_mul(2) },
-                    Search::MoreThreads if pace.steps > 1 && end < count => Pace { threads: pace.threads.saturating_mul(2), steps: pace.steps / 2 },
-                    _ => {
-                        search = search.after();
-                        continue;
-                    }
-                };
-                before = Some((*pace, speed));
-                *pace = tried;
-            }
-        }
-        // The work ended before this try was judged, and the next run would begin with it.
-        if let Some((old_pace, _)) = before {
-            *pace = old_pace;
-        }
-        Ok(all)
-    }
-}
-
-impl Search {
-    fn after(self) -> Search {
-        if self == Search::FewerThreads { Search::MoreThreads } else { Search::Done }
     }
 }
 
