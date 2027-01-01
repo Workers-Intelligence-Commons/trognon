@@ -183,7 +183,12 @@ pub struct Known {
     pub sizes: Vec<Size>,
     /// The indices that the value depends on, in order. The runs are never one of them.
     pub free: Vec<Id>,
+    pub written: Written,
 }
+
+/// How a step is written. Two steps that have the same one always have the same value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Written(Id);
 
 /// A program without mistake.
 #[derive(Debug, Clone)]

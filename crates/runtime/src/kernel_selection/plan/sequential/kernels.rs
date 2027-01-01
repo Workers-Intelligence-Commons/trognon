@@ -272,7 +272,7 @@ fn guarded(p: &trognon_user_program::Program, is_always_inside: &[bool], value: 
     }
     met.retain(|x| p.known(x.1).kind == trognon_user_program::Kind::Whole);
     let [(table, step)] = met[..] else { return None };
-    let is_enough = |most: u64| risky.iter().all(|x| p.is_inside(x.0, x.1, &[(step, trognon_user_program::Range::new(0.0, most as f64))]));
+    let is_enough = |most: u64| risky.iter().all(|x| p.is_inside(x.0, x.1, &[(p.known(step).written, trognon_user_program::Range::new(0.0, most as f64))]));
     // The largest one that is right. A number that a kernel reads has 32 bits.
     let (mut low, mut high) = (0, u32::MAX as u64);
     if !is_enough(low) {

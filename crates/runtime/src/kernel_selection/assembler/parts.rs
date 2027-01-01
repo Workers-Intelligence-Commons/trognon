@@ -794,11 +794,6 @@ fn mixed(p: &Program, id: Id) -> (Vec<Id>, bool, Vec<Id>) {
     (found, is_alone, inside)
 }
 
-/// Whether two sizes are written the same way.
-pub(crate) fn is_same(p: &Program, a: Id, b: Id) -> bool {
-    p.is_same(a, b)
-}
-
 /// Whether this place is inside of a table of this size, for every run.
 pub(crate) fn is_inside(p: &Program, place: Id, size: Id) -> bool {
     p.is_inside(place, size, &[])

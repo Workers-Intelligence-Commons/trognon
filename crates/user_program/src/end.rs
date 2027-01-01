@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::{
-    Format, Id, Kind, Known, Mistake, One, Program, Range, Set, Size, Step, Two, Writing, Wrong, circles,
+    Format, Id, Kind, Known, Mistake, One, Program, Range, Set, Size, Step, Two, Writing, Wrong, Written, circles,
     kind,
 };
 
@@ -49,7 +49,8 @@ pub fn end(writing: Writing) -> Result<Program, Mistake> {
     let free = free(&steps);
     // What the numbers of a constant and what a calculation is made of say changes no format and refuses no program: only what
     // goes in does (ADR 0051, ADR 0057). It serves to know that a place is inside of a table.
-    let (values, close) = (values(&steps, false), values(&steps, true));
+    let written = written(&steps);
+    let (values, close) = (values(&steps, &written, false), values(&steps, &written, true));
     for (i, step) in steps.iter().enumerate() {
         if let Some(wrong) = wrong_table(&steps, step, &free).or_else(|| wrong_value(&steps, step, &sizes, &values)) {
             return refuse(i, wrong);
@@ -62,12 +63,14 @@ pub fn end(writing: Writing) -> Result<Program, Mistake> {
         .zip(free)
         .zip(formats)
         .zip(close)
-        .map(|((((value, sizes), free), format), close)| Known {
+        .zip(written)
+        .map(|(((((value, sizes), free), format), close), written)| Known {
             kind: value.kind,
             format,
             range: close.range,
             sizes,
             free,
+            written,
         })
         .collect();
     Ok(Program {
@@ -75,6 +78,33 @@ pub fn end(writing: Writing) -> Result<Program, Mistake> {
         known,
         places,
     })
+}
+
+/// For each step, the first one that is written the same way.
+fn written(steps: &[Step]) -> Vec<Written> {
+    #[derive(PartialEq, Eq, Hash)]
+    enum Form {
+        Number(u64),
+        One(One, Written),
+        Two(Two, Written, Written),
+    }
+    let (mut all, mut known) = (Vec::<Written>::with_capacity(steps.len()), HashMap::new());
+    for (i, step) in steps.iter().enumerate() {
+        let (of, mine) = (|x: &Id| all[x.at()], Written(Id(i as u32)));
+        let form = match step {
+            // 0 and -0 are the same number.
+            Step::Number(x) => Some(Form::Number((x + 0.0).to_bits())),
+            Step::One(what, a) => Some(Form::One(*what, of(a))),
+            Step::Two(what, a, b) => Some(Form::Two(*what, of(a), of(b))),
+            _ => None,
+        };
+        all.push(match (form, step) {
+            (Some(form), _) => *known.entry(form).or_insert(mine),
+            (None, Step::SizeOf { index }) if let Step::Index { limit } = &steps[index.at()] => of(limit),
+            _ => mine,
+        });
+    }
+    all
 }
 
 /// Calculates one thing for each step from those of the steps that it uses, again and again until
@@ -221,7 +251,7 @@ impl Value {
 }
 
 /// The value of each step. When `is_close`, their ranges also follow from what the steps are made of together.
-fn values(steps: &[Step], is_close: bool) -> Vec<Value> {
+fn values(steps: &[Step], written: &[Written], is_close: bool) -> Vec<Value> {
     let of = |all: &[Option<Value>], i: usize| {
         let of = |x: Id| all[x.at()];
         match &steps[i] {
@@ -259,7 +289,7 @@ fn values(steps: &[Step], is_close: bool) -> Vec<Value> {
                 if !is_close {
                     return Some(two(*what, x, y));
                 }
-                Some(two_of(steps, *what, (*a, *b), &mut |x| of(x).expect("what it is made of is known")))
+                Some(two_of(steps, |x| written[x.at()], *what, (*a, *b), &mut |x| of(x).expect("what it is made of is known")))
             }
             Step::If { yes, no, .. } => match (of(*yes), of(*no)) {
                 (Some(a), Some(b)) => Some(either(a, b)),
@@ -395,9 +425,9 @@ fn format(step: &Step, x: &Value, values: &[Value]) -> Format {
 
 /// The value of two steps together, by what they are made of when this says more than their ranges. Nothing is said of a quotient,
 /// because hardware rounds it.
-pub(crate) fn two_of(steps: &[Step], what: Two, (a, b): (Id, Id), of: &mut impl FnMut(Id) -> Value) -> Value {
+pub(crate) fn two_of(steps: &[Step], written: impl Fn(Id) -> Written, what: Two, (a, b): (Id, Id), of: &mut impl FnMut(Id) -> Value) -> Value {
     let mut found = two(what, of(a), of(b));
-    if let (Two::Subtract, Some(by)) = (what, divided_by(steps, a, b)) {
+    if let (Two::Subtract, Some(by)) = (what, divided_by(steps, written, a, b)) {
         found.range = remainder(of(a), of(by)).unwrap_or(found.range);
     }
     if what == Two::Divide {
@@ -421,10 +451,7 @@ pub(crate) fn one_of(steps: &[Step], what: One, a: Id, of: &mut impl FnMut(Id) -
 }
 
 /// The step d when b is d floor(a / d), so that a - b is what is left of a.
-fn divided_by(steps: &[Step], a: Id, b: Id) -> Option<Id> {
-    let is_same = |x: Id, y: Id| {
-        x == y || matches!((&steps[x.at()], &steps[y.at()]), (Step::Number(x), Step::Number(y)) if x == y)
-    };
+fn divided_by(steps: &[Step], written: impl Fn(Id) -> Written, a: Id, b: Id) -> Option<Id> {
     let Step::Two(Two::Multiply, x, y) = steps[b.at()] else {
         return None;
     };
@@ -435,7 +462,7 @@ fn divided_by(steps: &[Step], a: Id, b: Id) -> Option<Id> {
         let Step::Two(Two::Divide, of, d) = steps[inside.at()] else {
             return None;
         };
-        (is_same(of, a) && is_same(d, by)).then_some(by)
+        (written(of) == written(a) && written(d) == written(by)).then_some(by)
     })
 }
 

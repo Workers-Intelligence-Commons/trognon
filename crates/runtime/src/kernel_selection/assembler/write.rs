@@ -1249,7 +1249,7 @@ impl<'w, 'a> Writer<'w, 'a> {
         let is_sure: Vec<bool> = (0..at.len()).map(|k| match sizes[k] {
             Dim::Of(_) if self.is_loose(at[k].place) => false,
             _ if is_always_inside => true,
-            Dim::Of(size) => at[k].id.is_some_and(|place| is_inside(p, place, size)) || at[k].under.is_some_and(|under| is_same(p, under, size)),
+            Dim::Of(size) => at[k].id.is_some_and(|place| is_inside(p, place, size)) || at[k].under.is_some_and(|under| p.known(under).written == p.known(size).written),
             Dim::Is(_) => false,
             Dim::Any => types[k] == Type::Natural,
         }).collect();
