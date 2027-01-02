@@ -4,6 +4,7 @@ pub mod built;
 pub mod files;
 pub mod mistakes;
 pub mod names;
+pub mod passages;
 pub mod proofs;
 pub mod reminders;
 pub mod versions;

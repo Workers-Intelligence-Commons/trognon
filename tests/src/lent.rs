@@ -4,8 +4,9 @@ use std::{
     collections::HashSet,
     sync::Mutex,
 };
-use trognon::runtime::assembler::Code;
-use trognon::runtime::plan::backend::{Backend, Done, Failure, Kernel, Launch, Memory, Prepared};
+use trognon::kernel_selection::basic_operations::Code;
+use trognon::hardware::backend::{Backend, Done, Kernel};
+use trognon::kernel_selection::requests::{Failure, KernelWork, Launch, Memory, Prepared};
 
 /// What is open and that nobody uses, by the name of its kind.
 static IDLE: Mutex<Vec<(&'static str, Box<dyn Backend>)>> = Mutex::new(vec![]);
@@ -68,11 +69,6 @@ impl Backend for Lent {
         self.memories.extend(found.iter());
         self.noted(found)
     }
-    fn new_memory_beside(&mut self, bytes: u64) -> Result<Memory, Failure> {
-        let found = self.on().new_memory_beside(bytes);
-        self.memories.extend(found.iter());
-        if let Err(Failure::NoRoom) = found { found } else { self.noted(found) }
-    }
     fn free_memory(&mut self, memory: Memory) {
         self.memories.remove(&memory);
         self.on().free_memory(memory);
@@ -96,8 +92,11 @@ impl Backend for Lent {
         // Hardware that lacks something still works.
         if matches!(found, Err(Failure::Lacks(_))) { found } else { self.noted(found) }
     }
-    fn most_groups(&self) -> [u32; 3] {
-        self.on.as_ref().expect("it is there until the end").most_groups()
+    fn pieces(&self, of: &KernelWork) -> Option<u64> {
+        self.on.as_ref().expect("it is there until the end").pieces(of)
+    }
+    fn at_once(&self, of: &KernelWork, first: u64, most: u64) -> u64 {
+        self.on.as_ref().expect("it is there until the end").at_once(of, first, most)
     }
     fn free_prepared(&mut self, code: Prepared) {
         self.codes.remove(&code);
@@ -105,29 +104,6 @@ impl Backend for Lent {
     }
     fn run(&mut self, stages: &[Vec<Launch>]) -> Result<Done, Failure> {
         let found = self.on().run(stages);
-        self.noted(found)
-    }
-    fn run_ended(&mut self) {
-        self.on().run_ended();
-    }
-    fn extra(&self) -> (u64, std::time::Duration) {
-        self.on.as_ref().unwrap().extra()
-    }
-    fn more_extra(&self, stages: &[Vec<Launch>], needs_times: bool) -> u64 {
-        self.on.as_ref().unwrap().more_extra(stages, needs_times)
-    }
-    fn limit_extra(&mut self, most: u64) {
-        self.on().limit_extra(most);
-    }
-    fn free_extra(&mut self) {
-        self.on().free_extra();
-    }
-    fn send(&mut self, stages: &[Vec<Launch>], needs_times: bool) -> Result<Option<Done>, Failure> {
-        let found = self.on().send(stages, needs_times);
-        self.noted(found)
-    }
-    fn finish(&mut self) -> Result<Option<Done>, Failure> {
-        let found = self.on().finish();
         self.noted(found)
     }
 }

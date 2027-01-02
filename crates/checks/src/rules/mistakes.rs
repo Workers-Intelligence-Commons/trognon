@@ -89,7 +89,7 @@ const ASKED: &str = "TROGNON_MISTAKE";
 /// every mistake was already seen in the same copy.
 fn copy(project: &Project, to: &Path, changed: &[(String, String)]) -> bool {
     let mut is_same = to.join(SEEN).exists();
-    for file in project.under(&["crates/reference/", "crates/program/", "Cargo.lock", "requirements.toml", "crates/checks/src/rules/mistakes.rs"]) {
+    for file in project.under(&["crates/reference/", "crates/user_program/", "Cargo.lock", "requirements.toml", "crates/checks/src/rules/mistakes.rs"]) {
         let new = changed.iter().find(|x| x.0 == file).map_or_else(|| fs::read(project.root.join(file)).unwrap(), |x| x.1.clone().into_bytes());
         let place = to.join(file);
         // What stays the same is not built again.
@@ -103,7 +103,7 @@ fn copy(project: &Project, to: &Path, changed: &[(String, String)]) -> bool {
     }
     let whole = project.text("Cargo.toml").unwrap();
     let (before, after) = whole.split_once("members = [").expect("the project has members");
-    let new = format!("{before}members = [\"crates/reference\", \"crates/program\"]{}", after.split_once(']').unwrap().1);
+    let new = format!("{before}members = [\"crates/reference\", \"crates/user_program\"]{}", after.split_once(']').unwrap().1);
     if fs::read(to.join("Cargo.toml")).ok().as_deref() != Some(new.as_bytes()) {
         is_same = false;
         let _ = fs::remove_file(to.join(SEEN));

@@ -8,7 +8,7 @@ use crate::{
     value::{Around, One, Two},
 };
 use std::{collections::HashMap, iter::once, sync::Arc, thread};
-use trognon_program::{Id, One as WrittenOne, Program, Size, Step, Two as WrittenTwo};
+use trognon_user_program::{Id, One as WrittenOne, Program, Size, Step, Two as WrittenTwo};
 use vstd::prelude::Ghost;
 
 /// How far the one who asks accepts to go before the reference says that it cannot answer.

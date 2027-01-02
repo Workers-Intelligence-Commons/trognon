@@ -16,4 +16,4 @@ People who write a kernel can add numbers in any order, and can use more precise
 
 Hardware with a less precise exponential has a larger limit for the calculations that use it.
 
-The limit covers the worst case, so a small mistake can hide in a long sum of random numbers. [ADR 0066](0066-kernels-are-tested-before-they-are-given-out.md) asks for a second test that sees it.
+The limit covers the worst case, so a small mistake can hide in a long sum of random numbers. [ADR 0073](0073-a-solver-looks-for-the-cases-that-a-kernel-has-to-pass.md) asks for a second test that sees it.

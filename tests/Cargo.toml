@@ -14,6 +14,6 @@ cuda = ["trognon/cuda"]
 vulkan = ["trognon/vulkan"]
 
 [dependencies]
-trognon = { path = "../crates/trognon", default-features = false }
-trognon-program = { path = "../crates/program" }
+trognon = { path = "../crates/runtime", default-features = false }
+trognon-user-program = { path = "../crates/user_program" }
 trognon-reference = { path = "../crates/reference" }

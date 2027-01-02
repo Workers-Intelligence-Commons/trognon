@@ -1,12 +1,13 @@
-//! Every basic operation of each kind of hardware gives what it has to give (ADR 0058, ADR 0066).
+//! Every basic operation of each kind of hardware gives what it has to give (ADR 0058, ADR 0073).
 
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
 };
-use trognon::runtime::assembler::{Code, Given, Line, Type, base};
-use trognon::runtime::plan::backend::{Backend, Done, Failure, Kernel, Launch, Memory, Outside, Prepared, Threads};
-use trognon_program::{Format, One, Set, Two, Writing};
+use trognon::kernel_selection::basic_operations::{Code, Given, Line, Type, base};
+use trognon::hardware::backend::{Backend, Done, Kernel};
+use trognon::kernel_selection::requests::{Failure, KernelWork, Launch, Memory, Outside, Prepared, Threads};
+use trognon_user_program::{Format, One, Set, Two, Writing};
 use trognon_reference::{
     limit::Hardware,
     run::{Patience, Reference, Table},
@@ -112,7 +113,7 @@ fn run(on: &mut dyn Backend, code: &Code, given: &[&[u8]], sizes: &[u64], count:
     let to = on.new_memory(size as u64).unwrap();
     on.write(to, 0, &vec![0; size]).unwrap();
     tables.push((to, 0));
-    let launch = Launch { code: prepared, tables: tables.clone(), sizes: sizes.to_vec(), threads: Threads::Each { first: 0, end: count } };
+    let launch = Launch { code: prepared, tables: tables.clone(), sizes: sizes.to_vec(), threads: Threads::Each { first: 0, end: count }, next: None };
     let done = on.run(&[vec![launch]]).unwrap();
     let mut result = vec![0; size];
     on.read(to, 0, &mut result).unwrap();
@@ -529,7 +530,7 @@ fn wrong_stages(on: &mut dyn Backend) -> Option<String> {
     let tables: Vec<_> = (0..6).map(|_| on.new_memory(COUNT as u64 * 4).unwrap()).collect();
     let start: Vec<u32> = (0..COUNT).collect();
     on.write(tables[0], 0, bytes(&start)).unwrap();
-    let launch = |code, all: &[usize], more| Launch { code, tables: all.iter().map(|&k| (tables[k], 0)).collect(), sizes: vec![more], threads: Threads::Each { first: 0, end: COUNT as u64 } };
+    let launch = |code, all: &[usize], more| Launch { code, tables: all.iter().map(|&k| (tables[k], 0)).collect(), sizes: vec![more], threads: Threads::Each { first: 0, end: COUNT as u64 }, next: None };
     let beside: Vec<_> = (1..5).map(|k| launch(one, &[0, k], k as u64)).collect();
     // Three times over, so each round reads what the one before wrote.
     let round = [beside, vec![launch(four, &[1, 2, 3, 4, 5], 0)], vec![launch(one, &[5, 0], 0)]];
@@ -578,8 +579,11 @@ impl Backend for Large {
     fn prepare_kernel(&mut self, kernel: &Kernel) -> Result<Prepared, Failure> {
         self.0.prepare_kernel(kernel)
     }
-    fn most_groups(&self) -> [u32; 3] {
-        self.0.most_groups()
+    fn pieces(&self, of: &KernelWork) -> Option<u64> {
+        self.0.pieces(of)
+    }
+    fn at_once(&self, of: &KernelWork, first: u64, most: u64) -> u64 {
+        self.0.at_once(of, first, most)
     }
     fn free_prepared(&mut self, code: Prepared) {
         self.0.free_prepared(code);
@@ -630,7 +634,7 @@ fn naturals_of_64_bits_hold_more_than_32() {
         let prepared = on.prepare(&Code { lines: lines.1, ..lines.0 }).unwrap();
         let tables = [on.new_memory(16).unwrap(), on.new_memory(3 * 8 * all.len() as u64).unwrap()];
         on.write(tables[0], 0, bytes(&[1u64, X << 9])).unwrap();
-        let launch = Launch { code: prepared, tables: tables.map(|x| (x, 0)).to_vec(), sizes: vec![X, Y, FIRST], threads: Threads::Each { first: FIRST, end: FIRST + 3 } };
+        let launch = Launch { code: prepared, tables: tables.map(|x| (x, 0)).to_vec(), sizes: vec![X, Y, FIRST], threads: Threads::Each { first: FIRST, end: FIRST + 3 }, next: None };
         on.run(&[vec![launch]]).unwrap();
         let mut found = vec![0; 3 * 8 * all.len()];
         on.read(tables[1], 0, &mut found).unwrap();

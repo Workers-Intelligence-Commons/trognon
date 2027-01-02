@@ -2,8 +2,9 @@
 //! keep its meaning (ADR 0051).
 
 use std::{collections::HashMap, env, fs, path::Path};
-use trognon::runtime::plan::sequential::{Given, Sequential};
-use trognon_program::{Id, Program, Step};
+use trognon::kernel_selection::fastest_plan::planner::Given;
+use trognon::hardware::run::Sequential;
+use trognon_user_program::{Id, Program, Step};
 use trognon_reference::{
     run::{Patience, Reference, Table},
     value::Around,

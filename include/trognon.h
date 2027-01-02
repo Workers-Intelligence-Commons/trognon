@@ -153,9 +153,14 @@ trognon_let trognon_with_dependencies(trognon_let);
 // only.
 void trognon_write_kernels_cache(const char *path);
 
-// Gives Trognon a kernel that the project did not write. `folder` is the path of its folder, which holds description.toml
+// Gives Trognon a kernel that the project did not write. `folder` is the path of its folder, which holds description.lisp
 // and the compiled code, code.spv for Vulkan or code.ptx for CUDA. Trognon compares it with its own calculations, and
 // gives an error when it is wrong. The programs that end after this call use it where it is the fastest.
+//
+// The folder can also hold joined.spv or joined.ptx, the same code compiled so that Trognon can put what comes next in it. Each
+// number of the result then goes there without a table. For Vulkan, this code gives its numbers to an empty function,
+// void give(const in uvec2 result, const in uint place, const in float x). For CUDA, it has the line of assembly
+// "trognon_give result, place, x;" with a register of 64 bits, one of 32 bits and a float.
 trognon_error trognon_add_kernel(const char *folder);
 
 typedef enum trognon_log_level { TROGNON_WARNING = 1, TROGNON_INFORMATION, TROGNON_DEBUG } trognon_log_level;

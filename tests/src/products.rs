@@ -1,6 +1,6 @@
 //! A matrix product, written in several ways that are equal.
 
-use trognon_program::{Format, Id, One, Program, Set, Two, Writing};
+use trognon_user_program::{Format, Id, One, Program, Set, Two, Writing};
 
 pub fn sum(w: &mut Writing, k: Id, term: impl FnOnce(&mut Writing) -> Id) -> Id {
     let zero = w.number(0.0);

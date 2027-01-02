@@ -6,7 +6,7 @@ Trognon belongs to [Workers' Intelligence Commons](https://workers-intelligence-
 
 Trognon is a C header and one library, for Linux and Windows on x86-64. It uses graphics cards through Vulkan or CUDA. It needs the driver of the card and, for Vulkan on Linux, the Vulkan loader, which is the file `libvulkan.so.1`.
 
-This is a test version. It can calculate whole models, for example Qwen 4 in [examples/qwen4](examples/qwen4/main.c). A kernel is code that a person writes to do a large calculation fast, for example a matrix product. This version has kernels only for CUDA, for matrix products and sums of rows, so large models are slow on Vulkan.
+This is a test version. It can calculate whole models, for example Qwen 4 in [examples/qwen4](examples/qwen4/main.c). A kernel is code that a person writes to do a large calculation fast, for example a matrix product. This version has kernels only for CUDA, so large models are slow on Vulkan.
 
 ## Writing a calculation
 
@@ -15,7 +15,7 @@ A program describes a calculation with three ideas: calculate on numbers, read a
 ```c
 #include "trognon.h"
 
-trognon_program *program = trognon_begin();
+trognon_user_program *program = trognon_begin();
 trognon_let a = trognon_given(TROGNON_REAL_32, 256, 256);
 trognon_let b = trognon_given(TROGNON_REAL_32, 256, 256);
 trognon_let i = trognon_in(256), j = trognon_in(256), k = trognon_in(256);
@@ -56,9 +56,9 @@ The library is then in `target/release`.
 
 ## Adding a kernel
 
-To add a kernel, you write one folder with its code and a description of what it calculates and how. Trognon finds where the kernel fits in a program, and uses it when it is the fastest. [tests/kernels](tests/kernels) holds an example for each kind of hardware.
+To add a kernel, you write one folder with its code and a description of what it needs, what it gives and the calculation. Trognon finds where the kernel fits in a program, and uses it when it is the fastest. [tests/kernels](tests/kernels) holds an example for each kind of hardware.
 
-The folder of a kernel of the project goes in `kernels`, under its kind of hardware in [backends](backends). Software can also give its own kernel while it runs, with `trognon_add_kernel`. The code of this kernel must already be compiled.
+The folder of a kernel of the project goes in [kernels](kernels), under its kind of hardware. Software can also give its own kernel while it runs, with `trognon_add_kernel`. The code of this kernel must already be compiled.
 
 ## Changing Trognon
 

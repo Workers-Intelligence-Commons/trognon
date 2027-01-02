@@ -1,9 +1,10 @@
 //! What the description of a kernel says that it calculates is what it is meant to calculate, and a description with a mistake
-//! is refused with its line (ADR 0059). Nothing here runs a kernel.
+//! is refused with its line (ADR 0075). Nothing here runs a kernel.
 
 use std::collections::{BTreeMap, HashMap};
-use trognon::runtime::assembler::description::{Description, value};
-use trognon_program::{Format, Id, Set, Step};
+use trognon::kernel_selection::kernel_descriptions::{Description, sizes::size};
+use trognon::hardware::groups::check_needs;
+use trognon_user_program::{Format, Id, Set, Step};
 use trognon_reference::{
     limit::{Error, Hardware, What},
     run::Reference,
@@ -11,7 +12,6 @@ use trognon_reference::{
 use trognon_tests::{
     Random,
     author::{PATIENCE, given, shown},
-    kernels::{Agreed, Reaching, agree},
     shared_out,
 };
 
@@ -32,7 +32,7 @@ fn at(x: &Numbers, places: &[usize]) -> f64 {
 }
 
 fn text(kernel: &str) -> String {
-    let file = format!("descriptions/{kernel}/description.toml");
+    let file = format!("descriptions/{kernel}/description.lisp");
     std::fs::read_to_string(&file).unwrap_or_else(|x| panic!("{file}: {x}"))
 }
 
@@ -50,7 +50,7 @@ fn check(kernel: &str, sizes: &[(&str, u32)], also: &[(&str, Vec<f64>)], right: 
     let mut tables = BTreeMap::new();
     for (name, &id) in &what.tables {
         let Step::Given { set, .. } = p.step(id) else { unreachable!("a table is given") };
-        let sizes: Vec<usize> = read.tables[name].sizes.iter().map(|x| value(x, values).unwrap() as usize).collect();
+        let sizes: Vec<usize> = read.tables[name].sizes.iter().map(|x| size(x, values).unwrap() as usize).collect();
         let numbers = also.iter().find(|x| x.0 == name).map_or_else(|| given(&mut random, Set::clone(set), sizes.iter().product()).1, |x| x.1.clone());
         there.insert(id, numbers.clone());
         tables.insert(name.clone(), (sizes, numbers));
@@ -75,7 +75,7 @@ fn a_product_of_matrices() {
     // Rows that are not a multiple of 4, 16 or 32 leave one height, with each of the three widths.
     let read = Description::read(&text("matrix_product"), "matrix_product").unwrap();
     let accepted = read.accepted(&sizes.iter().map(|x| (x.0.to_owned(), x.1 as u64)).collect());
-    assert_eq!(accepted.iter().map(|x| (x["height"], x["width"], x["tiles_across"])).collect::<Vec<_>>(), [(1, 16, 1), (1, 64, 1), (1, 256, 1)]);
+    assert_eq!(accepted.iter().map(|x| (x["height"], x["width"])).collect::<Vec<_>>(), [(1, 16), (1, 64), (1, 256)]);
     check("matrix_product", &sizes, &[], |_, p, t| (0..7).map(|k| at(&t["left"], &[p[0], k]) * at(&t["right"], &[p[0] / 2 * 5 + p[1], k])).sum());
 }
 
@@ -109,151 +109,67 @@ fn the_places_of_the_largest() {
     });
 }
 
-/// What a kernel calculates and how it does it are written apart, so each one shows the mistakes of the other (ADR 0066).
+/// The hardware of this project understands what each of them needs, and refuses with its line a word that it does not know.
 #[test]
-fn both_parts_of_a_description_agree() {
-    let mut wrong = vec![];
+fn the_hardware_reads_what_a_kernel_needs() {
+    let refused = |text: &str| check_needs(&Description::read(text, "one").unwrap_or_else(|x| panic!("{x}"))).err();
     for folder in std::fs::read_dir("descriptions").unwrap() {
         let kernel = folder.unwrap().file_name().into_string().unwrap();
-        let start = std::time::Instant::now();
-        let read = match Description::read(&text(&kernel), &kernel) {
-            Ok(x) => x,
-            Err(x) => {
-                wrong.push(format!("{kernel}: {x}"));
-                continue;
-            }
-        };
-        let Agreed { faults, cases } = agree(&read, 0, Reaching::Usual);
-        println!("{kernel}: {} cases, {:.1} s", cases.len(), start.elapsed().as_secs_f64());
-        wrong.extend(faults.into_iter().map(|x| format!("{kernel}: {x}")));
+        assert_eq!(refused(&text(&kernel)), None, "{kernel}");
     }
-    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
-}
-
-const ADDED_BY_CREWS: &str = r#"
-kernel = "added_by_crews"
-before = [
-    ["size", "tokens"],
-    ["size", "rows"],
-    ["take", "numbers", "real_32", "rows", 4],
-    ["take", "is_chosen", "natural", "tokens", "rows"],
-    ["give", "result", "real_32", "tokens"],
-    ["shared", "found", "real", 2],
-    ["own", "sum", "real"],
-    ["groups", "token", "tokens"],
-    ["threads", "thread", 8],
-]
-does = [
-    ["zero", "number", 0],
-    ["lane", "remainder", "thread", 4],
-    ["crew", "quotient", "thread", 4],
-    ["store", "sum", "zero"],
-    ["repeat", "row", "crew", "rows", 2],
-    ["chosen", "read", "is_chosen", "token", "row"],
-    ["is_read", "less", 0, "chosen"],
-    ["if", "is_read"],
-    ["mine", "read", "numbers", "row", "lane"],
-    ["all", "add_together", "mine", 4],
-    ["before_it", "load", "sum"],
-    ["with_it", "add", "before_it", "all"],
-    ["store", "sum", "with_it"],
-    ["end"],
-    ["end"],
-    ["is_first", "same", "lane", 0],
-    ["if", "is_first"],
-    ["of_crew", "load", "sum"],
-    ["store", "found", "crew", "of_crew"],
-    ["end"],
-    ["wait"],
-    ["is_one", "same", "thread", 0],
-    ["if", "is_one"],
-    ["a", "load", "found", 0],
-    ["b", "load", "found", 1],
-    ["both", "add", "a", "b"],
-    ["write", "result", "token", "both"],
-    ["end"],
-]
-what = [
-    ["each", "t", "tokens"],
-    ["zero", "number", 0],
-    ["recursion", "sum", "r", "rows"],
-    ["first", "sum", "zero"],
-    ["before_it", "before", "sum"],
-    ["recursion", "row", "k", 4],
-    ["first", "row", "zero"],
-    ["so_far", "before", "row"],
-    ["x", "read", "numbers", "r", "k"],
-    ["more", "add", "so_far", "x"],
-    ["next", "row", "more"],
-    ["end"],
-    ["all", "last", "row"],
-    ["chosen", "read", "is_chosen", "t", "r"],
-    ["term", "choose", "chosen", "all", "zero"],
-    ["with_it", "add", "before_it", "term"],
-    ["next", "sum", "with_it"],
-    ["end"],
-    ["total", "last", "sum"],
-    ["write", "result", "t", "total"],
-]
-"#;
-
-/// Threads that add together wait for each other, and not for the rest of their group. When one of them does not come, or
-/// when the whole group is awaited, the group never ends.
-#[test]
-fn only_the_threads_that_add_together_are_awaited() {
-    let faults = |text: &str| agree(&Description::read(text, "added_by_crews").unwrap_or_else(|x| panic!("{x}")), 0, Reaching::Usual).faults;
-    let right = faults(ADDED_BY_CREWS);
-    assert!(right.is_empty(), "{}", right.join("\n"));
-    for (old, new) in [
-        (r#"["is_read", "less", 0, "chosen"],"#, r#"["is_read", "less", "lane", "chosen"],"#),
-        (r#"["store", "sum", "with_it"],"#, r#"["store", "sum", "with_it"], ["wait"],"#),
+    let right = "(kernel\n(setting s 2 4)\n(sizes n)\n(groups n)\n(threads 64)\n(take x real_32 n)\n(give y real_32 (for (i n) (x i))))";
+    assert_eq!(refused(right), None);
+    for (old, new, line) in [
+        ("(groups n)", "(groups n) (bolts 3)", 4),
+        ("(groups n)", "(groups)", 4),
+        ("(groups n)", "(groups n n n n)", 4),
+        ("(groups n)", "(groups m)", 4),
+        ("(groups n)", "", 1),
+        ("(threads 64)", "", 1),
+        ("(threads 64)", "(threads 0)", 5),
+        ("(threads 64)", "(threads s)", 5),
+        ("(threads 64)", "(threads 64) (threads 32)", 5),
+        // The code says how much memory its threads share before any size is known.
+        ("(threads 64)", "(threads 64) (shared_bytes n)", 5),
     ] {
-        assert_eq!(ADDED_BY_CREWS.matches(old).count(), 1, "{old}");
-        let found = faults(&ADDED_BY_CREWS.replace(old, new));
-        assert!(found.iter().any(|x| x.contains("the others are awaited")), "{new}: {found:?}");
+        assert_eq!(refused(&right.replace(old, new)).map(|x| x.line), Some(line), "{new}");
     }
 }
 
-/// Mistakes that no case shows. The first two need a rare case: a number chosen after the first 64, and −0 beside 0. The
-/// third one changes the result only when the exponential of a number is too large for 32 bits.
-const NOT_SEEN: [&str; 3] = [
-    r#"["x100", "load", "before"],"#,
-    r#"["store", "order", 0],"#,
-    r#"["x34", "add", "i", "i"],"#,
-];
-
-/// Each kernel with one word of how it calculates in the place of another one, chosen at random (ADR 0066).
+/// Each of these is refused, on its line.
 #[test]
-fn a_mistake_in_how_a_kernel_calculates_is_seen() {
-    let mut random = Random(3);
-    let (mut refused, mut seen, mut left) = (0, 0, vec![]);
-    for kernel in ["matrix_product", "short_convolution", "linear_attention", "choose", "mix", "attention", "chosen_lines", "packed_digits", "stretched"] {
-        let text = text(kernel);
-        let lines: Vec<&str> = text.lines().collect();
-        let first = lines.iter().position(|x| *x == "does = [").unwrap() + 1;
-        let last = lines.iter().position(|x| *x == "what = [").unwrap() - 1;
-        let words: Vec<&str> = lines[first..last].iter().flat_map(|x| x.split('"').skip(1).step_by(2)).collect();
-        let mut tried = 0;
-        // This one has many settings, so each try is long.
-        while tried < if kernel == "matrix_product" { 3 } else { 12 } {
-            let k = first + random.below((last - first) as u32) as usize;
-            let mut parts: Vec<&str> = lines[k].split('"').collect();
-            let j = 1 + 2 * random.below(parts.len() as u32 / 2) as usize;
-            let old = std::mem::replace(&mut parts[j], words[random.below(words.len() as u32) as usize]);
-            if old == parts[j] {
-                continue;
-            }
-            let new = parts.join("\"");
-            let text = [&lines[..k], &[&new], &lines[k + 1..]].concat().join("\n");
-            match Description::read(&text, kernel) {
-                Err(_) => refused += 1,
-                Ok(read) if { tried += 1; agree(&read, 0, Reaching::Usual).faults.is_empty() } => if !NOT_SEEN.contains(&new.trim()) { left.push(format!("{kernel}:{}: {} -> {}", k + 1, lines[k].trim(), new.trim())) },
-                Ok(_) => seen += 1,
-            }
-        }
+fn a_description_with_a_mistake_is_refused_with_its_line() {
+    let right = "(kernel\n(setting s 2 4)\n(sizes n m)\n(accept (< n m))\n(take x real_32 n m)\n(give y real_32\n(for (i n)\n(sum (k m) (x i k)))))";
+    Description::read(right, "one").unwrap();
+    for (old, new, line) in [
+        // Any word that is not an operation of the base.
+        ("(x i k)", "(max (x i k) 0)", 8),
+        ("(x i k)", "(remainder i k)", 8),
+        ("(x i k)", "(< (x i k))", 8),
+        ("(x i k)", "(x i)", 8),
+        ("(x i k)", "(x i j)", 8),
+        ("(x i k)", "x", 8),
+        ("(x i k)", "(* s (x i k))", 8),
+        ("(x i k)", "(y i)", 8),
+        ("(sum (k m) (x i k))", "(sum (i m) (x i i))", 8),
+        ("(sum (k m) (x i k))", "(let (z i) (sum (k m) (x i k)))", 8),
+        ("(sum (k m) (x i k))", "1", 7),
+        ("(for (i n)", "(for (i (exp n))", 7),
+        ("(for (i n)", "(for (i s)", 7),
+        ("(accept (< n m))", "(accept (< n (log m)))", 4),
+        ("(accept (< n m))", "(accept (< n 0.5))", 4),
+        ("(accept (< n m))", "(accept (< n x))", 4),
+        ("(take x real_32 n m)", "(take x real_31 n m)", 5),
+        ("(take x real_32 n m)", "(take x real_32 n m) (take z natural n)", 5),
+        ("(setting s 2 4)", "(setting s 2 2)", 2),
+        ("(sizes n m)", "(sizes n m n)", 3),
+        ("(sizes n m)", "(sizes n m))", 4),
+        ("(sizes n m)", "(sizes n m sum)", 3),
+    ] {
+        assert_eq!(right.matches(old).count(), 1, "{old}");
+        let found = Description::read(&right.replace(old, new), "one");
+        assert_eq!(found.as_ref().err().map(|x| x.line), Some(line), "{new}: {:?}", found.err());
     }
-    println!("{refused} refused by the reader, {seen} by the results");
-    assert!(left.is_empty(), "not seen:\n{}", left.join("\n"));
 }
 
 /// Every word of what a kernel calculates in the place of every other one, and every line left out or there twice. The
@@ -264,7 +180,7 @@ fn a_mistake_never_stops_the_reader() {
         let text = text(kernel);
         let lines: Vec<&str> = text.lines().collect();
         let words: Vec<&str> = {
-            let mut all: Vec<&str> = text.split(['"', '[', ']', ',', ' ', '\n']).filter(|x| !x.is_empty() && *x != "=").collect();
+            let mut all: Vec<&str> = text.split(['(', ')', ' ', '\n']).filter(|x| !x.is_empty()).collect();
             all.sort_unstable();
             all.dedup();
             all
@@ -281,13 +197,15 @@ fn a_mistake_never_stops_the_reader() {
             };
             read(&[]);
             read(&[lines[k], lines[k]]);
-            let parts: Vec<&str> = lines[k].split('"').collect();
-            for j in (1..parts.len()).step_by(2) {
-                for word in words.iter().filter(|x| **x != parts[j]) {
-                    let mut parts = parts.clone();
-                    parts[j] = word;
-                    read(&[&parts.join("\"")]);
+            // Where each word of the line begins and ends.
+            let is_end = |c: char| ['(', ')', ' '].contains(&c);
+            let mut from = 0;
+            for part in lines[k].split_inclusive(is_end) {
+                let old = part.trim_end_matches(is_end);
+                for word in words.iter().filter(|x| !old.is_empty() && **x != old) {
+                    read(&[&format!("{}{word}{}", &lines[k][..from], &lines[k][from + old.len()..])]);
                 }
+                from += part.len();
             }
             found
         });

@@ -74,8 +74,8 @@ dependencies = [
 name = "trognon"
 version = "0.1.0"
 dependencies = [
- "trognon-program",
  "trognon-reference",
+ "trognon-user-program",
  "vstd",
 ]
 
@@ -91,14 +91,10 @@ name = "trognon-packaging"
 version = "0.1.0"
 
 [[package]]
-name = "trognon-program"
-version = "0.1.0"
-
-[[package]]
 name = "trognon-reference"
 version = "0.1.0"
 dependencies = [
- "trognon-program",
+ "trognon-user-program",
  "vstd",
 ]
 
@@ -107,9 +103,13 @@ name = "trognon-tests"
 version = "0.1.0"
 dependencies = [
  "trognon",
- "trognon-program",
  "trognon-reference",
+ "trognon-user-program",
 ]
+
+[[package]]
+name = "trognon-user-program"
+version = "0.1.0"
 
 [[package]]
 name = "unicode-ident"

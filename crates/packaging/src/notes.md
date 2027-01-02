@@ -1,4 +1,4 @@
-This is a test version. A kernel is code that a person writes to do a large calculation fast, for example a matrix product. This version has kernels only for CUDA, for matrix products and sums of rows, so large models are slow on Vulkan.
+This is a test version. A kernel is code that a person writes to do a large calculation fast, for example a matrix product. This version has kernels only for CUDA, so large models are slow on Vulkan.
 
 | System | File |
 | --- | --- |

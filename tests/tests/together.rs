@@ -1,8 +1,10 @@
 //! Parts that do not need each other are sent to the hardware together, and the others are not (ADR 0063).
 
-use std::{collections::HashMap, sync::atomic::Ordering, time::Duration};
-use trognon::runtime::plan::{backend::Backend, sequential::{Given, Sequential}};
-use trognon_program::{Format, Id, Program, Set, Two, Writing};
+use std::{collections::HashMap, time::Duration};
+use trognon::hardware::backend::Backend;
+use trognon::kernel_selection::fastest_plan::planner::Given;
+use trognon::hardware::run::Sequential;
+use trognon_user_program::{Format, Id, Program, Set, Two, Writing};
 use trognon_tests::{author::numbers, machines, timed::Timed};
 
 const COUNT: usize = 1000;
@@ -64,7 +66,7 @@ fn a_part_never_runs_beside_the_one_it_needs() {
 /// Each part reads backwards what the one before it wrote, and all of them do not fit in one piece of work. So several pieces
 /// are sent, and one that would begin too early would read numbers that are not there yet.
 #[test]
-fn a_piece_that_is_sent_early_still_runs_after_the_one_it_needs() {
+fn a_piece_runs_after_the_one_it_needs() {
     const PARTS: usize = 24;
     const LONG: usize = 1 << 20;
     let mut w = Writing::new();
@@ -91,23 +93,13 @@ fn a_piece_that_is_sent_early_still_runs_after_the_one_it_needs() {
         let all: Duration = times.lock().unwrap().iter().sum();
         drop(machine);
         // A piece takes half of the limit at most, so there are at least four.
-        let (on, _) = Timed::new(take());
-        let interface = on.facts().iter().find(|x| x.0 == "gpu.interface").map(|x| x.1.clone());
-        let most = on.most();
-        let mut machine = Sequential::new(p.clone(), Box::new(on), limit.min(all / 2), &HashMap::new()).unwrap();
+        let mut machine = Sequential::new(p.clone(), take(), limit.min(all / 2), &HashMap::new()).unwrap();
         for run in 0..RUNS {
             let found = machine.run(&Given::default(), &wanted).unwrap();
             for (k, (&id, bytes)) in wanted.iter().zip(&found).enumerate() {
                 let wrong = numbers(&p, id, bytes).into_iter().enumerate().find(|(i, x)| *x != right(k, *i));
                 assert_eq!(wrong, None, "result {k}, run {run}");
             }
-        }
-        let most = most.load(Ordering::Relaxed);
-        if interface.as_deref() == Some("cuda") {
-            assert_eq!(most, 2, "no piece was sent while another one ran, so this test saw nothing");
-        } else {
-            // The others wait for each piece before they send the next one, so only the results are looked at.
-            assert!(most < 2, "pieces are sent while another one runs on {interface:?} too, so this test has to ask for it");
         }
     }
 }

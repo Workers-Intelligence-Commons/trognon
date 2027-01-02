@@ -5,7 +5,13 @@
 layout(local_size_x = 64) in;
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer From { float at[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer To { float at[]; };
-layout(push_constant) uniform Given { From left, right; To result; uint heads, rows, kept, width, readers; } given;
+layout(push_constant) uniform Given { From left, right; uvec2 result; uint heads, rows, kept, width, readers; } given;
+
+#ifdef JOINED // Trognon fills it with what comes next.
+void give(const in uvec2 result, const in uint place, const in float x) { }
+#else
+void give(const in uvec2 result, const in uint place, const in float x) { To(result).at[place] = x; }
+#endif
 
 void main()
 {
@@ -13,5 +19,5 @@ void main()
     if (place >= given.width) return;
     float mine = given.left.at[head * given.width + place], sum = 0;
     for (uint row = 0; row < given.rows; row++) sum += mine * given.right.at[(row * given.kept + head / given.readers) * given.width + place];
-    given.result.at[head * given.width + place] = sum;
+    give(given.result, head * given.width + place, sum);
 }

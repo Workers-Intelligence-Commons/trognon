@@ -1,0 +1,23 @@
+(kernel
+  (setting split 0 1)
+  (sizes rows width part)
+  (accept (= (floor (/ width part)) (/ width part)))
+  ; When it is split, a group does 256 numbers of a row.
+  (accept (if split (= (floor (/ width 256)) (/ width 256)) 1))
+  (accept (if split (= (floor (/ 256 part)) (/ 256 part)) 1))
+  (accept (if split (= (floor (/ part 4)) (/ part 4)) 1))
+  (groups rows (if split (/ width 256) 1))
+  (threads 64)
+  (take input real_32 rows width)
+  (take scale real_32 width)
+  (take small real_32)
+  (give result real_32
+    (for (r rows) ((g (/ width part)) (e part))
+      (* (/ (input r (+ (* g part) e))
+            (exp (* (/ 1 2)
+                    (log (+ (/ (sum (k part)
+                                 (* (input r (+ (* g part) k))
+                                    (input r (+ (* g part) k))))
+                               part)
+                            (small))))))
+         (scale (+ (* g part) e))))))

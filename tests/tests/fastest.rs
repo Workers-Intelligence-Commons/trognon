@@ -2,11 +2,11 @@
 //! faster than the others, so that what changes between two measures of one plan cannot hide it.
 
 use std::{collections::HashMap, time::Duration};
-use trognon::runtime::plan::{
-    backend::Backend,
-    sequential::{Given, Sequential, Ways},
-};
-use trognon_program::{Id, One, Program, Two, Writing};
+use trognon::hardware::backend::Backend;
+use trognon::kernel_selection::fastest_plan::planner::{Given, Ways};
+use trognon::hardware::run::Sequential;
+use trognon::kernel_selection::basic_operations::parts::Origin;
+use trognon_user_program::{Id, One, Program, Two, Writing};
 use trognon_tests::{machines, say, timed::{Times, Timed}};
 
 /// How many times each plan is measured, once the first runs found how large its pieces can be.
@@ -52,7 +52,7 @@ fn compared(name: &str, p: &Program, wanted: &[Id], k: usize) -> Result<(), Stri
     assert!((1..=4).contains(&first.len()), "{name}: {} values can have a table or not", first.len());
     let mut plans: Vec<(Ways, Vec<Duration>)> = vec![];
     for which in 0..1usize << first.len() {
-        let ways: Ways = first.iter().enumerate().map(|(k, &(id, _))| (id, (which >> k & 1) as u32)).collect();
+        let ways: Ways = first.iter().enumerate().map(|(k, &(id, _))| (id, if which >> k & 1 == 1 { Origin::Table } else { Origin::Again })).collect();
         let found = measured(&times, || drop(machine.run_with(&given, wanted, &ways).unwrap()));
         plans.push((ways, found));
     }

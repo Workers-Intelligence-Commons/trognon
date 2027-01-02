@@ -1,12 +1,13 @@
 //! A plan with a kernel gives the right results, wherever Trognon puts it and with each of its settings (ADR 0060, 0062).
 
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
-use trognon::runtime::plan::{
-    backend::Failure,
-    kernels::Compiled,
-    sequential::{Choice, Given, Sequential, Stop, Ways},
-};
-use trognon_program::{Format, Id, One, Program, Set, Step, Two, Writing};
+use trognon::kernel_selection::requests::Failure;
+use trognon::kernel_selection::trees::Tree;
+use trognon::kernel_selection::fastest_plan::kernels::Compiled;
+use trognon::kernel_selection::fastest_plan::planner::{Given, Stop};
+use trognon::hardware::run::Sequential;
+use trognon::kernel_selection::basic_operations::parts::{Origin, To};
+use trognon_user_program::{Format, Id, One, Program, Set, Step, Two, Writing};
 use trognon_reference::run::Reference;
 use trognon_tests::{
     compiled,
@@ -24,9 +25,10 @@ fn kernels(kind: &str) -> Vec<Arc<Compiled>> {
     let Ok(folders) = std::fs::read_dir(format!("{}/kernels/{kind}", env!("OUT_DIR"))) else { return vec![] };
     let read = |folder: std::fs::DirEntry| {
         let name = folder.file_name().into_string().unwrap();
-        let text = std::fs::read_to_string(folder.path().join("description.toml")).unwrap();
+        let text = std::fs::read_to_string(folder.path().join("description.lisp")).unwrap();
         let code = std::fs::read(folder.path().join(format!("code.{}", compiled(kind)))).unwrap();
-        Arc::new(Compiled::new(&name, &text, Cow::Owned(code)).unwrap_or_else(|x| panic!("{x}")))
+        let joined = std::fs::read(folder.path().join(format!("joined.{}", compiled(kind)))).ok().map(Cow::Owned);
+        Arc::new(Compiled::new(&name, &text, Cow::Owned(code)).unwrap_or_else(|x| panic!("{x}")).with_joined(joined))
     };
     folders.map(|x| read(x.unwrap())).collect()
 }
@@ -56,18 +58,18 @@ fn a_kernel_gives_the_right_results_wherever_it_is_put() {
             };
             let first = machine.choices(&[wanted]).unwrap();
             let (mut ran, mut lacks) = (0, None);
-            for (rank, (choice, _)) in first.iter().enumerate().filter(|x| matches!(x.1.0, Choice::Kernel(_))) {
-                for setting in 1..=machine.settings_of(*choice) {
-                    let mut ways: Ways = first.clone();
-                    ways[rank].1 = setting;
+            for (k, &(id, _)) in first.iter().enumerate() {
+                for origin in machine.origins_of(id).into_iter().filter(|x| matches!(x, Origin::Kernel { to: To::Table, .. })) {
+                    let mut ways = first.clone();
+                    ways[k].1 = origin;
                     match machine.run_with(&here, &[wanted], &ways) {
                         Ok(found) => {
-                            judge(&format!("{choice:?} with its settings {setting}"), &found);
+                            judge(&format!("{id:?} from {origin:?}"), &found);
                             ran += 1;
                         }
                         Err(Stop::Unfit(_)) => {}
                         Err(Stop::Hardware(Failure::Lacks(what))) => lacks = Some(what),
-                        Err(stop) => panic!("{name}, {choice:?} with its settings {setting}: {stop:?}"),
+                        Err(stop) => panic!("{name}, {id:?} from {origin:?}: {stop:?}"),
                     }
                 }
             }
@@ -79,14 +81,133 @@ fn a_kernel_gives_the_right_results_wherever_it_is_put() {
             for run in 0..2 {
                 judge(&format!("run {run}"), &machine.run(&here, &[wanted]).unwrap());
             }
-            println!("{name}: {ran} plans with a kernel are right, and Trognon takes {:?}", machine.taken().iter().filter(|x| x.1 > 0).collect::<Vec<_>>());
+            println!("{name}: {ran} plans with a kernel are right, and Trognon takes {:?}", machine.taken());
+        }
+    }
+}
+
+/// What reads the table of the kernel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Reader {
+    /// Each number at its own place, with a table that the kernel does not have.
+    Same,
+    /// Each number at its own place, and only where a condition holds.
+    Sometimes,
+    Turned,
+    /// Each number at its own place, and the one before it.
+    Twice,
+    /// Two tables, each number at its own place.
+    Two,
+}
+
+/// The number that a kernel gives can go to the part that reads it without a table (ADR 0076). The results are right, also where
+/// this part reads other places, or where another part reads the table too.
+#[test]
+fn a_kernel_joined_with_what_reads_it_gives_the_right_results() {
+    for (k, (on, hardware)) in machines().into_iter().enumerate() {
+        let kind = on.facts().iter().find(|x| x.0 == "gpu.interface").unwrap().1.clone();
+        drop(on);
+        let kernels = kernels(&kind);
+        if !kernels.iter().any(|x| x.joined.is_some()) {
+            say(&format!("NOT TESTED: a kernel joined with what reads it on {kind}, because the tests have no such kernel for it"));
+            continue;
+        }
+        for reader in [Reader::Same, Reader::Sometimes, Reader::Turned, Reader::Twice, Reader::Two] {
+            let mut w = Writing::new();
+            let [rows, columns, terms, zero, small] = [48.0, 48.0, 20.0, 0.0, 0.125].map(|x| w.number(x));
+            let [a, b] = [rows, columns].map(|x| w.given(REAL, &[x, terms]));
+            let more = w.given(REAL, &[columns]);
+            let [i, j, t] = [rows, columns, terms].map(|x| w.within(x));
+            let value = sum(&mut w, t, |w| {
+                let (x, y) = (w.read(a, &[i, t]), w.read(b, &[j, t]));
+                times(w, x, y)
+            });
+            let products = w.for_all(value, &[i, j]);
+            let [r, c] = [rows, columns].map(|x| w.within(x));
+            let here = w.read(products, &[r, c]);
+            let scaled = w.two(Two::Multiply, here, small);
+            let other = w.read(more, &[c]);
+            let result = match reader {
+                Reader::Same | Reader::Two => w.two(Two::Add, scaled, other),
+                Reader::Sometimes => {
+                    let is_less = w.two(Two::Less, r, c);
+                    w.choose(is_less, scaled, other)
+                }
+                Reader::Turned => {
+                    let there = w.read(products, &[c, r]);
+                    w.two(Two::Add, there, other)
+                }
+                Reader::Twice => {
+                    let one = w.number(1.0);
+                    let before = w.two(Two::Subtract, c, one);
+                    let is_first = w.two(Two::Equal, c, zero);
+                    let there = w.read(products, &[r, before]);
+                    let there = w.choose(is_first, zero, there);
+                    w.two(Two::Add, scaled, there)
+                }
+            };
+            let mut wanted = vec![w.for_all(result, &[r, c])];
+            if reader == Reader::Two {
+                let [r, c] = [rows, columns].map(|x| w.within(x));
+                let here = w.read(products, &[r, c]);
+                let other = w.read(more, &[r]);
+                let result = w.two(Two::Multiply, here, other);
+                wanted.push(w.for_all(result, &[r, c]));
+            }
+            let p = w.end().unwrap_or_else(|x| panic!("{x:?}"));
+            let mut machine = Sequential::new(p.clone(), machines().remove(k).0, LONGEST, &HashMap::new()).unwrap();
+            machine.use_kernels(&kernels);
+            let (given, there) = invented(&p);
+            let right = Reference::new(&p, hardware, PATIENCE, HashMap::new()).run(&there, &wanted).unwrap();
+            let first = machine.choices(&wanted).unwrap();
+            let has_to_join = matches!(reader, Reader::Same | Reader::Sometimes);
+            let (mut ran, mut lacks) = (0, None);
+            for (at, &(id, _)) in first.iter().enumerate() {
+                for origin in machine.origins_of(id) {
+                    let Origin::Kernel { to, .. } = origin else { continue };
+                    let mut ways = first.clone();
+                    ways[at].1 = origin;
+                    let before = machine.joined();
+                    let found = match machine.run_with(&given, &wanted, &ways) {
+                        Ok(x) => x,
+                        Err(Stop::Unfit(_)) => continue,
+                        // Not every place of a kernel can be joined, for example when it writes its table in another order.
+                        Err(Stop::NotYet(_)) if to == To::Next => continue,
+                        Err(Stop::Hardware(Failure::Lacks(what))) => {
+                            lacks = Some(what);
+                            continue;
+                        }
+                        Err(stop) => panic!("{reader:?}, {id:?} from {origin:?}: {stop:?}"),
+                    };
+                    assert_eq!(machine.joined() > before, to == To::Next, "{reader:?}, {id:?} from {origin:?}: another plan ran");
+                    for (k, right) in right.iter().enumerate() {
+                        let found = numbers(&p, wanted[k], &found[k]);
+                        let wrong = (0..found.len()).find(|&i| !right.accepts(i, found[i]));
+                        assert!(found.len() == right.numbers.len() && wrong.is_none(), "{reader:?}, {id:?} from {origin:?}: the number {wrong:?} is wrong");
+                    }
+                    ran += (to == To::Next) as usize;
+                }
+            }
+            match lacks {
+                Some(what) if ran == 0 => say(&format!("NOT TESTED: a kernel joined with what reads it on {kind}, because this hardware lacks {what}")),
+                _ => assert!(ran > 0 || !has_to_join, "{reader:?}: no kernel was joined"),
+            }
+            // The plan that Trognon takes by itself, once it has measured.
+            for run in 0..2 {
+                let found = machine.run(&given, &wanted).unwrap();
+                for (k, right) in right.iter().enumerate() {
+                    let found = numbers(&p, wanted[k], &found[k]);
+                    assert_eq!((0..found.len()).find(|&i| !right.accepts(i, found[i])), None, "{reader:?}, run {run}: a number is wrong");
+                }
+            }
+            println!("{reader:?}: {ran} plans with a joined kernel are right, and Trognon takes {:?}", machine.taken());
         }
     }
 }
 
 /// y(h, i) = x(h, i) times the sum over the rows kept so far of row(r, h / 2, i), where each run adds rows to those that it keeps.
-/// The kernel reads them where they are. When `is_late`, the sum also takes the row after them, where nothing is written, so it is 0 there.
-fn with_kept_rows(is_late: bool) -> (Program, Id, [Id; 4]) {
+/// When `is_late`, the sum also takes the row after them, where nothing is written, so it is 0 there.
+fn with_kept_rows(is_late: bool) -> (Program, Id, [Id; 3]) {
     let mut w = Writing::new();
     let tokens = w.at_most(8);
     let (heads, kept, width, zero, one, two) = (w.number(4.0), w.number(2.0), w.number(70.0), w.number(0.0), w.number(1.0), w.number(2.0));
@@ -111,13 +232,12 @@ fn with_kept_rows(is_late: bool) -> (Program, Id, [Id; 4]) {
         times(w, a, b)
     });
     let wanted = w.for_all(value, &[h, i]);
-    (w.end().unwrap_or_else(|x| panic!("{x:?}")), wanted, [tokens, x, new, rows])
+    (w.end().unwrap_or_else(|x| panic!("{x:?}")), wanted, [tokens, x, new])
 }
 
-/// The rows that a program keeps from run to run are not copied for a kernel that can read them where they are. A sum that goes
-/// farther than these rows is right too, because the kernel would read outside of the table and is not used.
+/// The sum over the rows that a program keeps from run to run is right, also when it goes farther than these rows.
 #[test]
-fn a_kernel_reads_the_rows_that_a_program_keeps() {
+fn a_sum_over_the_rows_that_a_program_keeps_is_right() {
     let bytes = |x: &[f32]| x.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
     for is_late in [false, true] {
         for (on, _) in machines() {
@@ -127,10 +247,9 @@ fn a_kernel_reads_the_rows_that_a_program_keeps() {
                 say(&format!("NOT TESTED: a kernel that reads kept rows on {kind}, because the tests have no kernel for it"));
                 continue;
             }
-            let (p, wanted, [tokens, x, new, rows]) = with_kept_rows(is_late);
+            let (p, wanted, [tokens, x, new]) = with_kept_rows(is_late);
             let mut machine = Sequential::new(p.clone(), on, LONGEST, &HashMap::new()).unwrap();
             machine.use_kernels(&kernels);
-            assert!(!machine.kernels_that_read(rows).is_empty(), "{kind}: the rows are copied for the kernel");
             // Small whole numbers, so the right result is exact.
             let mine: Vec<f32> = (0..4 * 70).map(|k| (k % 5) as f32 - 2.0).collect();
             let (mut there, mut seen) = (vec![], 0);
@@ -153,7 +272,9 @@ fn a_kernel_that_the_hardware_lacks_is_not_used() {
         let kind = on.facts().iter().find(|x| x.0 == "gpu.interface").unwrap().1.clone();
         let mut kernels = kernels(&kind);
         for kernel in &mut kernels {
-            Arc::get_mut(kernel).unwrap().how.together = Some(1 << 31);
+            let needs = Arc::make_mut(&mut Arc::get_mut(kernel).unwrap().known.of.needs);
+            needs.retain(|x| x.call().is_none_or(|x| x.0 != "threads_as_one"));
+            needs.push(Tree::read("(threads_as_one 2147483648)").unwrap());
         }
         let (p, value, indices) = product(0, [48.0, 20.0]);
         let wanted = p.ids().find(|x| matches!(p.step(*x), Step::ForAll { value: v, indices: i } if *v == value && *i == indices)).unwrap();
@@ -165,7 +286,7 @@ fn a_kernel_that_the_hardware_lacks_is_not_used() {
             let found = numbers(&p, wanted, &machine.run(&here, &[wanted]).unwrap()[0]);
             assert_eq!((0..found.len()).find(|&i| !right.accepts(i, found[i])), None, "a number is wrong");
         }
-        let has_kernel = machine.taken().iter().any(|x| matches!(x.0, Choice::Kernel(_)) && x.1 > 0);
+        let has_kernel = machine.taken().iter().any(|x| matches!(x.1, Origin::Kernel { .. }));
         assert!(!has_kernel, "{kind}: a kernel that cannot run was taken");
     }
 }

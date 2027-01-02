@@ -1,5 +1,5 @@
 the last term is forgotten | if (term >= given.terms) break; | if (term + 1 >= given.terms) break;
 a number is rounded to 16 bits | + term] * right; | + term] * unpackHalf2x16(packHalf2x16(vec2(right))).x;
-each number is written one place too far | + column + c] = all; | + column + c + 1] = all;
+each number is written one place too far | + column + c, all); | + column + c + 1, all);
 the first matrix is always read | first = row / given.together * given.columns; | first = 0;
 the threads do not add what they found | float all = add(sum[r * 4 + c]); | float all = sum[r * 4 + c];

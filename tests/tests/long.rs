@@ -2,8 +2,9 @@
 //! known in advance and are whole numbers, which the hardware calculates exactly, so nothing here needs the reference.
 
 use std::collections::HashMap;
-use trognon::runtime::plan::sequential::{Given, Sequential};
-use trognon_program::{Id, Program, Two, Writing};
+use trognon::kernel_selection::fastest_plan::planner::Given;
+use trognon::hardware::run::Sequential;
+use trognon_user_program::{Id, Program, Two, Writing};
 use trognon_tests::{author::numbers, machines, say, timed::Timed};
 
 /// Another program can take the hardware during a piece, so a piece that is too long is looked at again.
@@ -69,7 +70,7 @@ fn a_loop_that_turns_very_long() {
     let (i, k) = (w.within(four), w.within(count));
     // It goes up at each even step, and down at the next one.
     let half = w.two(Two::Divide, k, two);
-    let whole = w.one(trognon_program::One::Floor, half);
+    let whole = w.one(trognon_user_program::One::Floor, half);
     let is_even = w.two(Two::Equal, half, whole);
     let before = w.before(k, i);
     let (up, down) = (w.two(Two::Add, before, one), w.two(Two::Subtract, before, one));
