@@ -1,0 +1,31 @@
+(kernel
+  (setting held 4 16)
+  (sizes tokens heads rows kept width readers)
+  ; 32 threads share the numbers of a row, and each thread has room for held of them.
+  (accept (< (floor (/ (+ width 31) 32)) (+ held 1)))
+  ; Each head of keys and values serves as many heads of queries as readers says. The last one that is read is in both tables.
+  (accept (< (floor (/ (- heads 1) readers)) kept))
+  (groups heads tokens)
+  (threads 256)
+  (threads_as_one 32)
+  (shared_bytes (+ 64 (* 1024 held)))
+  (take queries real_32 tokens heads width)
+  (take keys real_32 rows kept width)
+  (take values real_32 rows kept width)
+  (take is_chosen natural tokens rows)
+  (give result real_32
+    (for (t tokens) (h heads) (i width)
+      (let (reader (floor (/ h readers)))
+        (let (total
+               (sum (o rows)
+                 (exp (if (is_chosen t o)
+                          (sum (j width) (* (queries t h j) (keys o reader j)))
+                          (/ -1 0)))))
+          (sum (p rows)
+            (if (is_chosen t p)
+                (* (/ (exp (if (is_chosen t p)
+                               (sum (j width) (* (queries t h j) (keys p reader j)))
+                               (/ -1 0)))
+                      total)
+                   (values p reader i))
+                0)))))))

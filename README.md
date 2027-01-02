@@ -6,7 +6,7 @@ Trognon belongs to [Workers' Intelligence Commons](https://workers-intelligence-
 
 Trognon is a C header and one library, for Linux and Windows on x86-64. It uses graphics cards through Vulkan or CUDA. It needs the driver of the card and, for Vulkan on Linux, the Vulkan loader, which is the file `libvulkan.so.1`.
 
-This is a test version. It can calculate whole models, for example Qwen 4 in [examples/qwen4](examples/qwen4/main.c). A kernel is code that a person writes to do a large calculation fast, for example a matrix product. This version has no kernel yet, so large models are slow.
+This is a test version. It can calculate whole models, for example Qwen 4 in [examples/qwen4](examples/qwen4/main.c). A kernel is code that a person writes to do a large calculation fast, for example a matrix product. This version has kernels only for CUDA, so large models are slow on Vulkan.
 
 ## Writing a calculation
 

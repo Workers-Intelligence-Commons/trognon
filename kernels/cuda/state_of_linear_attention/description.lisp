@@ -1,0 +1,22 @@
+(kernel
+  (setting held 4 16)
+  (sizes tokens heads rows terms)
+  ; 32 threads share the numbers of a row, and each thread has room for held of them.
+  (accept (< (floor (/ (+ terms 31) 32)) (+ held 1)))
+  (groups (floor (/ (+ rows 3) 4)) heads)
+  (threads 128)
+  (threads_as_one 32)
+  (take keys real_32 tokens heads terms)
+  (take values real_32 tokens heads rows)
+  (take keep real_32 tokens heads)
+  (take strength real_32 tokens heads)
+  (take old real_32 heads rows terms)
+  (give state real_32
+    (for (h heads) (v rows) (z terms)
+      ((recursion (t tokens)
+         (s (for (r rows) (i terms) (old h r i)))
+         (for (r rows) (i terms)
+           (let (faded (* (keep t h) (s r i)))
+             (let (known (sum (j terms) (* (* (keep t h) (s r j)) (keys t h j))))
+               (+ faded (* (* (strength t h) (- (values t h r) known)) (keys t h i)))))))
+       v z))))
