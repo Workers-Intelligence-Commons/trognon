@@ -2,7 +2,7 @@
 //!
 //! It knows a kernel only as a program with examples of its sizes, which its description gives (ADR 0076).
 
-use crate::kernel_selection::matching::graph::{Found, Graph, Inside, Name, Op, Rule, Shape, Slot, Use};
+use crate::kernel_selection::matching::graph::{Found, Graph, Inside, Name, Nth, Numbering, Op, Rule, Shape, Slot, Use};
 use crate::kernel_selection::matching::maths::{Reach, maths};
 use crate::kernel_selection::matching::special_sizes::{Quotient, Special};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
@@ -77,23 +77,23 @@ pub struct Fit {
     /// With a table come the indices of the program at which its value stands, in the order of the guide.
     pub holes: BTreeMap<Name, (Vec<Slot>, Use)>,
     /// The table of the program behind each table of the kernel that has to be read as it is.
-    pub tables: BTreeMap<Name, u32>,
+    pub tables: BTreeMap<Name, Nth>,
 }
 
 /// A place where a table is read: the places, and the indices around it with their limits.
 struct Read<'a> {
     table: Name,
-    places: Vec<&'a Shape>,
+    places: Vec<&'a Shape<Id>>,
     around: Vec<(Name, Limit<'a>)>,
 }
 #[derive(Clone)]
 enum Limit<'a> {
     Of(Id),
-    Shape(&'a Shape),
+    Shape(&'a Shape<Id>),
 }
 
 /// The value of a writing that reads no table, or None.
-fn value(shape: &Shape, names: &BTreeMap<Name, f64>, sizes: &BTreeMap<Id, u64>) -> Option<f64> {
+fn value(shape: &Shape<Id>, names: &BTreeMap<Name, f64>, sizes: &BTreeMap<Id, u64>) -> Option<f64> {
     let Shape::Node { op, args, .. } = shape else { return None };
     let x = |k: usize| match &args[k] {
         Inside::Name(name) => names.get(name).copied(),
@@ -102,7 +102,7 @@ fn value(shape: &Shape, names: &BTreeMap<Name, f64>, sizes: &BTreeMap<Id, u64>) 
     match *op {
         Op::Index => x(0),
         Op::Number(bits) => Some(f64::from_bits(bits)),
-        Op::Fixed(id) => sizes.get(&Id(id)).map(|x| *x as f64),
+        Op::Fixed(id) => sizes.get(&id).map(|x| *x as f64),
         Op::If => if x(0)? != 0.0 { x(1) } else { x(2) },
         // The others are not exact, and the writings are equal for exact numbers.
         Op::One(One::Floor) => Some(One::Floor.of(x(0)?)),
@@ -112,7 +112,7 @@ fn value(shape: &Shape, names: &BTreeMap<Name, f64>, sizes: &BTreeMap<Id, u64>) 
 }
 
 /// The most that a number of steps can be. The smaller of two numbers is known when one of them is.
-fn largest(shape: &Shape, names: &BTreeMap<Name, f64>, sizes: &BTreeMap<Id, u64>) -> Option<f64> {
+fn largest(shape: &Shape<Id>, names: &BTreeMap<Name, f64>, sizes: &BTreeMap<Id, u64>) -> Option<f64> {
     if let Some(x) = value(shape, names, sizes) {
         return Some(x);
     }
@@ -125,11 +125,11 @@ fn largest(shape: &Shape, names: &BTreeMap<Name, f64>, sizes: &BTreeMap<Id, u64>
     value(no, names, sizes)
 }
 
-fn reads<'a>(shape: &'a Shape, around: &[(Name, Limit<'a>)], all: &mut Vec<Read<'a>>) {
+fn reads<'a>(shape: &'a Shape<Id>, around: &[(Name, Limit<'a>)], all: &mut Vec<Read<'a>>) {
     let Shape::Node { op, bound, args } = shape else { return };
-    let shapes: Vec<&Shape> = args.iter().filter_map(|x| if let Inside::Shape(x) = x { Some(x) } else { None }).collect();
+    let shapes: Vec<&Shape<Id>> = args.iter().filter_map(|x| if let Inside::Shape(x) = x { Some(x) } else { None }).collect();
     if let Op::Table(table) = op {
-        all.push(Read { table: *table, places: shapes.clone(), around: around.to_vec() });
+        all.push(Read { table: table.0, places: shapes.clone(), around: around.to_vec() });
     }
     for (k, x) in shapes.iter().enumerate() {
         if *op == Op::Recursion && (k == 1 || k == 2) {
@@ -149,8 +149,8 @@ fn reads<'a>(shape: &'a Shape, around: &[(Name, Limit<'a>)], all: &mut Vec<Read<
 
 /// The indices of a place that counts them one after the other without a hole, and how many places there are in each
 /// example. None for another place.
-fn turn(place: &Shape, limits: &BTreeMap<Name, Length>, special: Special, examples: &[Sizes]) -> Option<(Vec<Name>, Vec<f64>)> {
-    let known = |x: &Shape| examples.iter().map(|sizes| value(x, &BTreeMap::new(), sizes)).collect::<Option<Vec<f64>>>();
+fn turn(place: &Shape<Id>, limits: &BTreeMap<Name, Length>, special: Special, examples: &[Sizes]) -> Option<(Vec<Name>, Vec<f64>)> {
+    let known = |x: &Shape<Id>| examples.iter().map(|sizes| value(x, &BTreeMap::new(), sizes)).collect::<Option<Vec<f64>>>();
     if let Shape::Node { op: Op::Index, args, .. } = place {
         let Inside::Name(name) = args[0] else { return None };
         let length = |sizes: &Sizes| match limits.get(&name)? {
@@ -170,7 +170,7 @@ fn turn(place: &Shape, limits: &BTreeMap<Name, Length>, special: Special, exampl
             Shape::Node { op: Op::Index, args, .. } => if let Inside::Name(name) = args[0] { limits.get(&name).copied() } else { None },
             _ => None,
         };
-        return match special.quotient(limit, Id(*by))? {
+        return match special.quotient(limit, *by)? {
             Quotient::Index => turn(a, limits, special, examples),
             Quotient::Zero => Some((vec![], vec![1.0; examples.len()])),
         };
@@ -290,11 +290,11 @@ impl Read<'_> {
 }
 
 /// The size that a number of steps never goes over, when it is `if number < size then number else size`.
-fn most_of(shape: &Shape) -> Option<Id> {
+fn most_of(shape: &Shape<Id>) -> Option<Id> {
     let Shape::Node { op: Op::If, args, .. } = shape else { return None };
     match &args[..] {
         [Inside::Shape(Shape::Node { op, args: compared, .. }), number, size] if *op == Op::Two(Two::Less) && compared[..] == [number.clone(), size.clone()] => match size {
-            Inside::Shape(Shape::Node { op: Op::Fixed(size), .. }) => Some(Id(*size)),
+            Inside::Shape(Shape::Node { op: Op::Fixed(size), .. }) => Some(*size),
             _ => None,
         },
         _ => None,
@@ -302,22 +302,22 @@ fn most_of(shape: &Shape) -> Option<Id> {
 }
 
 /// The size and the table, when these are the arguments of `if number < size then number else size`.
-fn stop(args: &[Inside]) -> Option<(Name, Name)> {
+fn stop(args: &[Inside<Id>]) -> Option<(Name, Name)> {
     let [Inside::Shape(Shape::Node { op, args: compared, .. }), number, size] = args else { return None };
     if *op != Op::Two(Two::Less) || compared[..] != [number.clone(), size.clone()] {
         return None;
     }
     match (size, number) {
-        (Inside::Shape(Shape::Node { op: Op::Fixed(size), .. }), Inside::Shape(Shape::Node { op: Op::Unknown(table), .. })) => Some((*size, *table)),
+        (Inside::Shape(Shape::Node { op: Op::Fixed(size), .. }), Inside::Shape(Shape::Node { op: Op::Unknown(table), .. })) => Some((size.0, *table)),
         _ => None,
     }
 }
 
 /// Puts the indices that matter in place of the places, where a table can hold any function of them. Such a table is unknown
 /// until the writing is the shortest. The order is that of [`reads`].
-fn free_places<'a>(shape: &Shape, kinds: &mut impl Iterator<Item = &'a Option<Vec<Name>>>) -> Shape {
+fn free_places<'a>(shape: &Shape<Id>, kinds: &mut impl Iterator<Item = &'a Option<Vec<Name>>>) -> Shape<Id> {
     let Shape::Node { op, bound, args } = shape else { return shape.clone() };
-    let kind = if let Op::Table(table) = op { kinds.next().expect("one for each read").as_ref().map(|x| (*table, x)) } else { None };
+    let kind = if let Op::Table(table) = op { kinds.next().expect("one for each read").as_ref().map(|x| (table.0, x)) } else { None };
     let args = args.iter().map(|x| if let Inside::Shape(x) = x { Inside::Shape(free_places(x, kinds)) } else { x.clone() }).collect();
     match kind {
         Some((table, names)) => Shape::Node { op: Op::Unknown(table), bound: vec![], args: names.iter().map(|x| Inside::Shape(Shape::index(*x))).collect() },
@@ -326,7 +326,7 @@ fn free_places<'a>(shape: &Shape, kinds: &mut impl Iterator<Item = &'a Option<Ve
 }
 
 /// Changes each node, from the inside.
-fn change(shape: &Shape, to: &mut dyn FnMut(Shape) -> Shape) -> Shape {
+fn change<T: Copy>(shape: &Shape<T>, to: &mut dyn FnMut(Shape<T>) -> Shape<T>) -> Shape<T> {
     let Shape::Node { op, bound, args } = shape else { return to(shape.clone()) };
     let args = args.iter().map(|x| if let Inside::Shape(x) = x { Inside::Shape(change(x, to)) } else { x.clone() }).collect();
     to(Shape::Node { op: *op, bound: bound.clone(), args })
@@ -375,17 +375,17 @@ impl Kernel<'_> {
     }
 
     /// How the indices of these places follow each other, or None when a place of the table has no value of them.
-    fn order(&self, places: &[Shape], sizes: &[Length], around: &[(Name, Limit)], special: Special, examples: &[Sizes]) -> Option<Order> {
+    fn order(&self, places: &[Shape<Id>], sizes: &[Length], around: &[(Name, Limit)], special: Special, examples: &[Sizes]) -> Option<Order> {
         let limits: BTreeMap<Name, Length> = around
             .iter()
             .map(|(name, x)| (*name, match x {
                 Limit::Of(id) => self.length(*id),
-                Limit::Shape(Shape::Node { op: Op::Fixed(id), .. }) => Length::Of(Id(*id)),
+                Limit::Shape(Shape::Node { op: Op::Fixed(id), .. }) => Length::Of(*id),
                 Limit::Shape(Shape::Node { op: Op::Number(bits), .. }) => Length::Is(f64::from_bits(*bits) as u64),
                 Limit::Shape(x) => most_of(x).map_or(Length::Changes, Length::Of),
             }))
             .collect();
-        let of = |(k, (place, size)): (usize, (&Shape, &Length))| {
+        let of = |(k, (place, size)): (usize, (&Shape<Id>, &Length))| {
             let names = match place {
                 // It moves by one, however far it goes. Only the next directions say where a number is.
                 Shape::Node { op: Op::Index, args, .. } if k == 0 => match args[0] {
@@ -481,7 +481,7 @@ impl Guide {
     /// A table that never gives one number to two choices of the indices can hold any function of them, so the kernel can
     /// calculate with any function there. The other tables have to be read as they are.
     pub fn all(of: &Kernel, rules: &[Rule]) -> Vec<Guide> {
-        let shapes: Vec<Shape> = of.results.iter().map(|x| maths(of.program, x.value, usize::MAX)).collect();
+        let shapes: Vec<Shape<Id>> = of.results.iter().map(|x| maths(of.program, x.value, usize::MAX)).collect();
         let around = |free: &[Id]| -> Vec<(Name, Limit)> {
             let limit = |id: &Id| match of.program.step(*id) {
                 Step::Index { limit } => (id.0, Limit::Of(*limit)),
@@ -505,7 +505,7 @@ impl Guide {
                 let mut guide = Guide::new(of, &shapes, &kinds, special, rules);
                 for (read, kind) in all.iter().zip(&kinds) {
                     let Some(names) = kind else { continue };
-                    let places: Vec<Shape> = read.places.iter().map(|x| (*x).clone()).collect();
+                    let places: Vec<Shape<Id>> = read.places.iter().map(|x| (*x).clone()).collect();
                     let Some(order) = of.order(&places, &of.table(Id(read.table)), &read.around, special, &examples) else { continue };
                     if order.iter().map(|x| x.1.len()).sum::<usize>() == names.len() {
                         guide.on.entry(read.table).or_insert_with(|| names.clone());
@@ -516,7 +516,7 @@ impl Guide {
                     .results
                     .iter()
                     .map(|x| {
-                        let places: Vec<Shape> = x.places.iter().map(|x| maths(of.program, *x, usize::MAX)).collect();
+                        let places: Vec<Shape<Id>> = x.places.iter().map(|x| maths(of.program, *x, usize::MAX)).collect();
                         of.order(&places, &x.sizes, &around(&x.along), special, &examples)
                     })
                     .collect();
@@ -527,7 +527,7 @@ impl Guide {
         guides
     }
 
-    fn new(of: &Kernel, shapes: &[Shape], kinds: &Kinds, special: Special, rules: &[Rule]) -> Guide {
+    fn new(of: &Kernel, shapes: &[Shape<Id>], kinds: &Kinds, special: Special, rules: &[Rule]) -> Guide {
         let (mut results, mut at_least) = (vec![], BTreeSet::new());
         let mut kinds = kinds.iter();
         for (shape, Gives { along: free, .. }) in shapes.iter().zip(&of.results) {
@@ -549,7 +549,8 @@ impl Guide {
             for x in free {
                 names.names.insert(x.0, graph.slot());
             }
-            let root = graph.build(&shape, &names);
+            let mut steps = Numbering::default();
+            let root = graph.build(&shape.with(&mut |x| steps.of(&x)), &names);
             graph.settle();
             graph.grow_enough(rules);
             let back = names.names.iter().map(|(name, slot)| (*slot, *name)).collect();
@@ -564,8 +565,8 @@ impl Guide {
                     });
                     Shape::Hole { name, on: Some(on.collect()) }
                 }
-                Shape::Node { op: Op::Table(name), bound, args } => Shape::Node { op: Op::Unknown(name), bound, args },
-                Shape::Node { op: Op::Fixed(name), .. } => Shape::Hole { name, on: Some(vec![]) },
+                Shape::Node { op: Op::Table(x), bound, args } => Shape::Node { op: Op::Unknown(steps.behind(x).0), bound, args },
+                Shape::Node { op: Op::Fixed(x), .. } => Shape::Hole { name: steps.behind(x).0, on: Some(vec![]) },
                 x => x,
             });
             results.push((shape, free.iter().map(|x| x.0).collect()));

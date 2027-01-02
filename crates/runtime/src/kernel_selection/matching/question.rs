@@ -3,7 +3,7 @@
 //! The layers of a model repeat the same maths with other tables. So a question does not say which step of the program each table
 //! and each index is: it gives them numbers in the order in which it meets them. What stands behind these numbers is beside it.
 
-use crate::kernel_selection::matching::graph::{Inside, Name, Op, Shape};
+use crate::kernel_selection::matching::graph::{Inside, Name, Numbering, Op, Shape};
 use std::collections::HashMap;
 use trognon_user_program::Id;
 
@@ -29,8 +29,10 @@ impl<T> Value<T> {
     }
 }
 
-/// Two questions are equal when they have the same numbers.
-pub type Question = Vec<u32>;
+/// Two questions are equal when they have the same numbers. Only [`Questions::ask`] makes one, so nothing is compared before the
+/// names of the program are taken out.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Question(Vec<u32>);
 
 /// A question, with what its numbers are in the program.
 pub struct Asked {
@@ -39,7 +41,9 @@ pub struct Asked {
     /// The new name of each name.
     pub names: HashMap<Name, Name>,
     /// The step behind each table and each size.
-    pub steps: Vec<Id>,
+    pub steps: Numbering<Id>,
+    /// The names that something binds, in the order in which they were made.
+    pub bound: Vec<Name>,
 }
 
 /// An argument of a part: an index, or another part by its number.
@@ -58,16 +62,15 @@ pub struct Questions {
 struct Renaming<'a> {
     parts: &'a mut HashMap<(Op, Vec<Name>, Vec<Argument>), (u32, Shape)>,
     names: HashMap<Name, Name>,
-    steps: Vec<Id>,
-    ranks: HashMap<u32, u32>,
+    steps: Numbering<Id>,
     /// What each part became, by the address of what it is made of. The part is kept, so that nothing else gets this address.
-    done: HashMap<(*const Inside, Op), (Shape, (u32, Shape))>,
+    done: HashMap<(*const Inside<Id>, Op<Id>), (Shape<Id>, (u32, Shape))>,
 }
 
 impl Questions {
     /// `names` are those that something binds, in the order in which they were made.
-    pub fn ask(&mut self, values: &[Value<Shape>], names: &[Name]) -> Asked {
-        let mut to = Renaming { parts: &mut self.parts, names: HashMap::new(), steps: vec![], ranks: HashMap::new(), done: HashMap::new() };
+    pub fn ask(&mut self, values: &[Value<Shape<Id>>], names: &[Name]) -> Asked {
+        let mut to = Renaming { parts: &mut self.parts, names: HashMap::new(), steps: Numbering::default(), done: HashMap::new() };
         let all: Vec<Value<(u32, Shape)>> = values
             .iter()
             .map(|x| {
@@ -76,7 +79,7 @@ impl Questions {
             })
             .collect();
         let names: Vec<Name> = names.iter().map(|x| to.name(*x)).collect();
-        let mut question: Question = vec![names.len() as u32];
+        let mut question = vec![names.len() as u32];
         question.extend(&names);
         for x in &all {
             // How many there are of each comes first, so that two lists never read as one.
@@ -85,7 +88,7 @@ impl Questions {
             question.extend([&x.value].into_iter().chain(&x.same).chain(x.reads.iter().flatten()).chain(&x.pieces).map(|x| x.0));
         }
         let values = all.iter().map(|x| x.map(|x| x.1.clone())).collect();
-        Asked { question, values, names: to.names, steps: to.steps }
+        Asked { question: Question(question), values, names: to.names, steps: to.steps, bound: names }
     }
 }
 
@@ -94,14 +97,8 @@ impl Renaming<'_> {
         let next = self.names.len() as Name;
         *self.names.entry(name).or_insert(next)
     }
-    fn step(&mut self, step: u32) -> u32 {
-        *self.ranks.entry(step).or_insert_with(|| {
-            self.steps.push(Id(step));
-            self.steps.len() as u32 - 1
-        })
-    }
     /// The number of this part, and the part with its new names.
-    fn part(&mut self, x: &Shape) -> (u32, Shape) {
+    fn part(&mut self, x: &Shape<Id>) -> (u32, Shape) {
         let Shape::Node { op, bound, args } = x else { unreachable!("the maths of a program have no hole") };
         let address = (args.as_ptr(), *op);
         if !args.is_empty()
@@ -110,11 +107,7 @@ impl Renaming<'_> {
         {
             return there.clone();
         }
-        let new_op = match *op {
-            Op::Table(step) => Op::Table(self.step(step)),
-            Op::Fixed(step) => Op::Fixed(self.step(step)),
-            op => op,
-        };
+        let new_op = op.with(&mut |x| self.steps.of(&x));
         let new_bound: Vec<Name> = bound.iter().map(|x| self.name(*x)).collect();
         let (arguments, new_args): (Vec<Argument>, Vec<Inside>) = args
             .iter()

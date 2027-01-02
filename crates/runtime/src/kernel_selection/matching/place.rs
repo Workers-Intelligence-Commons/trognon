@@ -4,7 +4,7 @@
 //! equal writing that the search found (ADR 0060). There is one exception: a constant that multiplies or divides a sum goes
 //! inside it.
 
-use crate::kernel_selection::matching::graph::{Arg, Class, Graph, Inside, Name, Op, Rule, Shape, Slot, Use};
+use crate::kernel_selection::matching::graph::{Arg, Class, Graph, Inside, Name, Numbering, Op, Rule, Shape, Slot, Use};
 use crate::kernel_selection::matching::guide::{Fit, Guide, Kernel, Length, Order};
 use crate::kernel_selection::matching::maths::{Piece, Reach, maths_and_pieces};
 use crate::kernel_selection::matching::one_index::{Done, Joined, one_sum, place};
@@ -79,7 +79,7 @@ struct Here<'a> {
     /// The rows of each table that is read at more places than a row and a column.
     rows: Vec<Row>,
     /// The step of the program behind each table of the question.
-    steps: Vec<Id>,
+    steps: Numbering<Id>,
     /// The parts of the program with each value.
     by_class: OnceLock<HashMap<Class, Vec<Sorted>>>,
 }
@@ -130,10 +130,10 @@ struct Written<'a> {
 struct Row {
     table: Id,
     /// The read, as the program writes it.
-    read: Shape,
+    read: Shape<Id>,
     /// The places that say which row it is, the one that moves the slowest first, and how far each one goes in the table after the
     /// first one.
-    places: Vec<Shape>,
+    places: Vec<Shape<Id>>,
     each: Vec<Id>,
     /// The number of the row.
     at: Use,
@@ -142,37 +142,37 @@ struct Row {
 /// one, then the number of the row and the same read at this row.
 struct ByRow {
     table: Id,
-    read: Shape,
-    places: Vec<Shape>,
+    read: Shape<Id>,
+    places: Vec<Shape<Id>>,
     each: Vec<Id>,
-    row: Shape,
-    same: Shape,
+    row: Shape<Id>,
+    same: Shape<Id>,
 }
-fn by_rows(p: &Program, shape: &Shape, all: &mut Vec<ByRow>) {
+fn by_rows(p: &Program, shape: &Shape<Id>, all: &mut Vec<ByRow>) {
     let Shape::Node { op, args, .. } = shape else { return };
     let inside = || args.iter().filter_map(|x| if let Inside::Shape(x) = x { Some(x) } else { None });
     inside().for_each(|x| by_rows(p, x, all));
     let Op::Table(id) = *op else { return };
-    let places: Vec<Shape> = inside().cloned().collect();
+    let places: Vec<Shape<Id>> = inside().cloned().collect();
     // What the search does not follow is also written as a table, and has no sizes.
-    if places.len() < 3 || p.known(Id(id)).sizes.len() != places.len() || all.iter().any(|x| x.read == *shape) {
+    if places.len() < 3 || p.known(id).sizes.len() != places.len() || all.iter().any(|x| x.read == *shape) {
         return;
     }
     let size = |x: &Size| {
         let Size::Of(id) = x else { return None };
         match p.step(*id) {
             Step::Number(x) => Some((*id, Shape::node(*x, vec![]))),
-            Step::AtMost(_) => Some((*id, Shape::node(Op::Fixed(id.0), vec![]))),
+            Step::AtMost(_) => Some((*id, Shape::node(Op::Fixed(*id), vec![]))),
             _ => None,
         }
     };
     let (column, rows) = places.split_last().expect("there are three");
-    let Some(sizes) = p.known(Id(id)).sizes[1..rows.len()].iter().map(size).collect::<Option<Vec<_>>>() else { return };
-    let (each, sizes): (Vec<Id>, Vec<Shape>) = sizes.into_iter().unzip();
-    let next = |row, (x, size): (&Shape, Shape)| place(row, size, x.clone());
+    let Some(sizes) = p.known(id).sizes[1..rows.len()].iter().map(size).collect::<Option<Vec<_>>>() else { return };
+    let (each, sizes): (Vec<Id>, Vec<Shape<Id>>) = sizes.into_iter().unzip();
+    let next = |row, (x, size): (&Shape<Id>, Shape<Id>)| place(row, size, x.clone());
     let row = rows[1..].iter().zip(sizes).fold(rows[0].clone(), next);
     let same = Shape::node(*op, vec![row.clone(), column.clone()]);
-    all.push(ByRow { table: Id(id), read: shape.clone(), places: rows.to_vec(), each, row, same });
+    all.push(ByRow { table: id, read: shape.clone(), places: rows.to_vec(), each, row, same });
 }
 
 /// Puts writings in a graph. Each part that several of them share is put once.
@@ -249,7 +249,7 @@ impl<'a> Written<'a> {
                     names.push(x.name);
                     // A part that holds the whole sum has the same value with either index, so it is not written again.
                     for piece in mine.iter().chain(&more).filter(|y: &&Piece| [x.outer, x.inner].iter().any(|name| y.shape.depends_on(*name))).cloned().collect::<Vec<_>>() {
-                        let mut scope: BTreeMap<Id, Shape> = piece.scope.iter().map(|(id, y)| (*id, x.put_in(y, &mut done))).collect();
+                        let mut scope: BTreeMap<Id, Shape<Id>> = piece.scope.iter().map(|(id, y)| (*id, x.put_in(y, &mut done))).collect();
                         for name in [x.outer, x.inner] {
                             if let Some(id) = indices.get(&name) {
                                 scope.entry(*id).or_insert_with(|| x.put_in(&Shape::index(name), &mut done));
@@ -290,10 +290,8 @@ impl<'a> Search<'a> {
     /// The search for a question that nobody asked yet.
     fn first(written: Written<'a>, asked: Asked, rules: &[Rule]) -> Search<'a> {
         let (mut graph, mut to) = (Graph::new(), Putting::default());
-        // The question begins with the names that something binds.
-        let count = asked.question[0] as usize;
         let mut slots: BTreeMap<Name, Slot> = BTreeMap::new();
-        for name in asked.values.iter().flat_map(|x| &x.along).chain(&asked.question[1..=count]) {
+        for name in asked.values.iter().flat_map(|x| &x.along).chain(&asked.bound) {
             slots.entry(*name).or_insert_with(|| graph.slot());
         }
         let (mut values, mut pieces_at, mut rows_at) = (vec![], vec![], vec![]);
@@ -447,7 +445,7 @@ impl<'a> Search<'a> {
         }
         let (mut tables, mut from) = (BTreeMap::new(), BTreeMap::new());
         for (&table, &there) in &fit.tables {
-            let there = self.here.steps[there as usize];
+            let there = *self.here.steps.behind(there);
             let Step::Given { sizes, .. } = of.program.step(Id(table)) else { return None };
             if sizes.len() == 2 && p.known(there).sizes.len() > 2 {
                 // It is read by rows. The plan refuses the kernel when the table has fewer rows than this.
@@ -738,7 +736,7 @@ impl<'a> Search<'a> {
         let Step::At { table, places } = p.step(piece.step) else { return None };
         let (directions, step) = match (p.step(*table), &piece.shape) {
             (Step::Given { .. } | Step::Constant { .. }, Shape::Node { op: Op::Table(_), args, .. }) => {
-                (args.iter().map(|x| if let Inside::Shape(x) = x { Some(x.clone()) } else { None }).collect::<Option<Vec<Shape>>>()?, None)
+                (args.iter().map(|x| if let Inside::Shape(x) = x { Some(x.clone()) } else { None }).collect::<Option<Vec<Shape<Id>>>>()?, None)
             }
             // The piece has the maths of the table in it.
             (Step::ForAll { .. }, _) if p.known(*table).free.is_empty() => (self.directions(piece, places)?, Some(piece.step)),
@@ -763,7 +761,7 @@ impl<'a> Search<'a> {
     }
 
     /// What stands for each of these indices of the program in this piece.
-    fn directions(&self, piece: &Piece, indices: &[Id]) -> Option<Vec<Shape>> {
+    fn directions(&self, piece: &Piece, indices: &[Id]) -> Option<Vec<Shape<Id>>> {
         let one = |index: &Id| match self.here.program.step(*index) {
             Step::Index { .. } => Some(piece.scope.iter().find(|x| x.0 == *index).map_or_else(|| Shape::index(index.0), |x| x.1.clone())),
             _ => None,
@@ -773,7 +771,7 @@ impl<'a> Search<'a> {
 
     /// This table, read at these places, when they are the slots that the kernel wants and its sizes can be those of the kernel.
     #[allow(clippy::too_many_arguments)]
-    fn in_order(&self, table: Id, places: &[Shape], at: &BTreeMap<Name, Slot>, all: &[Slot], order: &Order, slots: &BTreeMap<Name, Vec<Slot>>, more: &mut More, known: &mut Known) -> Option<Id> {
+    fn in_order(&self, table: Id, places: &[Shape<Id>], at: &BTreeMap<Name, Slot>, all: &[Slot], order: &Order, slots: &BTreeMap<Name, Vec<Slot>>, more: &mut More, known: &mut Known) -> Option<Id> {
         let p = self.here.program;
         let all_sizes = p.known(table).sizes.iter().map(|x| if let Size::Of(x) = x { Some(*x) } else { None }).collect::<Option<Vec<Id>>>()?;
         let (mut here, mut sizes, mut left) = (vec![], vec![], places.iter().zip(&all_sizes));
@@ -877,7 +875,7 @@ impl Known {
     }
 }
 
-impl Shape {
+impl<T: Copy + PartialEq> Shape<T> {
     /// Whether this unknown table is read somewhere along this index.
     fn reads_along(&self, table: Name, index: Name) -> bool {
         match self {
@@ -887,7 +885,7 @@ impl Shape {
     }
     /// The names that nothing in the writing binds.
     pub(super) fn open_names(&self) -> Vec<Name> {
-        fn of(shape: &Shape, inside: &mut Vec<Name>, all: &mut Vec<Name>) {
+        fn of<T>(shape: &Shape<T>, inside: &mut Vec<Name>, all: &mut Vec<Name>) {
             let Shape::Node { bound, args, .. } = shape else { return };
             let count = inside.len();
             inside.extend(bound);
@@ -906,7 +904,7 @@ impl Shape {
     }
     /// Whether each value before a step is inside of its recursion.
     fn is_closed(&self) -> bool {
-        fn of(shape: &Shape, inside: &mut Vec<Name>) -> bool {
+        fn of<T>(shape: &Shape<T>, inside: &mut Vec<Name>) -> bool {
             let Shape::Node { op, bound, args } = shape else { return true };
             if let (Op::Before, Some(Inside::Name(x))) = (op, args.first())
                 && !inside.contains(x)
@@ -1020,7 +1018,7 @@ impl<'a> More<'a> {
     }
 
     /// The step of a writing that the program has in place of an index.
-    fn shape(&mut self, shape: &Shape, names: &BTreeMap<Name, Id>) -> Option<Id> {
+    fn shape(&mut self, shape: &Shape<Id>, names: &BTreeMap<Name, Id>) -> Option<Id> {
         let Shape::Node { op, args, .. } = shape else { return None };
         if let (Op::Index, Inside::Name(name)) = (op, args.first().unwrap_or(&Inside::Name(0))) {
             return names.get(name).copied();
@@ -1028,11 +1026,11 @@ impl<'a> More<'a> {
         let all = args.iter().map(|x| if let Inside::Shape(x) = x { self.shape(x, names) } else { None }).collect::<Option<Vec<Id>>>()?;
         Some(match (*op, &all[..]) {
             (Op::Number(bits), []) => self.number(f64::from_bits(bits)),
-            (Op::Fixed(id), []) => Id(id),
+            (Op::Fixed(id), []) => id,
             (Op::One(what), [a]) => self.writing.one(what, *a),
             (Op::Two(what), [a, b]) => self.two(what, *a, *b),
             (Op::If, [a, b, c]) => self.writing.choose(*a, *b, *c),
-            (Op::Table(id), places) if self.program.known(Id(id)).sizes.len() == places.len() && !places.is_empty() => self.writing.read(Id(id), places),
+            (Op::Table(id), places) if self.program.known(id).sizes.len() == places.len() && !places.is_empty() => self.writing.read(id, places),
             _ => return None,
         })
     }

@@ -8,7 +8,7 @@ use trognon_user_program::{Id, Program, Step, Two};
 ///
 /// A table that the program calculates is replaced by what it calculates, as many tables back as `most` steps allow. What is
 /// left is read as a table with the number of its step, which is also true and says less.
-pub fn maths(program: &Program, value: Id, most: usize) -> Shape {
+pub fn maths(program: &Program, value: Id, most: usize) -> Shape<Id> {
     maths_and_pieces(program, value, Reach { itself: most, tables: most }, program.steps().len() as Name).0
 }
 
@@ -24,14 +24,14 @@ pub struct Reach {
 /// A part of the maths, and the step of the program that it comes from.
 #[derive(Debug, Clone)]
 pub struct Piece {
-    pub shape: Shape,
+    pub shape: Shape<Id>,
     pub step: Id,
     /// What stands for each index of the program in it, when it is not the index itself.
-    pub scope: Vec<(Id, Shape)>,
+    pub scope: Vec<(Id, Shape<Id>)>,
 }
 /// The same, with every part of it that stands alone, and the index of the program behind each name of a recursion. These
 /// names begin at `next`.
-pub fn maths_and_pieces(program: &Program, value: Id, most: Reach, next: Name) -> (Shape, Vec<Piece>, BTreeMap<Name, Id>) {
+pub fn maths_and_pieces(program: &Program, value: Id, most: Reach, next: Name) -> (Shape<Id>, Vec<Piece>, BTreeMap<Name, Id>) {
     // Each time, the tables that were met and left are replaced too, so that a long one does not keep the others from being
     // written. A table is replaced everywhere or nowhere, because what is written in two ways is not found equal.
     let (mut found, mut replaced) = (None, BTreeSet::new());
@@ -53,7 +53,7 @@ pub fn maths_and_pieces(program: &Program, value: Id, most: Reach, next: Name) -
 }
 
 /// What stands for an index, or for the value of a recursion before a step.
-type Scope = BTreeMap<Id, Shape>;
+type Scope = BTreeMap<Id, Shape<Id>>;
 
 struct Maths<'a> {
     program: &'a Program,
@@ -66,7 +66,7 @@ struct Maths<'a> {
     /// The recursions being written, each with the others whose value before a step is known around it.
     open: Vec<(Id, BTreeSet<Id>)>,
     /// For each of them, what its free indices were where it begins.
-    around: BTreeMap<Id, BTreeMap<Id, Shape>>,
+    around: BTreeMap<Id, BTreeMap<Id, Shape<Id>>>,
     /// The indices at which a recursion reads its value before a step elsewhere than where it stands. It goes from a function
     /// of these indices to the next one.
     across: BTreeMap<Id, BTreeSet<Id>>,
@@ -81,26 +81,26 @@ impl Maths<'_> {
         self.next - 1
     }
 
-    fn index(&self, id: Id, scope: &Scope) -> Shape {
+    fn index(&self, id: Id, scope: &Scope) -> Shape<Id> {
         scope.get(&id).cloned().unwrap_or_else(|| Shape::index(id.0))
     }
 
     /// The value as a table of its indices, without saying what is in it.
-    fn closed(&self, id: Id, scope: &Scope) -> Shape {
+    fn closed(&self, id: Id, scope: &Scope) -> Shape<Id> {
         let places = self.program.known(id).free.iter().map(|&i| self.index(i, scope)).collect();
-        Shape::node(Op::Table(id.0), places)
+        Shape::node(Op::Table(id), places)
     }
 
-    fn all(&mut self, ids: &[Id], scope: &Scope) -> Vec<Shape> {
+    fn all(&mut self, ids: &[Id], scope: &Scope) -> Vec<Shape<Id>> {
         ids.iter().map(|&x| self.of(x, scope)).collect()
     }
 
-    fn of(&mut self, id: Id, scope: &Scope) -> Shape {
+    fn of(&mut self, id: Id, scope: &Scope) -> Shape<Id> {
         let shape = self.written(id, scope);
         // The value of a recursion before a step exists only inside of this recursion.
         let (p, free) = (self.program, &self.program.known(id).free);
         // Another recursion can be inside of the shape, so its name says which one it is.
-        let is_inside = |(x, value): (&Id, &Shape)| match (p.step(*x), value) {
+        let is_inside = |(x, value): (&Id, &Shape<Id>)| match (p.step(*x), value) {
             (Step::Before { index, .. }, Shape::Node { args, .. }) => free.contains(index) && matches!(args[0], Inside::Name(name) if shape.names(name)),
             _ => false,
         };
@@ -110,7 +110,7 @@ impl Maths<'_> {
         }
         shape
     }
-    fn written(&mut self, id: Id, scope: &Scope) -> Shape {
+    fn written(&mut self, id: Id, scope: &Scope) -> Shape<Id> {
         let p = self.program;
         if self.left == 0 {
             return self.closed(id, scope);
@@ -120,7 +120,7 @@ impl Maths<'_> {
             // A person writes an infinite number or this division, and IEEE 754 makes them equal.
             Step::Number(x) if x.is_infinite() => Shape::node(Two::Divide, vec![Shape::node(x.signum(), vec![]), Shape::node(0.0, vec![])]),
             Step::Number(x) => Shape::node(*x, vec![]),
-            Step::AtMost(_) | Step::Runs => Shape::node(Op::Fixed(id.0), vec![]),
+            Step::AtMost(_) | Step::Runs => Shape::node(Op::Fixed(id), vec![]),
             Step::Index { .. } => self.index(id, scope),
             Step::SizeOf { index } => self.of(self.limit(*index), scope),
             Step::One(what, a) => Shape::node(*what, self.all(&[*a], scope)),
@@ -147,7 +147,7 @@ impl Maths<'_> {
                     // is and through such a table is then written the same way.
                     Step::ForAll { value, .. } if !self.replaced.contains(table) && !matches!(p.step(*value), Step::At { .. }) => {
                         self.met.insert(*table);
-                        Shape::node(Op::Table(table.0), places)
+                        Shape::node(Op::Table(*table), places)
                     }
                     Step::ForAll { value, indices } => {
                         let mut inside = scope.clone();
@@ -156,7 +156,7 @@ impl Maths<'_> {
                         inside.extend(indices.iter().copied().zip(places));
                         self.of(*value, &inside)
                     }
-                    _ => Shape::node(Op::Table(table.0), places),
+                    _ => Shape::node(Op::Table(*table), places),
                 }
             }
             Step::ForAll { .. } | Step::Given { .. } | Step::Constant { .. } | Step::Replace { .. } | Step::Copy { .. } => {
@@ -166,7 +166,7 @@ impl Maths<'_> {
     }
 
     /// The value of a recursion before a step, at the place that the scope says.
-    fn before(&mut self, id: Id, value: &Shape, scope: &Scope) -> Shape {
+    fn before(&mut self, id: Id, value: &Shape<Id>, scope: &Scope) -> Shape<Id> {
         let moved: Vec<Id> = self.around[&id].iter().filter(|x| self.index(*x.0, scope) != *x.1).map(|x| *x.0).collect();
         let across = self.across.entry(id).or_default();
         across.extend(moved);
@@ -183,7 +183,7 @@ impl Maths<'_> {
         }
     }
 
-    fn recursion(&mut self, before: Id, count: Shape, scope: &Scope) -> Shape {
+    fn recursion(&mut self, before: Id, count: Shape<Id>, scope: &Scope) -> Shape<Id> {
         let p = self.program;
         let Step::Before { index, start, next: Some(next) } = p.step(before) else { unreachable!("a program that ended has them all") };
         let is_along = |x: &Id| matches!(p.step(*x), Step::Before { index: along, .. } if along == index);
@@ -224,7 +224,7 @@ impl Maths<'_> {
                 continue;
             }
             let places = across.iter().map(|x| self.index(*x, scope)).collect::<Vec<_>>();
-            let limits: Vec<Shape> = across.iter().map(|x| self.of(self.limit(*x), scope)).collect();
+            let limits: Vec<Shape<Id>> = across.iter().map(|x| self.of(self.limit(*x), scope)).collect();
             let args = [count, first, next].into_iter().chain(places).chain(limits).map(Inside::Shape).collect();
             return Shape::Node { op: Op::Recursion, bound, args };
         }
@@ -234,7 +234,7 @@ impl Maths<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel_selection::matching::graph::{Found, Graph};
+    use crate::kernel_selection::matching::graph::{Found, Graph, Numbering};
     use crate::kernel_selection::matching::rules::{Reader, rules};
     use trognon_user_program::{Format, Set, Two, Writing};
 
@@ -254,25 +254,21 @@ mod tests {
 
     /// Whether the value is found equal to this text, where each word is the step beside it.
     fn is(p: &Program, value: Id, text: &str, words: &[(&str, Id)]) -> bool {
-        fn change(shape: &mut Shape, to: &BTreeMap<Name, Name>) {
-            if let Shape::Node { op, args, .. } = shape {
-                if let Op::Table(name) = op {
-                    *name = to[name];
-                }
-                std::sync::Arc::make_mut(args).iter_mut().for_each(|x| if let Inside::Shape(x) = x { change(x, to) });
-            }
-        }
-        let (mut graph, mut reader) = (Graph::new(), Reader::default());
-        let (mut ours, mut theirs, mut tables) = (Found::default(), Found::default(), BTreeMap::new());
+        let (mut graph, mut reader, mut tables) = (Graph::new(), Reader::default(), Numbering::default());
+        let (mut ours, mut theirs, mut known) = (Found::default(), Found::default(), vec![]);
         for &(word, id) in words {
             let slot = graph.slot();
             ours.names.insert(id.0, slot);
             theirs.names.insert(reader.name(word), slot);
-            tables.insert(reader.name(word), id.0);
+            // Both number their tables in this order.
+            assert_eq!(tables.of(&id), reader.table(word));
+            known.push(reader.table(word));
         }
-        let mut text = reader.shape(text);
-        change(&mut text, &tables);
-        let a = graph.build(&maths(p, value, 1000), &ours);
+        let a = graph.build(&maths(p, value, 1000).with(&mut |x| tables.of(&x)), &ours);
+        let text = reader.shape(text).with(&mut |x| {
+            assert!(known.contains(&x), "{text} reads a table that is not among the words");
+            x
+        });
         let b = graph.build(&text, &theirs);
         graph.settle();
         graph.grow(&rules(), 4000);
@@ -340,7 +336,8 @@ mod tests {
             let (mut graph, mut names) = (Graph::new(), Found::default());
             names.names.insert(i.0, graph.slot());
             // The indices of the sums have other names in each of the two.
-            let sides: Vec<_> = args.iter().map(|x| if let Inside::Shape(x) = x { graph.build(x, &names) } else { unreachable!("it compares numbers") }).collect();
+            let mut tables = Numbering::default();
+            let sides: Vec<_> = args.iter().map(|x| if let Inside::Shape(x) = x { graph.build(&x.with(&mut |x| tables.of(&x)), &names) } else { unreachable!("it compares numbers") }).collect();
             graph.settle();
             assert!(graph.is_same(&sides[0], &sides[1]), "with {most} steps");
         }
@@ -372,7 +369,8 @@ mod tests {
             let Inside::Shape(inside) = &added[0] else { unreachable!("it adds numbers") };
             let (mut graph, mut names) = (Graph::new(), Found::default());
             names.names.insert(i.0, graph.slot());
-            let sides = [direct, inside].map(|x| graph.build(x, &names));
+            let mut tables = Numbering::default();
+            let sides = [direct, inside].map(|x| graph.build(&x.with(&mut |x| tables.of(&x)), &names));
             graph.settle();
             assert!(graph.is_same(&sides[0], &sides[1]), "with {most} steps");
         }
@@ -414,13 +412,13 @@ mod tests {
             (end(w, value, &[i, j]), value, [i, j])
         };
         let mut graph = Graph::new();
-        let mut names = Found::default();
+        let (mut names, mut tables) = (Found::default(), Numbering::default());
         let [a, b, again] = [false, true, true].map(|turns| {
             let (p, value, free) = write(turns);
             for x in free {
                 names.names.entry(x.0).or_insert_with(|| graph.slot());
             }
-            graph.build(&maths(&p, value, 1000), &names)
+            graph.build(&maths(&p, value, 1000).with(&mut |x| tables.of(&x)), &names)
         });
         graph.settle();
         graph.grow(&rules(), 1000);

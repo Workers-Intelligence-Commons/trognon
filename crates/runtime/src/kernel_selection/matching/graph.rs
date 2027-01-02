@@ -11,8 +11,41 @@ pub type Class = usize;
 /// Pairs in the order of their first number.
 type Map = Vec<(Slot, Slot)>;
 
+/// A table or a size in an abstract writing. It does not say which one of a program it is, so that the same maths with other
+/// tables are the same. Only [`Numbering`] makes one, and it knows what is behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Op {
+pub struct Nth(u32);
+
+/// Numbers in the order in which they are asked for, and what is behind each one.
+#[derive(Debug)]
+pub struct Numbering<T> {
+    all: Vec<T>,
+    known: HashMap<T, Nth>,
+}
+impl<T> Default for Numbering<T> {
+    fn default() -> Self {
+        Numbering { all: vec![], known: HashMap::new() }
+    }
+}
+impl<T: Clone + Eq + std::hash::Hash> Numbering<T> {
+    pub fn of(&mut self, x: &T) -> Nth {
+        if let Some(nth) = self.known.get(x) {
+            return *nth;
+        }
+        let nth = Nth(self.all.len() as u32);
+        self.all.push(x.clone());
+        self.known.insert(x.clone(), nth);
+        nth
+    }
+    pub fn behind(&self, x: Nth) -> &T {
+        &self.all[x.0 as usize]
+    }
+}
+
+/// An operation. `T` says what its tables and its sizes are: a step of a program, or a number that says nothing of the program.
+/// The graph only takes the second one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Op<T = Nth> {
     /// The value of an index.
     Index,
     /// The value of a recursion before a step. Its slot is the one that the recursion binds for it.
@@ -32,24 +65,24 @@ pub enum Op {
     /// place where the last one is read, and the limit of each of these indices. `Before` is given a place too.
     Recursion,
     /// Reads this table. It is given the places.
-    Table(u32),
+    Table(T),
     /// In a writing with holes, reads one table, whichever it is. The same number stands for the same table everywhere.
-    Unknown(u32),
+    Unknown(Name),
     /// A number that does not change during a run, for example a size.
-    Fixed(u32),
+    Fixed(T),
 }
-impl From<One> for Op {
-    fn from(x: One) -> Op {
+impl<T> From<One> for Op<T> {
+    fn from(x: One) -> Op<T> {
         Op::One(x)
     }
 }
-impl From<Two> for Op {
-    fn from(x: Two) -> Op {
+impl<T> From<Two> for Op<T> {
+    fn from(x: Two) -> Op<T> {
         Op::Two(x)
     }
 }
-impl From<f64> for Op {
-    fn from(x: f64) -> Op {
+impl<T> From<f64> for Op<T> {
+    fn from(x: f64) -> Op<T> {
         // Both zeros are the same exact number.
         Op::Number((x + 0.0).to_bits())
     }
@@ -77,16 +110,16 @@ struct Node {
 pub type Name = u32;
 /// A writing with holes.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Shape {
+pub enum Shape<T = Nth> {
     /// Anything. With `on`, it depends on no other index than these. The same hole stands for the same thing everywhere.
     Hole { name: Name, on: Option<Vec<Name>> },
     /// Two writings can share their parts, so a copy costs nothing.
-    Node { op: Op, bound: Vec<Name>, args: Arc<[Inside]> },
+    Node { op: Op<T>, bound: Vec<Name>, args: Arc<[Inside<T>]> },
 }
 #[derive(Debug, Clone, PartialEq)]
-pub enum Inside {
+pub enum Inside<T = Nth> {
     Name(Name),
-    Shape(Shape),
+    Shape(Shape<T>),
 }
 
 /// What the names and the holes of a shape are in one of its matches.
@@ -96,7 +129,7 @@ pub struct Found {
     /// The indices in `on`, then what the hole is.
     pub holes: BTreeMap<Name, (Vec<Slot>, Use)>,
     /// The table behind each unknown one.
-    pub tables: BTreeMap<Name, u32>,
+    pub tables: BTreeMap<Name, Nth>,
 }
 
 /// Two writings with the same value.
@@ -664,21 +697,53 @@ fn exact(op: Op, x: &[f64]) -> Option<f64> {
     result.filter(|x| x.is_finite())
 }
 
-impl Shape {
-    pub fn node(op: impl Into<Op>, args: Vec<Shape>) -> Shape {
+impl<T: Copy> Op<T> {
+    pub fn with<U>(self, to: &mut impl FnMut(T) -> U) -> Op<U> {
+        match self {
+            Op::Table(x) => Op::Table(to(x)),
+            Op::Fixed(x) => Op::Fixed(to(x)),
+            Op::Index => Op::Index,
+            Op::Before => Op::Before,
+            Op::Number(x) => Op::Number(x),
+            Op::One(x) => Op::One(x),
+            Op::Two(x) => Op::Two(x),
+            Op::Inverse => Op::Inverse,
+            Op::Opposite => Op::Opposite,
+            Op::If => Op::If,
+            Op::Recursion => Op::Recursion,
+            Op::Unknown(x) => Op::Unknown(x),
+        }
+    }
+}
+
+impl<T: Copy + PartialEq> Shape<T> {
+    /// The same writing, where each table and each size becomes what this says.
+    pub fn with<U>(&self, to: &mut impl FnMut(T) -> U) -> Shape<U> {
+        let (op, bound, args) = match self {
+            Shape::Hole { name, on } => return Shape::Hole { name: *name, on: on.clone() },
+            Shape::Node { op, bound, args } => (op, bound.clone(), args),
+        };
+        let op = op.with(to);
+        let args = args.iter().map(|x| match x {
+            Inside::Name(x) => Inside::Name(*x),
+            Inside::Shape(x) => Inside::Shape(x.with(to)),
+        });
+        Shape::Node { op, bound, args: args.collect() }
+    }
+    pub fn node(op: impl Into<Op<T>>, args: Vec<Shape<T>>) -> Shape<T> {
         Shape::Node { op: op.into(), bound: vec![], args: args.into_iter().map(Inside::Shape).collect() }
     }
-    pub fn index(name: Name) -> Shape {
+    pub fn index(name: Name) -> Shape<T> {
         Shape::Node { op: Op::Index, bound: vec![], args: [Inside::Name(name)].into() }
     }
-    pub fn before(name: Name) -> Shape {
+    pub fn before(name: Name) -> Shape<T> {
         Shape::Node { op: Op::Before, bound: vec![], args: [Inside::Name(name)].into() }
     }
     pub fn number(&self) -> Option<f64> {
         if let Shape::Node { op: Op::Number(bits), .. } = self { Some(f64::from_bits(*bits)) } else { None }
     }
     /// Both sides, when it is this operation.
-    pub fn sides(&self, of: Two) -> Option<[&Shape; 2]> {
+    pub fn sides(&self, of: Two) -> Option<[&Shape<T>; 2]> {
         match self {
             Shape::Node { op, args, .. } if *op == Op::Two(of) => match &args[..] {
                 [Inside::Shape(a), Inside::Shape(b)] => Some([a, b]),
@@ -725,7 +790,7 @@ impl Shape {
 }
 
 /// As the rules are written, with a number for each index, table and hole.
-impl std::fmt::Display for Shape {
+impl<T: Copy + PartialEq + std::fmt::Debug> std::fmt::Display for Shape<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (op, bound, args) = match self {
             Shape::Hole { name, on } => return write!(f, "?{name}{:?}", on.as_deref().unwrap_or_default()),

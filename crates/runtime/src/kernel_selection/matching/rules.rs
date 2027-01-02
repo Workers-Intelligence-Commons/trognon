@@ -1,6 +1,6 @@
 //! The writings that are equal, and a short way to write them.
 
-use crate::kernel_selection::matching::graph::{Inside, Name, Op, Rule, Shape};
+use crate::kernel_selection::matching::graph::{Inside, Name, Nth, Numbering, Op, Rule, Shape};
 use crate::kernel_selection::trees::{Node, Tree, one, two};
 use std::collections::HashMap;
 use trognon_user_program::Two;
@@ -31,6 +31,7 @@ const RULES: &[&str] = &[
 #[derive(Default)]
 pub struct Reader {
     names: HashMap<String, Name>,
+    tables: Numbering<String>,
 }
 
 impl Reader {
@@ -38,6 +39,11 @@ impl Reader {
     pub fn name(&mut self, word: &str) -> Name {
         let next = self.names.len() as Name;
         *self.names.entry(word.into()).or_insert(next)
+    }
+
+    /// The table behind this word.
+    pub fn table(&mut self, word: &str) -> Nth {
+        self.tables.of(&word.to_owned())
     }
 
     pub fn shape(&mut self, text: &str) -> Shape {
@@ -67,7 +73,7 @@ impl Reader {
                     (.., "inverse") => Op::Inverse,
                     (.., "opposite") => Op::Opposite,
                     (.., "if") => Op::If,
-                    _ => Op::Table(self.name(head)),
+                    _ => Op::Table(self.table(head)),
                 };
                 Shape::node(op, given.iter().map(|x| self.of(x)).collect())
             }
@@ -268,13 +274,14 @@ mod tests {
         for (rule, text) in rules().iter().zip(RULES) {
             let others: Vec<Rule> = rules().into_iter().zip(RULES).filter(|x| sides(x.1) != sides(text)).map(|x| x.0).collect();
             let (mut on, mut graph, mut found) = (BTreeMap::new(), Graph::new(), Found::default());
+            let mut tables = Numbering::default();
             scopes(&rule.from, &[], &mut on, &mut vec![]);
             // Each hole is a table that nothing is known of, along every index that it can depend on.
             for (hole, mut on) in on {
                 on.retain(|x| !rule.without.contains(&(hole, *x)));
                 let slots: Vec<_> = on.iter().map(|x| *found.names.entry(*x).or_insert_with(|| graph.slot())).collect();
                 let places = slots.into_iter().map(|x| Arg::Use(graph.put(Op::Index, vec![], vec![Arg::Slot(x)]))).collect();
-                let table = graph.put(Op::Table(hole), vec![], places);
+                let table = graph.put(Op::Table(tables.of(&hole)), vec![], places);
                 found.holes.insert(hole, (vec![], table));
             }
             let (from, to) = (graph.build(&rule.from, &found), graph.build(&rule.to, &found));
