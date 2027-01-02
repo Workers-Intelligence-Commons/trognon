@@ -458,8 +458,14 @@ pub fn solve_what(of: &Description, what: &What) -> Vec<String> {
         let mut left: Vec<(Question, String)> = vec![];
         let questions = asked.questions();
         let all: Vec<&[Rcx]> = questions.iter().flat_map(|x| std::iter::once(&x.all).chain(&x.or)).map(|x| &x[..]).collect();
-        let mut found = ask_solver(&asked.tables(), &all, &asked.names).into_iter();
         let end = |x: &str| x.lines().nth(1).unwrap_or_default().to_owned();
+        let simple: Vec<Vec<Rcx>> = all.iter().map(|x| without_products(x)).collect();
+        let mut found = ask_solver(&asked.tables(), &simple.iter().map(|x| &x[..]).collect::<Vec<_>>(), &asked.names);
+        // A right statement can look false without its products.
+        let hard: Vec<usize> = (0..all.len()).filter(|&k| end(&found[k]) != "unsat").collect();
+        let answers = ask_solver(&asked.tables(), &hard.iter().map(|&k| all[k]).collect::<Vec<_>>(), &asked.names);
+        hard.into_iter().zip(answers).for_each(|(k, x)| found[k] = x);
+        let mut found = found.into_iter();
         for x in questions {
             let answers: Vec<String> = found.by_ref().take(1 + x.or.len()).collect();
             if answers.iter().all(|x| end(x) != "unsat") {
@@ -528,6 +534,85 @@ pub fn likely(of_it: &Description, what: &What, chosen: &Values) -> Vec<Values> 
     all.sort();
     all.dedup();
     all
+}
+
+/// The same question where each product of two numbers that are not known, and each division by such a number, is only a name, because
+/// the solver can stop without an answer on them. Facts about the size of the products are added. A statement that holds for the names
+/// also holds for the numbers themselves, as long as each fact is true of every product.
+fn without_products(all: &[Rcx]) -> Vec<Rcx> {
+    #[derive(Default)]
+    struct Names {
+        next: usize,
+        known: BTreeMap<String, Rcx>,
+        /// Each product, with its two numbers.
+        products: Vec<(Rcx, [Rcx; 2])>,
+    }
+    impl Names {
+        /// The name of this, and whether it is new.
+        fn name(&mut self, x: &Rcx) -> (Rcx, bool) {
+            let many = self.known.len();
+            let name = self.known.entry(text(x)).or_insert_with(|| Rc::new(X::Unknown(self.next + many))).clone();
+            (name, self.known.len() > many)
+        }
+        /// What a product multiplies: a number that is known, and all the others. None when the known one does not fit in 64 bits.
+        fn multiplied(&mut self, x: &Rcx) -> Option<(u64, Vec<Rcx>)> {
+            match &**x {
+                X::Number(x) => Some((*x, vec![])),
+                X::Of("*", parts) => {
+                    let ((a, mut all), (b, more)) = (self.multiplied(&parts[0])?, self.multiplied(&parts[1])?);
+                    all.extend(more);
+                    Some((a.checked_mul(b)?, all))
+                }
+                _ => Some((1, vec![self.simple(x)])),
+            }
+        }
+        fn simple(&mut self, x: &Rcx) -> Rcx {
+            match &**x {
+                X::Number(_) | X::Name(_) | X::Unknown(_) => x.clone(),
+                X::At(table, all) => Rc::new(X::At(table.clone(), all.iter().map(|x| self.simple(x)).collect())),
+                X::Of("*", _) => {
+                    let Some((by, mut all)) = self.multiplied(x) else { return self.name(x).0 };
+                    // The same product has the same name, whatever the order of its numbers is.
+                    all.sort_by_key(|x| text(x));
+                    let product = all.into_iter().reduce(|a, b| {
+                        let (name, is_new) = self.name(&of("*", &[&a, &b]));
+                        if is_new {
+                            self.products.push((name.clone(), [a, b]));
+                        }
+                        name
+                    });
+                    match product {
+                        None => number(by),
+                        Some(x) if by == 1 => x,
+                        Some(x) => of("*", &[&number(by), &x]),
+                    }
+                }
+                X::Of(what, all) => {
+                    let new = Rc::new(X::Of(what, all.iter().map(|x| self.simple(x)).collect()));
+                    let is_hard = matches!(*what, "div" | "mod") && !matches!(&*new, X::Of(_, all) if matches!(*all[1], X::Number(_)));
+                    if is_hard { self.name(&new).0 } else { new }
+                }
+            }
+        }
+    }
+    let mut unknown = BTreeSet::new();
+    all.iter().for_each(|x| names_in(x, &mut BTreeSet::new(), &mut unknown));
+    let mut names = Names { next: unknown.last().map_or(0, |x| x + 1), ..Names::default() };
+    let mut found: Vec<Rcx> = all.iter().map(|x| names.simple(x)).collect();
+    let zero = number(0);
+    for (k, (product, [a, b])) in names.products.iter().enumerate() {
+        found.push(of("=>", &[&of("and", &[&of("<=", &[&zero, a]), &of("<=", &[&zero, b])]), &of("<=", &[&zero, product])]));
+        // For whole numbers, x < y gives x d + d <= y d when d is not under 0.
+        for (other, parts) in names.products.iter().enumerate().filter(|x| x.0 != k).map(|x| x.1) {
+            for (x, d) in [(a, b), (b, a)] {
+                for (y, _) in [(&parts[0], &parts[1]), (&parts[1], &parts[0])].into_iter().filter(|y| y.1 == d) {
+                    let is_less = of("and", &[&of("<=", &[&zero, d]), &of("<", &[x, y])]);
+                    found.push(of("=>", &[&is_less, &of("<=", &[&of("+", &[product, d]), other])]));
+                }
+            }
+        }
+    }
+    found
 }
 
 /// Facts that hold for every division by a size, which the solver does not find alone: a = d (a div d) + a mod d, and a < x d

@@ -12,7 +12,7 @@ fn faults(name: &str, text: &str) -> Vec<String> {
 
 #[test]
 fn right_descriptions_are_shown_right_for_every_size() {
-    for name in ["matrix_product", "matrix_product_when_cooperative_instructions_are_available", "rms_norm", "mix", "short_convolution", "linear_attention", "attention", "chosen_lines", "packed_digits", "stretched", "choose"] {
+    for name in ["matrix_product", "matrix_product_when_cooperative_instructions_are_available", "rms_norm", "mix", "short_convolution", "linear_attention", "attention", "chosen_lines", "packed_digits", "blocks_of_every_row", "stretched", "choose"] {
         let start = std::time::Instant::now();
         let found = faults(name, &text(name));
         println!("{name}: {:.1} s", start.elapsed().as_secs_f64());
@@ -21,10 +21,11 @@ fn right_descriptions_are_shown_right_for_every_size() {
 }
 
 /// Each of them is wrong only for some sizes: what is right, what takes its place, and what the solver has to say.
-const MISTAKES: [(&str, &str, &str, &str); 20] = [
+const MISTAKES: [(&str, &str, &str, &str); 22] = [
     // What is accepted lets a kernel read too far.
     ("matrix_product", "(- columns 1)) right_rows)", "(- columns 1)) (+ right_rows 1))", "outside of right"),
     ("matrix_product", "(- rows 1) together)) columns)", "(- rows 2) together)) columns)", "outside of right"),
+    ("blocks_of_every_row", "17) 1) words)", "17) 2) words)", "outside of packed"),
     ("stretched", "(if (< 5 count)", "(if (< 6 count)", "outside of input"),
     ("attention", "(- rows 1)) cache_rows)", "(- rows 1)) (+ cache_rows rows))", "outside of keys"),
     // What is calculated reads too far.
@@ -39,6 +40,7 @@ const MISTAKES: [(&str, &str, &str, &str); 20] = [
     ("attention", "(queries t (+ (* h key) i)) (keys (+ first m) i)", "(queries t (+ (* h value) i)) (keys (+ first m) i)", "outside of queries"),
     ("packed_digits", "(+ (* 2 block) 1)", "(+ (* 2 block) 2)", "outside of packed"),
     ("packed_digits", "(- n (* 8 block))", "(- n (* 4 block))", "outside of powers"),
+    ("blocks_of_every_row", "(* r (* pairs 2))", "(* (+ r 1) (* pairs 2))", "outside of packed"),
     ("stretched", "(if (< n 5)", "(if (< n 4)", "outside of input"),
     ("linear_attention", "(recursion (t (+ n 1))", "(recursion (t (+ n 2))", "outside of keep"),
     // Inside of what a recursion keeps.
