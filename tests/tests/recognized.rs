@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use trognon::kernel_selection::kernel_descriptions::{self, Description, Values};
 use trognon::kernel_selection::basic_operations::parts;
 use trognon::kernel_selection::matching::guide::Guide;
-use trognon::kernel_selection::matching::place::{More, Placed, Search, Wanted};
+use trognon::kernel_selection::matching::place::{More, Placed, Search, Searches, Wanted};
 use trognon::kernel_selection::matching::rules::rules;
 use trognon::kernel_selection::fastest_plan::kernels::{Known, MOST};
 use trognon_user_program::{Format, Id, Kind, One, Program, Set, Step, Two, Writing};
@@ -442,6 +442,48 @@ fn sums_of_sums_do_not_multiply_what_is_searched() {
     println!("{few} parts for 6 layers, {many} for 12");
     // The parts of a layer are written for each layer that follows, so twice as many layers are at most four times as many parts.
     assert!(many <= 4 * few, "{few} parts for 6 layers and {many} for 12");
+}
+
+/// Every place that this search finds for the kernel.
+fn all_places<'a>(search: &mut Search<'a>, kernel: &'a Known, program: &'a Program) -> Vec<Placed> {
+    kernel.guides.iter().flat_map(|guide| kernel.with(|of| search.places(of, guide, &mut More::new(program)))).collect()
+}
+
+/// A program can have the same maths at many places, with other tables. What is found once serves for all of them, and each place
+/// gets what it would get alone. Maths that only look alike share nothing.
+#[test]
+fn the_same_maths_at_another_place_get_their_own_tables() {
+    let mut w = Writing::new();
+    let [size, other] = [3.0, 4.0].map(|x| w.number(x));
+    let tables: Vec<Id> = (0..4).map(|_| w.given(REAL, &[size, size])).collect();
+    let longer = [(); 2].map(|_| w.given(REAL, &[size, other]));
+    let [a, b, c, d] = tables[..] else { unreachable!("there are four") };
+    let mut values = vec![];
+    // The tables of each product, whether the place of the second one is turned, and whether the indices of the result are.
+    let products = [([a, b], false, false), ([c, d], false, false), ([b, a], false, false), ([a, a], false, false), ([a, b], true, false), ([a, b], false, true), (longer, false, false)];
+    for ([x, y], is_turned, goes_back) in products {
+        let (i, j, k) = (w.within(size), w.within(size), w.within(if x == longer[0] { other } else { size }));
+        let value = sum(&mut w, k, |w| {
+            let (x, y) = (w.read(x, &[i, k]), w.read(y, &if is_turned { [k, j] } else { [j, k] }));
+            times(w, x, y)
+        });
+        let along = if goes_back { [j, i] } else { [i, j] };
+        w.for_all(value, &along);
+        values.push((value, along));
+    }
+    let program = w.end().unwrap_or_else(|x| panic!("{x:?}"));
+    let (kernel, rules) = (known("matrix_product"), rules());
+    let reach = Guide::reach(&kernel.guides, MOST);
+    let mut searches = Searches::new(&program, &rules, reach);
+    // Once more at the end, when every question is known.
+    for (value, along) in values.iter().chain(&values) {
+        let wanted = || vec![Wanted { value: *value, along, has_any_order: false }];
+        let alone = all_places(&mut Search::new(&program, wanted(), &rules, reach), &kernel, &program);
+        assert!(!alone.is_empty() && all_places(searches.of(wanted()), &kernel, &program) == alone, "the value {value:?} does not get its own places");
+    }
+    // With other tables, the maths are the same. One table read twice, a turned table, a turned result and a sum of four terms in place
+    // of three are other maths.
+    assert_eq!(searches.count(), 5);
 }
 
 /// y(i, j) = the sum over s, then over n, of a table that the program calculates with an exponential times one that it is given.

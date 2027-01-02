@@ -8,7 +8,7 @@ use crate::kernel_selection::kernel_descriptions::{Values, Way, sizes::size};
 use crate::kernel_selection::basic_operations::parts::{self, Does, Item, Origins, Parts, Placed, Store};
 use crate::kernel_selection::matching::guide::Guide;
 use crate::kernel_selection::requests::KernelWork;
-use crate::kernel_selection::matching::place::{self, More, Search, Wanted};
+use crate::kernel_selection::matching::place::{self, More, Searches, Wanted};
 use crate::kernel_selection::matching::rules::rules;
 use trognon_user_program::{Id, Inside, Set, Size, Step};
 
@@ -52,9 +52,10 @@ impl Planner {
         let (p, rules) = (&self.program, rules());
         let reach = Guide::reach(usable.iter().flat_map(|x| &x.known.guides), MOST);
         let (mut more, mut found) = (More::new(p), vec![]);
+        let mut searches = Searches::new(p, &rules, reach);
         for wish in &wishes {
             let wanted = Wanted { value: wish.value, along: &wish.along, has_any_order: matches!(wish.made, Made::Once { .. }) };
-            let mut search = Search::new(p, vec![wanted], &rules, reach);
+            let search = searches.of(vec![wanted]);
             for kernel in &usable {
                 for guide in &kernel.known.guides {
                     let all = kernel.known.with(|of| search.places(of, guide, &mut more));

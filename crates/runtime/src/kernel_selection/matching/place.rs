@@ -4,12 +4,13 @@
 //! equal writing that the search found (ADR 0060). There is one exception: a constant that multiplies or divides a sum goes
 //! inside it.
 
-use crate::kernel_selection::matching::graph::{Arg, Class, Graph, Inside, Name, Op, Shape, Slot, Use};
+use crate::kernel_selection::matching::graph::{Arg, Class, Graph, Inside, Name, Op, Rule, Shape, Slot, Use};
 use crate::kernel_selection::matching::guide::{Fit, Guide, Kernel, Length, Order};
 use crate::kernel_selection::matching::maths::{Piece, Reach, maths_and_pieces};
 use crate::kernel_selection::matching::one_index::{Done, Joined, one_sum, place};
+use crate::kernel_selection::matching::question::{Asked, Question, Questions, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, hash_map::Entry},
     sync::OnceLock,
 };
 use trognon_user_program::{Id, One, Program, Size, Step, Two, Writing};
@@ -52,10 +53,23 @@ struct Sorted {
 pub struct Search<'a> {
     /// Every equal writing that the rules give is there. Without them all, a kernel can be missed (ADR 0060).
     pub saw_all: bool,
-    program: &'a Program,
-    wanted: Vec<Wanted<'a>>,
     graph: Graph,
     values: Vec<(Use, Vec<Slot>)>,
+    /// What each piece, then the row of each read, is in the graph. None when it cannot be there.
+    pieces_at: Vec<Option<Use>>,
+    rows_at: Vec<Option<Use>>,
+    /// The slot of each name of the question.
+    slots_of: BTreeMap<Name, Slot>,
+    /// Where each guide fits, by its address. A guide lives longer than the search, so nothing else has this address.
+    fits: HashMap<*const Guide, Vec<Fit>>,
+    /// What changes from one place of the program to another.
+    here: Here<'a>,
+}
+
+/// A place of the program where the question of a search is asked.
+struct Here<'a> {
+    program: &'a Program,
+    wanted: Vec<Wanted<'a>>,
     /// Every part of these values, with what it is in the graph.
     pieces: Vec<(Piece, Use)>,
     /// The index of the program behind each name.
@@ -64,8 +78,51 @@ pub struct Search<'a> {
     joined: Vec<Joined>,
     /// The rows of each table that is read at more places than a row and a column.
     rows: Vec<Row>,
-    /// The parts of the program with each value, once the graph is whole.
+    /// The step of the program behind each table of the question.
+    steps: Vec<Id>,
+    /// The parts of the program with each value.
     by_class: OnceLock<HashMap<Class, Vec<Sorted>>>,
+}
+
+/// The searches of a program, one for each question. The layers of a model ask the same ones.
+pub struct Searches<'a> {
+    program: &'a Program,
+    rules: &'a [Rule],
+    reach: Reach,
+    questions: Questions,
+    known: HashMap<Question, Search<'a>>,
+}
+impl<'a> Searches<'a> {
+    /// `reach` is that of the guides.
+    pub fn new(program: &'a Program, rules: &'a [Rule], reach: Reach) -> Searches<'a> {
+        Searches { program, rules, reach, questions: Questions::default(), known: HashMap::new() }
+    }
+    /// The search for these values, which stands at their place.
+    pub fn of(&mut self, wanted: Vec<Wanted<'a>>) -> &mut Search<'a> {
+        let (written, asked) = Written::new(self.program, wanted, self.reach, &mut self.questions);
+        match self.known.entry(asked.question.clone()) {
+            Entry::Occupied(there) => {
+                let search = there.into_mut();
+                search.here = search.at(written, asked);
+                search
+            }
+            Entry::Vacant(new) => new.insert(Search::first(written, asked, self.rules)),
+        }
+    }
+    /// How many different questions were asked.
+    pub fn count(&self) -> usize {
+        self.known.len()
+    }
+}
+
+/// The maths of some values, before anything is looked for.
+struct Written<'a> {
+    program: &'a Program,
+    wanted: Vec<Wanted<'a>>,
+    pieces: Vec<Piece>,
+    indices: BTreeMap<Name, Id>,
+    joined: Vec<Joined>,
+    rows: Vec<ByRow>,
 }
 
 /// A read of a table at three places or more, seen as a read at a row and a column. The numbers of the table follow each other in
@@ -153,13 +210,28 @@ impl Putting {
     }
 }
 
-impl<'a> Search<'a> {
-    /// `reach` is that of the guides.
-    pub fn new(program: &'a Program, wanted: Vec<Wanted<'a>>, rules: &[crate::kernel_selection::matching::graph::Rule], reach: Reach) -> Search<'a> {
-        let mut graph = Graph::new();
-        let (mut to, mut names, mut indices) = (Putting::default(), BTreeMap::new(), BTreeMap::new());
+impl<'a> Here<'a> {
+    fn new(written: Written<'a>, asked: Asked, pieces_at: &[Option<Use>], rows_at: &[Option<Use>], slots: &BTreeMap<Name, Slot>) -> Here<'a> {
+        let Written { program, wanted, pieces, indices, joined, rows } = written;
+        Here {
+            pieces: pieces.into_iter().zip(pieces_at).filter_map(|(x, at)| Some((x, at.clone()?))).collect(),
+            slots: asked.names.iter().filter_map(|(name, new)| Some((*name, *slots.get(new)?))).collect(),
+            rows: rows.into_iter().zip(rows_at).filter_map(|(x, at)| Some(Row { table: x.table, read: x.read, places: x.places, each: x.each, at: at.clone()? })).collect(),
+            steps: asked.steps,
+            by_class: OnceLock::new(),
+            program,
+            wanted,
+            indices,
+            joined,
+        }
+    }
+}
+
+impl<'a> Written<'a> {
+    fn new(program: &'a Program, wanted: Vec<Wanted<'a>>, reach: Reach, questions: &mut Questions) -> (Written<'a>, Asked) {
+        let (mut names, mut indices): (Vec<Name>, BTreeMap<Name, Id>) = (vec![], BTreeMap::new());
         for x in wanted.iter().flat_map(|x| x.along) {
-            names.entry(x.0).or_insert_with(|| graph.slot());
+            names.push(x.0);
             indices.insert(x.0, *x);
         }
         let (mut values, mut pieces, mut joined, mut rows) = (vec![], vec![], vec![], vec![]);
@@ -168,18 +240,15 @@ impl<'a> Search<'a> {
         for x in &wanted {
             let (shape, mine, bound) = maths_and_pieces(program, x.value, reach, next);
             next = bound.keys().fold(next, |all, name| all.max(name + 2));
-            for (name, id) in bound {
-                names.entry(name).or_insert_with(|| graph.slot());
-                indices.insert(name, id);
-            }
-            let value = to.put(&mut graph, &shape, &mut names).expect("each of its names is bound");
-            let mut more = vec![];
+            names.extend(bound.keys());
+            indices.extend(bound);
+            let (mut more, mut same) = (vec![], None);
             if let Some((shape, new)) = one_sum(&shape, &mut next) {
                 for x in new {
                     let mut done = Done::default();
-                    names.insert(x.name, graph.slot());
+                    names.push(x.name);
                     // A part that holds the whole sum has the same value with either index, so it is not written again.
-                    for piece in mine.iter().chain(&more).filter(|y| [x.outer, x.inner].iter().any(|name| y.shape.depends_on(*name))).cloned().collect::<Vec<_>>() {
+                    for piece in mine.iter().chain(&more).filter(|y: &&Piece| [x.outer, x.inner].iter().any(|name| y.shape.depends_on(*name))).cloned().collect::<Vec<_>>() {
                         let mut scope: BTreeMap<Id, Shape> = piece.scope.iter().map(|(id, y)| (*id, x.put_in(y, &mut done))).collect();
                         for name in [x.outer, x.inner] {
                             if let Some(id) = indices.get(&name) {
@@ -190,51 +259,86 @@ impl<'a> Search<'a> {
                     }
                     joined.push(x);
                 }
-                if let Some(same) = to.put(&mut graph, &shape, &mut names) {
-                    graph.join(&value, &same);
-                }
+                same = Some(shape);
             }
             let mut reads = vec![];
             by_rows(program, &shape, &mut reads);
-            for ByRow { table, read, places, each, row, same } in reads {
-                let both = (to.put(&mut graph, &read, &mut names), to.put(&mut graph, &same, &mut names));
+            // A piece that is written in another way in the graph can only hide a place.
+            let mine: Vec<Piece> = mine.into_iter().chain(more).filter(|x| x.shape.is_closed()).collect();
+            values.push(Value {
+                along: x.along.iter().map(|x| x.0).collect(),
+                value: shape,
+                same,
+                reads: reads.iter().map(|x| [&x.read, &x.same, &x.row].map(Shape::clone)).collect(),
+                pieces: mine.iter().map(|x| x.shape.clone()).collect(),
+            });
+            pieces.extend(mine);
+            rows.extend(reads);
+        }
+        let asked = questions.ask(&values, &names);
+        (Written { program, wanted, pieces, indices, joined, rows }, asked)
+    }
+}
+
+impl<'a> Search<'a> {
+    /// `reach` is that of the guides.
+    pub fn new(program: &'a Program, wanted: Vec<Wanted<'a>>, rules: &[Rule], reach: Reach) -> Search<'a> {
+        let (written, asked) = Written::new(program, wanted, reach, &mut Questions::default());
+        Search::first(written, asked, rules)
+    }
+
+    /// The search for a question that nobody asked yet.
+    fn first(written: Written<'a>, asked: Asked, rules: &[Rule]) -> Search<'a> {
+        let (mut graph, mut to) = (Graph::new(), Putting::default());
+        // The question begins with the names that something binds.
+        let count = asked.question[0] as usize;
+        let mut slots: BTreeMap<Name, Slot> = BTreeMap::new();
+        for name in asked.values.iter().flat_map(|x| &x.along).chain(&asked.question[1..=count]) {
+            slots.entry(*name).or_insert_with(|| graph.slot());
+        }
+        let (mut values, mut pieces_at, mut rows_at) = (vec![], vec![], vec![]);
+        for x in &asked.values {
+            let value = to.put(&mut graph, &x.value, &mut slots).expect("each of its names is bound");
+            if let Some(same) = x.same.as_ref().and_then(|x| to.put(&mut graph, x, &mut slots)) {
+                graph.join(&value, &same);
+            }
+            for [read, same, row] in &x.reads {
+                let both = (to.put(&mut graph, read, &mut slots), to.put(&mut graph, same, &mut slots));
                 if let (Some(a), Some(b)) = both {
                     graph.join(&a, &b);
                 }
-                if let Some(at) = to.put(&mut graph, &row, &mut names) {
-                    rows.push(Row { table, read, places, each, at });
-                }
+                rows_at.push(to.put(&mut graph, row, &mut slots));
             }
-            values.push((value, x.along.iter().map(|x| names[&x.0]).collect()));
-            for piece in mine.into_iter().chain(more) {
-                // A piece that is written in another way in the graph can only hide a place.
-                if piece.shape.is_closed()
-                    && let Some(at) = to.put(&mut graph, &piece.shape, &mut names)
-                {
-                    pieces.push((piece, at));
-                }
+            values.push((value, x.along.iter().map(|x| slots[x]).collect()));
+            for piece in &x.pieces {
+                pieces_at.push(to.put(&mut graph, piece, &mut slots));
             }
         }
         graph.settle();
         let saw_all = graph.grow_enough(rules);
-        Search { saw_all, program, wanted, graph, values, pieces, indices, slots: names, joined, rows, by_class: OnceLock::new() }
+        let here = Here::new(written, asked, &pieces_at, &rows_at, &slots);
+        Search { saw_all, graph, values, pieces_at, rows_at, slots_of: slots, fits: HashMap::new(), here }
+    }
+    /// Another place that asks the same question.
+    fn at(&self, written: Written<'a>, asked: Asked) -> Here<'a> {
+        Here::new(written, asked, &self.pieces_at, &self.rows_at, &self.slots_of)
     }
 
     /// How many parts of the values the search looks at.
     pub fn parts(&self) -> usize {
-        self.pieces.len()
+        self.here.pieces.len()
     }
 
-    pub fn fits(&mut self, guide: &Guide) -> Vec<Fit> {
-        self.by_class = OnceLock::new();
-        guide.fits(&mut self.graph, &self.values)
+    /// Where this guide fits. The tables of a fit have the numbers of the question.
+    pub fn fits(&mut self, guide: &'a Guide) -> &[Fit] {
+        self.fits.entry(guide).or_insert_with(|| guide.fits(&mut self.graph, &self.values))
     }
 
     /// The parts of the program with this value. They are sorted once, because each table of each place asks for some.
     fn pieces_of(&self, x: &Use) -> impl Iterator<Item = &Sorted> {
-        let all = self.by_class.get_or_init(|| {
+        let all = self.here.by_class.get_or_init(|| {
             let mut all: HashMap<Class, Vec<Sorted>> = HashMap::new();
-            for (rank, (_, at)) in self.pieces.iter().enumerate() {
+            for (rank, (_, at)) in self.here.pieces.iter().enumerate() {
                 all.entry(self.graph.class(at)).or_default().push(Sorted { rank, names: OnceLock::new() });
             }
             all
@@ -243,11 +347,12 @@ impl<'a> Search<'a> {
     }
 
     /// Every way to put a kernel there. The tables that it needs are added to `more`, which goes on with the program.
-    pub fn places(&mut self, of: &Kernel, guide: &Guide, more: &mut More) -> Vec<Placed> {
+    pub fn places(&mut self, of: &Kernel, guide: &'a Guide, more: &mut More) -> Vec<Placed> {
+        self.fits(guide);
         let mut all: Vec<Placed> = vec![];
-        for fit in self.fits(guide) {
-            for (single, orders) in self.single(guide, &fit) {
-                if let Some(found) = self.place(of, guide, &fit, &single, orders, more)
+        for fit in &self.fits[&std::ptr::from_ref(guide)] {
+            for (single, orders) in self.single(guide, fit) {
+                if let Some(found) = self.place(of, guide, fit, &single, orders, more)
                     && !all.contains(&found)
                 {
                     all.push(found);
@@ -262,7 +367,7 @@ impl<'a> Search<'a> {
     /// there is none when the orders stay different. A value that can have any order takes the one of the kernel.
     fn single(&self, guide: &Guide, fit: &Fit) -> Vec<Orders> {
         let (mut orders, mut new) = (vec![], vec![]);
-        for ((goes, along), wanted) in guide.goes.iter().zip(&fit.along).zip(&self.wanted) {
+        for ((goes, along), wanted) in guide.goes.iter().zip(&fit.along).zip(&self.here.wanted) {
             let Some(goes) = goes else { return vec![] };
             let there = |x: Name| wanted.along.iter().zip(along).filter(move |y| *y.1 == x).map(|y| *y.0);
             let mine: Vec<Id> = goes.iter().flat_map(|x| &x.1).flat_map(|x| there(x.0)).collect();
@@ -278,7 +383,7 @@ impl<'a> Search<'a> {
         if is_enough(&[]) {
             return vec![(vec![], new)];
         }
-        let can_be = |x: &Id| self.limit(*x).is_some_and(|x| !matches!(self.program.step(x), Step::Number(y) if *y != 1.0));
+        let can_be = |x: &Id| self.limit(*x).is_some_and(|x| !matches!(self.here.program.step(x), Step::Number(y) if *y != 1.0));
         let all: Vec<Id> = orders.iter().flat_map(|x| x.1).copied().filter(can_be).collect();
         if !is_enough(&all) {
             return vec![];
@@ -301,7 +406,7 @@ impl<'a> Search<'a> {
 
     /// `single` are the indices of the program that have a single place there.
     fn place(&self, of: &Kernel, guide: &Guide, fit: &Fit, single: &[Id], orders: Vec<Vec<Id>>, more: &mut More) -> Option<Placed> {
-        let p = self.program;
+        let p = self.here.program;
         let mut known = Known::default();
         for x in single {
             known.is(Length::Is(1), self.limit(*x)?);
@@ -311,7 +416,7 @@ impl<'a> Search<'a> {
             let one = more.number(1.0);
             known.is(Length::Of(x), one);
         }
-        for (((goes, along), wanted), result) in guide.goes.iter().zip(&fit.along).zip(&self.wanted).zip(&of.results) {
+        for (((goes, along), wanted), result) in guide.goes.iter().zip(&fit.along).zip(&self.here.wanted).zip(&of.results) {
             let there = |x: &Name| wanted.along.iter().zip(along).filter(|y| y.1 == x).map(|y| *y.0).collect::<Vec<Id>>();
             let goes = goes.as_ref()?;
             for x in result.along.iter().filter(|x| goes.iter().flat_map(|y| &y.1).all(|y| y.0 != x.0)) {
@@ -342,11 +447,11 @@ impl<'a> Search<'a> {
         }
         let (mut tables, mut from) = (BTreeMap::new(), BTreeMap::new());
         for (&table, &there) in &fit.tables {
-            let there = Id(there);
+            let there = self.here.steps[there as usize];
             let Step::Given { sizes, .. } = of.program.step(Id(table)) else { return None };
             if sizes.len() == 2 && p.known(there).sizes.len() > 2 {
                 // It is read by rows. The plan refuses the kernel when the table has fewer rows than this.
-                let row = self.rows.iter().find(|x| x.table == there)?;
+                let row = self.here.rows.iter().find(|x| x.table == there)?;
                 let count = self.first_size(row, more)?;
                 let count = row.each.iter().fold(count, |all, x| more.two(Two::Multiply, all, *x));
                 known.is(of.length(sizes[0]), count);
@@ -376,7 +481,7 @@ impl<'a> Search<'a> {
             for x in names {
                 let mut count = 1;
                 // Every result that reads the table along this index, with the indices of the program that stand for it there.
-                let reads = guide.results.iter().zip(&fit.along).zip(&self.wanted).filter(|((y, _), _)| y.1.contains(x) && y.0.reads_along(*name, *x));
+                let reads = guide.results.iter().zip(&fit.along).zip(&self.here.wanted).filter(|((y, _), _)| y.1.contains(x) && y.0.reads_along(*name, *x));
                 let mut limits = reads.map(|((_, along), wanted)| along.iter().zip(wanted.along).filter(|y| y.0 == x).map(|y| self.limit(*y.1)).collect::<Option<Vec<Id>>>());
                 if let Some(first) = limits.next() {
                     let first = first?;
@@ -430,25 +535,25 @@ impl<'a> Search<'a> {
 
     /// How far the index behind this name goes, when it is the same everywhere.
     fn far(&self, name: Name, more: &mut More) -> Option<Id> {
-        match self.joined.iter().find(|x| x.name == name) {
+        match self.here.joined.iter().find(|x| x.name == name) {
             Some(x) => {
                 let both = [self.far(x.outer, more)?, self.far(x.inner, more)?];
                 Some(more.product(&both))
             }
-            None => self.limit(*self.indices.get(&name)?),
+            None => self.limit(*self.here.indices.get(&name)?),
         }
     }
     /// The limit of an index of the program, when it is the same everywhere.
     fn limit(&self, index: Id) -> Option<Id> {
-        match self.program.step(index) {
-            Step::Index { limit } if self.program.known(*limit).free.is_empty() => Some(*limit),
+        match self.here.program.step(index) {
+            Step::Index { limit } if self.here.program.known(*limit).free.is_empty() => Some(*limit),
             _ => None,
         }
     }
 
     /// The step that gives this number, which depends on no index.
     fn size(&self, hole: &Use, more: &mut More) -> Option<Id> {
-        let there = self.pieces_of(hole).map(|x| &self.pieces[x.rank]).filter(|x| x.0.scope.is_empty() && self.program.known(x.0.step).free.is_empty());
+        let there = self.pieces_of(hole).map(|x| &self.here.pieces[x.rank]).filter(|x| x.0.scope.is_empty() && self.here.program.known(x.0.step).free.is_empty());
         match there.map(|x| x.0.step).min() {
             Some(step) => Some(step),
             None => self.graph.number(hole).map(|x| more.number(x)),
@@ -489,7 +594,7 @@ impl<'a> Search<'a> {
         let mut limits: BTreeMap<Slot, Id> = BTreeMap::new();
         for (name, limit) in order.iter().flat_map(|x| &x.1) {
             for slot in &slots[name] {
-                let index = at.iter().chain(&self.slots).find(|x| x.1 == slot);
+                let index = at.iter().chain(&self.here.slots).find(|x| x.1 == slot);
                 let mine = match (index, limit) {
                     (Some((name, _)), _) => self.far(*name, more)?,
                     (None, Length::Of(size)) => *known.sizes.get(size)?,
@@ -525,7 +630,7 @@ impl<'a> Search<'a> {
     /// How far the first place of a table goes, as a kernel that reads it by rows is told. When nothing limits the table, it is how
     /// far the program reads, and the plan refuses the kernel when the table has fewer.
     fn first_size(&self, row: &Row, more: &mut More) -> Option<Id> {
-        match (self.program.known(row.table).sizes[0], &row.places[0]) {
+        match (self.here.program.known(row.table).sizes[0], &row.places[0]) {
             (Size::Of(size), _) => Some(size),
             (Size::Endless, Shape::Node { op: Op::Index, args, .. }) if let Inside::Name(name) = args[0] => self.far(name, more),
             _ => None,
@@ -535,25 +640,25 @@ impl<'a> Search<'a> {
     /// A table with the number of each row that the program reads. The base looks at each place that says the row, because a
     /// kernel does not (ADR 0053).
     fn table_of_rows(&self, hole: &Use, order: &Order, slots: &BTreeMap<Name, Vec<Slot>>, more: &mut More, known: &mut Known) -> Option<(Id, Option<Id>)> {
-        let (row, to) = self.rows.iter().find_map(|x| Some((x, self.graph.between(&x.at, hole)?)))?;
-        let read = self.pieces.iter().find(|x| x.0.shape == row.read && matches!(self.program.step(x.0.step), Step::At { table, .. } if *table == row.table))?.0.step;
+        let (row, to) = self.here.rows.iter().find_map(|x| Some((x, self.graph.between(&x.at, hole)?)))?;
+        let read = self.here.pieces.iter().find(|x| x.0.shape == row.read && matches!(self.here.program.step(x.0.step), Step::At { table, .. } if *table == row.table))?.0.step;
         let names: std::collections::BTreeSet<Name> = row.places.iter().flat_map(Shape::open_names).collect();
-        let at: BTreeMap<Name, Slot> = names.into_iter().map(|name| Some((name, *to.get(self.slots.get(&name)?)?))).collect::<Option<_>>()?;
+        let at: BTreeMap<Name, Slot> = names.into_iter().map(|name| Some((name, *to.get(self.here.slots.get(&name)?)?))).collect::<Option<_>>()?;
         let all: Vec<Slot> = order.iter().flat_map(|x| &x.1).flat_map(|x| slots[&x.0].iter().copied()).collect();
         // Each direction of this table is an index of the program.
         if at.values().any(|x| !all.contains(x)) {
             return None;
         }
         // The row can stay the same along some of them.
-        let limits: BTreeMap<Slot, Id> = all.iter().map(|slot| Some((*slot, self.far(*at.iter().chain(&self.slots).find(|x| x.1 == slot)?.0, more)?))).collect::<Option<_>>()?;
+        let limits: BTreeMap<Slot, Id> = all.iter().map(|slot| Some((*slot, self.far(*at.iter().chain(&self.here.slots).find(|x| x.1 == slot)?.0, more)?))).collect::<Option<_>>()?;
         let mine: BTreeMap<Slot, Id> = limits.iter().enumerate().map(|(k, (slot, limit))| (*slot, more.index(*limit, k))).collect();
         let names: BTreeMap<Name, Id> = at.iter().map(|(name, slot)| (*name, mine[slot])).collect();
         // The kernel knows one size for this table, so every read of it is looked at with this one.
-        let told = self.rows.iter().find(|x| x.table == row.table)?;
+        let told = self.here.rows.iter().find(|x| x.table == row.table)?;
         let sizes: Vec<Id> = [self.first_size(told, more)?].into_iter().chain(row.each.iter().copied()).collect();
         let mut places = vec![];
         for (x, size) in row.places.iter().zip(sizes) {
-            let piece = &self.pieces.iter().find(|y| y.0.shape == *x)?.0;
+            let piece = &self.here.pieces.iter().find(|y| y.0.shape == *x)?.0;
             let place = more.copy(piece, &names)?;
             places.push(more.under(place, size));
         }
@@ -574,7 +679,7 @@ impl<'a> Search<'a> {
         }
         let indices: Vec<Id> = all.iter().map(|x| mine[x]).collect();
         let mut table = more.table(value, &indices);
-        if self.program.known(row.table).sizes[0] == Size::Endless {
+        if self.here.program.known(row.table).sizes[0] == Size::Endless {
             // Nothing says how many rows there can be, and a kernel reads their numbers in 32 bits. How many numbers are right
             // has to fit in 32 bits too.
             let sizes: Vec<Id> = all.iter().map(|x| limits[x]).collect();
@@ -587,7 +692,7 @@ impl<'a> Search<'a> {
     /// then what the person wrote, so it can use the tables and the kernels that the rest of the program has. None when another
     /// step has to stand for one of its indices, or when one of them goes less far or farther than the table.
     fn own_indices(&self, piece: &Piece, at: &BTreeMap<Name, Slot>, limits: &BTreeMap<Slot, Id>) -> Option<BTreeMap<Slot, Id>> {
-        let p = self.program;
+        let p = self.here.program;
         let same = |a: Id, b: Id| a == b || matches!((p.step(a), p.step(b)), (Step::Number(x), Step::Number(y)) if x == y);
         let mut own = BTreeMap::new();
         for &id in &p.known(piece.step).free {
@@ -612,16 +717,16 @@ impl<'a> Search<'a> {
     /// The parts of the program with this value, each with the slot of every name that it depends on. The best one is first.
     fn written(&self, hole: &Use, slots: &BTreeMap<Name, Vec<Slot>>) -> Vec<(&Piece, BTreeMap<Name, Slot>)> {
         let there = |x: &'_ Sorted| {
-            let to = self.graph.between(&self.pieces[x.rank].1, hole)?;
-            let at = x.names.get_or_init(|| self.pieces[x.rank].0.shape.open_names()).iter().map(|&name| {
-                let slot = *to.get(self.slots.get(&name)?)?;
+            let to = self.graph.between(&self.here.pieces[x.rank].1, hole)?;
+            let at = x.names.get_or_init(|| self.here.pieces[x.rank].0.shape.open_names()).iter().map(|&name| {
+                let slot = *to.get(self.here.slots.get(&name)?)?;
                 slots.values().flatten().any(|x| *x == slot).then_some((name, slot))
             });
             Some(at.collect::<Option<BTreeMap<_, _>>>()?)
         };
-        let mut found: Vec<(&Piece, BTreeMap<Name, Slot>)> = self.pieces_of(hole).filter_map(|x| Some((&self.pieces[x.rank].0, there(x)?))).collect();
+        let mut found: Vec<(&Piece, BTreeMap<Name, Slot>)> = self.pieces_of(hole).filter_map(|x| Some((&self.here.pieces[x.rank].0, there(x)?))).collect();
         // The same maths with other indices has the same value, but these indices can go less far or farther.
-        found.sort_by_key(|(piece, at)| (at.iter().filter(|x| self.slots.get(x.0) != Some(x.1)).count(), piece.scope.len(), piece.step));
+        found.sort_by_key(|(piece, at)| (at.iter().filter(|x| self.here.slots.get(x.0) != Some(x.1)).count(), piece.scope.len(), piece.step));
         found
     }
 
@@ -629,7 +734,7 @@ impl<'a> Search<'a> {
     /// the program makes, also the step of the piece.
     #[allow(clippy::too_many_arguments)]
     fn as_it_is(&self, piece: &Piece, at: &BTreeMap<Name, Slot>, all: &[Slot], order: &Order, slots: &BTreeMap<Name, Vec<Slot>>, more: &mut More, known: &mut Known) -> Option<(Id, Option<Id>)> {
-        let p = self.program;
+        let p = self.here.program;
         let Step::At { table, places } = p.step(piece.step) else { return None };
         let (directions, step) = match (p.step(*table), &piece.shape) {
             (Step::Given { .. } | Step::Constant { .. }, Shape::Node { op: Op::Table(_), args, .. }) => {
@@ -647,19 +752,19 @@ impl<'a> Search<'a> {
     #[allow(clippy::too_many_arguments)]
     fn already_made(&self, piece: &Piece, at: &BTreeMap<Name, Slot>, all: &[Slot], order: &Order, slots: &BTreeMap<Name, Vec<Slot>>, more: &mut More, known: &mut Known) -> Option<Id> {
         // The kernel would wait for what it makes.
-        if self.wanted.iter().any(|x| x.value == piece.step) {
+        if self.here.wanted.iter().any(|x| x.value == piece.step) {
             return None;
         }
         let there: Vec<Id> = more.made_of.get(&piece.step)?.clone();
         there.into_iter().find_map(|x| {
-            let Step::ForAll { indices, .. } = self.program.step(x) else { return None };
+            let Step::ForAll { indices, .. } = self.here.program.step(x) else { return None };
             self.in_order(x, &self.directions(piece, indices)?, at, all, order, slots, more, known)
         })
     }
 
     /// What stands for each of these indices of the program in this piece.
     fn directions(&self, piece: &Piece, indices: &[Id]) -> Option<Vec<Shape>> {
-        let one = |index: &Id| match self.program.step(*index) {
+        let one = |index: &Id| match self.here.program.step(*index) {
             Step::Index { .. } => Some(piece.scope.iter().find(|x| x.0 == *index).map_or_else(|| Shape::index(index.0), |x| x.1.clone())),
             _ => None,
         };
@@ -669,7 +774,7 @@ impl<'a> Search<'a> {
     /// This table, read at these places, when they are the slots that the kernel wants and its sizes can be those of the kernel.
     #[allow(clippy::too_many_arguments)]
     fn in_order(&self, table: Id, places: &[Shape], at: &BTreeMap<Name, Slot>, all: &[Slot], order: &Order, slots: &BTreeMap<Name, Vec<Slot>>, more: &mut More, known: &mut Known) -> Option<Id> {
-        let p = self.program;
+        let p = self.here.program;
         let all_sizes = p.known(table).sizes.iter().map(|x| if let Size::Of(x) = x { Some(*x) } else { None }).collect::<Option<Vec<Id>>>()?;
         let (mut here, mut sizes, mut left) = (vec![], vec![], places.iter().zip(&all_sizes));
         let mut whole = vec![];
@@ -683,7 +788,7 @@ impl<'a> Search<'a> {
             }
             // Two directions that follow each other are one long direction, when the second one is read as far as it goes.
             let (next, inner) = left.next()?;
-            let joined = self.joined.iter().find(|x| x.both() == [place.clone(), next.clone()])?;
+            let joined = self.here.joined.iter().find(|x| x.both() == [place.clone(), next.clone()])?;
             here.push(*at.get(&joined.name)?);
             whole.push((*inner, self.far(joined.inner, more)?));
             sizes.push(more.product(&[*size, *inner]));
@@ -730,8 +835,8 @@ impl<'a> Search<'a> {
         if let Some(x) = self.graph.number(x) {
             return Some(more.number(x));
         }
-        let there = self.pieces_of(x).map(|y| &self.pieces[y.rank]).filter(|y| y.0.scope.is_empty());
-        there.map(|x| x.0.step).filter(|x| is_constant(self.program, *x)).min()
+        let there = self.pieces_of(x).map(|y| &self.here.pieces[y.rank]).filter(|y| y.0.scope.is_empty());
+        there.map(|x| x.0.step).filter(|x| is_constant(self.here.program, *x)).min()
     }
 }
 
