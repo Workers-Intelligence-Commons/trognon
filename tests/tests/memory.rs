@@ -1,11 +1,10 @@
 //! What Trognon takes on the hardware stays under the limit, and the results do not depend on it (ADR 0054, ADR 0062).
 
 use std::{collections::HashMap, sync::Arc};
-use trognon::runtime::plan::{
-    room::{Counted, Share},
-    sequential::{Given, Sequential, Stop},
-};
-use trognon_program::{Format, Id, One, Program, Set, Two, Writing};
+use trognon::hardware::memory::{Counted, Share};
+use trognon::kernel_selection::fastest_plan::planner::{Given, Stop};
+use trognon::hardware::run::Sequential;
+use trognon_user_program::{Format, Id, One, Program, Set, Two, Writing};
 use trognon_reference::run::Reference;
 use trognon_tests::{LONGEST, Random, author::PATIENCE, bytes, machines, say};
 
@@ -225,5 +224,42 @@ fn runs_that_keep_nothing_leave_nothing() {
         // Another program can take memory at the same time, so a loss is looked at again. A real one comes back each time.
         let losses: Vec<u64> = (0..3).map(|_| (runs(3), runs(330))).map(|(before, after)| before.saturating_sub(after)).collect();
         assert!(losses.contains(&0), "each time, memory is lost: {losses:?} bytes");
+    }
+    // Nothing at all is left on the hardware.
+    for (on, _) in machines() {
+        let share = Arc::new(Share::default());
+        let mut machine = Sequential::new(p.clone(), Box::new(Counted::new(on, share.clone())), LONGEST, &HashMap::new()).unwrap();
+        for _ in 0..3 {
+            assert!(machine.run(&given, &[result]).unwrap()[0] == bytes(&vec![2f32; COUNT]));
+        }
+        assert_eq!(share.used(), 0, "a program between two runs holds memory that it does not need");
+    }
+}
+
+/// What one program left empty does not take the room of another one (ADR 0054).
+#[test]
+fn a_program_between_two_runs_leaves_its_room_to_the_others() {
+    const COUNT: usize = 1 << 16;
+    let mut w = Writing::new();
+    let n = w.number(COUNT as f64);
+    let x = w.given(Set::Real(Format::Real32), &[n]);
+    let i = w.within(n);
+    let number = w.read(x, &[i]);
+    let twice = w.two(Two::Add, number, number);
+    let result = w.for_all(twice, &[i]);
+    let p = w.end().unwrap();
+    let given = Given { tables: HashMap::from([(x, bytes(&vec![1f32; COUNT]).to_vec())]), ..Given::default() };
+    for k in 0..machines().len() {
+        let share = Arc::new(Share::default());
+        let program = || Sequential::new(p.clone(), Box::new(Counted::new(machines().into_iter().nth(k).unwrap().0, share.clone())), LONGEST, &HashMap::new()).unwrap();
+        // Room for what goes in and what comes out of one run, and no more.
+        share.set_limit(2 * COUNT as u64 * 4);
+        let mut first = program();
+        assert!(first.run(&given, &[result]).is_ok());
+        let mut second = program();
+        for _ in 0..2 {
+            assert!(second.run(&given, &[result]).is_ok(), "the first program holds the room of the second one");
+            assert!(first.run(&given, &[result]).is_ok(), "the second program holds the room of the first one");
+        }
     }
 }

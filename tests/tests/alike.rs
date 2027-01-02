@@ -1,17 +1,18 @@
-//! Trognon knows a kernel by its description, and never by its code (ADR 0061). The hardware here is invented, so the time of
+//! Trognon knows a kernel by its description, and never by its code (ADR 0076). The hardware here is invented, so the time of
 //! each code is known.
 
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
-use trognon::runtime::plan::{
-    kernels::Compiled,
-    sequential::{Choice, Sequential, Ways},
-};
-use trognon_program::{Id, Program, Step};
+use std::{borrow::Cow, collections::{HashMap, HashSet}, sync::Arc};
+use trognon::kernel_selection::basic_operations::parts::Origin;
+use trognon::kernel_selection::fastest_plan::kernels::Compiled;
+use trognon::hardware::groups::check_needs;
+use trognon::hardware::run::Sequential;
+use trognon::kernel_selection::fastest_plan::planner::Ways;
+use trognon_user_program::{Id, Program, Step};
 use trognon_tests::{LONGEST, invented::{Invented, largest}, products::product, shared_out};
 
 /// A kernel with this code, which nothing can run or read.
 fn kernel(code: &'static [u8]) -> Arc<Compiled> {
-    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/descriptions/matrix_product/description.toml")).unwrap();
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/descriptions/matrix_product/description.lisp")).unwrap();
     Arc::new(Compiled::new("matrix_product", &text, Cow::Borrowed(code)).unwrap_or_else(|x| panic!("{x}")))
 }
 fn table(p: &Program, value: Id) -> Id {
@@ -19,7 +20,7 @@ fn table(p: &Program, value: Id) -> Id {
 }
 /// The place and the settings of each kernel that a plan uses.
 fn used(ways: &Ways) -> Vec<(usize, u32)> {
-    ways.iter().filter_map(|x| if let (Choice::Kernel(rank), setting @ 1..) = x { Some((*rank, *setting)) } else { None }).collect()
+    ways.iter().filter_map(|x| if let Origin::Kernel { rank, setting, .. } = x.1 { Some((rank, setting)) } else { None }).collect()
 }
 
 const CODES: [&[u8]; 2] = [b"\x00not a code\xFF\n\r\n", b"another one, that is longer"];
@@ -37,6 +38,25 @@ fn the_code_of_a_kernel_arrives_as_it_was_compiled() {
     assert!(sent.iter().all(|x| CODES.contains(&&x[..])), "the hardware received something else than what the author compiled");
 }
 
+/// A new kind of hardware can start its kernels in its own way, with words of its own, and the part that chooses does not change
+/// (ADR 0075). Here a piece is some rows, and nothing has groups or threads.
+#[test]
+fn hardware_that_starts_its_kernels_otherwise_runs_them() {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/descriptions/matrix_product/description.lisp")).unwrap();
+    let own: Vec<&str> = text.lines().map(|x| if x.contains("(groups ") { "  (rows_at_a_time height)" } else { x }).filter(|x| !x.contains("(threads ")).collect();
+    let kernel = Arc::new(Compiled::new("matrix_product", &own.join("\n"), Cow::Borrowed(CODES[0])).unwrap_or_else(|x| panic!("{x}")));
+    assert!(check_needs(&kernel.known.of).is_err(), "the hardware of the project does not know this word");
+    let (p, value, _) = product(0, [48.0, 20.0]);
+    let wanted = [table(&p, value)];
+    let taken = (0..10).filter(|seed| {
+        let mut machine = Sequential::new(p.clone(), Box::new(Invented::new(*seed)), LONGEST, &HashMap::new()).unwrap();
+        machine.use_kernels(&[kernel.clone()]);
+        machine.run(&largest(&p), &wanted).unwrap();
+        !used(&machine.taken()).is_empty()
+    });
+    assert!(taken.count() > 0, "the kernel never serves");
+}
+
 /// Two kernels with one description have the same places and the same settings, and only their times choose between them.
 #[test]
 fn only_the_times_choose_between_two_kernels_with_one_description() {
@@ -50,6 +70,7 @@ fn only_the_times_choose_between_two_kernels_with_one_description() {
             let mut machine = Sequential::new(p.clone(), Box::new(on), LONGEST, &HashMap::new()).unwrap();
             machine.use_kernels(&codes.map(kernel));
             let first = machine.choices(&wanted).unwrap();
+            let every: Vec<Vec<Origin>> = first.iter().map(|x| machine.origins_of(x.0)).collect();
             machine.run(&given, &wanted).unwrap();
             // The time of the run after the one that measures, and of every plan with one kernel.
             let mut time = |ways: Option<&Ways>| {
@@ -59,15 +80,15 @@ fn only_the_times_choose_between_two_kernels_with_one_description() {
             };
             let mine = time(None).unwrap();
             let mut all: Vec<(_, usize, u32)> = vec![];
-            for (k, (choice, _)) in first.iter().enumerate() {
-                let Choice::Kernel(rank) = choice else { continue };
-                for setting in 1..=12 {
-                    let mut ways = first.clone();
-                    ways[k].1 = setting;
-                    all.extend(time(Some(&ways)).map(|x| (x, *rank, setting)));
-                }
+            let mut ranks = HashSet::new();
+            for (k, origin) in every.iter().enumerate().flat_map(|(k, all)| all.iter().map(move |x| (k, *x))) {
+                let Origin::Kernel { rank, setting, .. } = origin else { continue };
+                ranks.insert(rank);
+                let mut ways = first.clone();
+                ways[k].1 = origin;
+                all.extend(time(Some(&ways)).map(|x| (x, rank, setting)));
             }
-            let ranks = first.iter().filter(|x| matches!(x.0, Choice::Kernel(_))).count();
+            let ranks = ranks.len();
             assert!(ranks > 0 && ranks % 2 == 0, "both kernels do not have the same places: {ranks}");
             assert!(all.iter().all(|x| mine <= x.0), "with the speeds {seed}, {mine:?} is taken and {:?} is faster", all.iter().min());
             (mine, machine.codes_of(&used(&machine.taken())))

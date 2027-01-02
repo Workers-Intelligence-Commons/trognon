@@ -19,10 +19,10 @@ pub fn wanted(project: &Project, tool: &str) -> String {
 
 const LIBRARIES: [&str; 2] = if cfg!(windows) { ["trognon.dll", "trognon.lib"] } else { ["libtrognon.so", "libtrognon.a"] };
 /// What is needed to build the library.
-const SOURCES: &[&str] = &["Cargo.", "rust-toolchain.toml", "requirements.toml", "include/", "backends/", "crates/", "tests/"];
+const SOURCES: &[&str] = &["Cargo.", "rust-toolchain.toml", "requirements.toml", "include/", "kernels/", "crates/", "tests/"];
 
 /// Copies the project there, writing only what changed so that cargo builds only what changed.
-fn copy(project: &Project, to: &Path) {
+pub fn copy(project: &Project, to: &Path) {
     for file in project.under(SOURCES) {
         let (new, place) = (fs::read(project.root.join(file)).unwrap(), to.join(file));
         if fs::read(&place).is_ok_and(|old| old == new) {
@@ -314,16 +314,20 @@ pub fn the_library_works_alone(project: &Project) -> Outcome {
     Outcome::of(faults)
 }
 
-/// Kernels are added with their folders and nothing else (ADR 0059), for each kind of hardware in `backends`.
+/// Kernels are added with their folders and nothing else (ADR 0075), for each kind of hardware in `kernels`.
 pub fn a_new_folder_is_enough(project: &Project) -> Outcome {
     if !cfg!(target_os = "linux") {
         return Outcome::NotTested("the program is only built on Linux for now".into());
     }
     let to = project.root.join("target/added");
     copy(project, &to);
-    let kinds: BTreeSet<&str> = project.under(&["backends/"]).filter_map(|x| x.split('/').nth(1)).collect();
+    let kinds: BTreeSet<&str> = project.under(&["kernels/"]).filter_map(|x| x.split('/').nth(1)).collect();
     let (mut faults, mut missing) = (vec![], vec![]);
     for kind in kinds {
+        // The kernels of the project leave the copy, so that only the new folders can serve.
+        for old in fs::read_dir(to.join("kernels").join(kind)).unwrap().map(|x| x.unwrap().path()).filter(|x| x.is_dir()) {
+            fs::remove_dir_all(old).unwrap();
+        }
         match new_folders(project, &to, kind) {
             Outcome::Holds => (),
             Outcome::Fails(found) => faults.extend(found.into_iter().map(|x| format!("{kind}: {x}"))),
@@ -333,13 +337,13 @@ pub fn a_new_folder_is_enough(project: &Project) -> Outcome {
     if faults.is_empty() && !missing.is_empty() { Outcome::NotTested(missing.join("; ")) } else { Outcome::of(faults) }
 }
 
-/// Two kernels with the same code and two names join a copy of the project. Both are found and measured, and the results stay
+/// Two kernels with the same code and two names join a copy of the project that has no other kernel. Both are found and measured, and the results stay
 /// right.
 fn new_folders(project: &Project, to: &Path, kind: &str) -> Outcome {
     // One kernel of the tests is enough, because the names are what changes.
     let place = format!("tests/kernels/{kind}/");
     let place = [place.as_str()];
-    let Some(from) = project.under(&place).find_map(|x| x.strip_suffix("description.toml")) else {
+    let Some(from) = project.under(&place).find_map(|x| x.strip_suffix("description.lisp")) else {
         return Outcome::NotTested("the tests have no kernel to add".into());
     };
     if kind == "cuda" && env::var_os("TROGNON_NVRTC").is_none() {
@@ -348,12 +352,12 @@ fn new_folders(project: &Project, to: &Path, kind: &str) -> Outcome {
     let name = from.trim_end_matches('/').rsplit('/').next().unwrap();
     let run = |added: &[&str]| -> Result<String, Outcome> {
         for new in added {
-            let folder = to.join("backends").join(kind).join("kernels").join(new);
+            let folder = to.join("kernels").join(kind).join(new);
             fs::create_dir_all(&folder).unwrap();
             for file in project.under(&[from]) {
-                // The functions of a kernel for CUDA have its name too. In a description, a table could have this name.
-                let (old, new) = if file.ends_with(".toml") { (format!("kernel = \"{name}\""), format!("kernel = \"{new}\"")) } else { (name.to_owned(), new.to_string()) };
-                let text = project.text(file).unwrap_or_default().replace(&old, &new);
+                // The functions of a kernel for CUDA have its name too. A description does not say it, and a table could have this name.
+                let text = project.text(file).unwrap_or_default();
+                let text = if file.ends_with(".lisp") { text } else { text.replace(name, new) };
                 fs::write(folder.join(&file[from.len()..]), text).unwrap();
             }
         }
@@ -385,8 +389,9 @@ fn new_folders(project: &Project, to: &Path, kind: &str) -> Outcome {
             other => Err(Outcome::Fails(vec![format!("with the folders {added:?}, the program ends with {other:?}")])),
         }
     };
-    // The places where a kernel was judged, and where one serves.
-    let places = |text: &str| text.lines().filter(|x| x.starts_with("plan.kernel.")).count();
+    // The places where a kernel was judged, and whether one serves.
+    let places = |text: &str| text.lines().find_map(|x| x.strip_prefix("kernels.places = ")?.parse::<usize>().ok()).expect("the file says it");
+    let serves = |text: &str| text.lines().any(|x| x.starts_with("plan.value.") && x.contains("= kernel "));
     let mut found = vec![];
     for added in [&[][..], &["added_one"], &["added_one", "added_two"]] {
         match run(added) {
@@ -398,7 +403,7 @@ fn new_folders(project: &Project, to: &Path, kind: &str) -> Outcome {
     if places(&found[0]) != 0 {
         faults.push("a kernel is there before any folder was added".into());
     }
-    if places(&found[1]) == 0 || !found[1].contains("= settings") {
+    if places(&found[1]) == 0 || !serves(&found[1]) {
         faults.push(format!("the folder is there and its kernel does not serve:\n{}", found[1]));
     }
     if places(&found[2]) != 2 * places(&found[1]) {

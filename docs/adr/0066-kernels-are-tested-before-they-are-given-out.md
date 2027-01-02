@@ -1,6 +1,6 @@
 # 0066. Kernels are tested before they are given out
 
-Status: not yet followed, 2026-12-25.
+Status: superseded by [ADR 0073](0073-a-solver-looks-for-the-cases-that-a-kernel-has-to-pass.md), 2026-12-30.
 
 ## Decision
 

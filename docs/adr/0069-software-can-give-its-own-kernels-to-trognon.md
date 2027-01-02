@@ -4,7 +4,7 @@ Status: not yet followed, 2026-12-26.
 
 ## Decision
 
-A kernel is code that does a calculation on the hardware, with a description of what it calculates and how ([ADR 0059](0059-a-kernel-is-a-folder-with-its-code-and-its-description.md)). When software starts, it must be able to give Trognon a kernel that the project did not write, without building Trognon again.
+A kernel is code that does a calculation on the hardware, with a description of what it needs, what it gives and the calculation ([ADR 0075](0075-the-description-of-a-kernel-says-what-it-needs-and-what-it-gives.md)). When software starts, it must be able to give Trognon a kernel that the project did not write, without building Trognon again.
 
 This kernel must have the same form as the kernels of the project, which is a folder with the code and the description. Its author must compile the code before, because Trognon has no compiler and asks nobody to install one ([ADR 0055](0055-trognon-is-one-header-and-one-library.md)).
 

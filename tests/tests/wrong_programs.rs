@@ -1,7 +1,7 @@
 //! Each mistake that can be seen before a run is refused, with its own words and the line where it is (ADR 0053).
 
 use std::{collections::BTreeSet, ffi::c_int};
-use trognon_program::Wrong::{self, *};
+use trognon_user_program::Wrong::{self, *};
 use trognon_tests::header::{OUTSIDE, WRONG_PROGRAM, trognon_begin, trognon_end, trognon_free_program};
 
 unsafe extern "C" {

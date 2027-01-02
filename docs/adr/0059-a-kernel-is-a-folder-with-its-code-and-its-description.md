@@ -1,6 +1,6 @@
 # 0059. A kernel is a folder with its code and its description
 
-Status: not yet followed, 2026-12-25.
+Status: superseded by [ADR 0072](0072-only-the-hardware-part-of-trognon-knows-how-a-kernel-runs.md), 2026-12-30.
 
 ## Decision
 

@@ -5,7 +5,7 @@ pub mod header;
 pub mod invented;
 pub mod kernels;
 mod lent;
-pub mod machine;
+pub mod processor;
 pub mod products;
 pub mod solver;
 pub mod timed;
@@ -16,11 +16,12 @@ use std::{
     sync::atomic::{AtomicU64, Ordering::Relaxed},
     time::Duration,
 };
-use trognon::runtime::plan::backend::{Backend, Failure};
+use trognon::hardware::backend::Backend;
+use trognon::kernel_selection::requests::Failure;
 use lent::Lent;
 use timed::alone;
-pub use trognon::runtime::plan::cases::Random;
-use trognon_program::Format;
+pub use trognon::kernel_selection::fastest_plan::cases::Random;
+use trognon_user_program::Format;
 use trognon_reference::limit::{Error, Hardware, What};
 
 /// A picture of a screen at 60 Hz lasts this long, and no piece of work can be longer (ADR 0064).
@@ -40,13 +41,13 @@ macro_rules! hardware {
             #[cfg(feature = $feature)]
             impl Hardware for $name {
                 fn error(&self, what: What, format: Format, x: f64) -> Error {
-                    use trognon::drivers::$kind::Operation;
+                    use trognon::hardware::$kind::Operation;
                     let what = match what {
                         What::Round => Operation::Round,
                         What::One(what) => Operation::One(what),
                         What::Two(what) => Operation::Two(what),
                     };
-                    let trognon::drivers::$kind::Error { relative, absolute } = trognon::drivers::$kind::error(what, format, x);
+                    let trognon::hardware::$kind::Error { relative, absolute } = trognon::hardware::$kind::error(what, format, x);
                     Error { relative, absolute }
                 }
             }
@@ -57,7 +58,7 @@ macro_rules! hardware {
             let mut all: Vec<(Box<dyn Backend>, &'static (dyn Hardware + Sync))> = vec![];
             $(
                 #[cfg(feature = $feature)]
-                match Lent::new($feature, || Ok(Box::new(trognon::drivers::$kind::Device::open(0)?))) {
+                match Lent::new($feature, || Ok(Box::new(trognon::hardware::$kind::Device::open(0)?))) {
                     Ok(device) => all.push((alone(Box::new(device)), &$name)),
                     Err(Failure::NoDevice) => say(concat!("NOT TESTED: ", $feature, ", because this machine has no such hardware or no driver for it")),
                     // The hardware is here, so what fails is a fault to look at.
@@ -71,13 +72,14 @@ macro_rules! hardware {
         }
     };
 }
-/// The kernels of the project for this kind of hardware: name, description and compiled code.
-pub fn kernels_of(kind: &str) -> &'static [(&'static str, &'static str, &'static [u8])] {
+/// The kernels of the project for this kind of hardware: name, description, compiled code, and the one to which something can be joined.
+#[allow(clippy::type_complexity)]
+pub fn kernels_of(kind: &str) -> &'static [(&'static str, &'static str, &'static [u8], Option<&'static [u8]>)] {
     match kind {
         #[cfg(feature = "cuda")]
-        "cuda" => trognon::drivers::cuda::KERNELS,
+        "cuda" => trognon::hardware::cuda::KERNELS,
         #[cfg(feature = "vulkan")]
-        "vulkan" => trognon::drivers::vulkan::KERNELS,
+        "vulkan" => trognon::hardware::vulkan::KERNELS,
         _ => &[],
     }
 }
@@ -85,13 +87,13 @@ pub fn kernels_of(kind: &str) -> &'static [(&'static str, &'static str, &'static
 pub fn compiled(kind: &str) -> &'static str {
     if kind == "cuda" { "ptx" } else { "spv" }
 }
-/// The compiled code in the folder of a kernel, for this kind of hardware.
-pub fn code_in(kind: &str, folder: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
+/// This compiled code in the folder of a kernel, `code` or `joined`, for this kind of hardware.
+pub fn code_in(kind: &str, folder: &std::path::Path, name: &str) -> std::io::Result<Option<Vec<u8>>> {
     match kind {
         #[cfg(feature = "cuda")]
-        "cuda" => trognon::drivers::cuda::code_in(folder),
+        "cuda" => trognon::hardware::cuda::code_in(folder, name),
         #[cfg(feature = "vulkan")]
-        "vulkan" => trognon::drivers::vulkan::code_in(folder),
+        "vulkan" => trognon::hardware::vulkan::code_in(folder, name),
         _ => Ok(None),
     }
 }

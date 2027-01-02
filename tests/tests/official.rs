@@ -10,13 +10,12 @@ use std::{
     fs,
     sync::Arc,
 };
-use trognon::runtime::plan::{
-    backend::Backend,
-    cache::Cache,
-    cases::ASKED,
-    sequential::{Given, Sequential},
-};
-use trognon_program::{Id, Program, Set, Step};
+use trognon::hardware::backend::Backend;
+use trognon::hardware::remembered_choices::Cache;
+use trognon::kernel_selection::fastest_plan::cases::ASKED;
+use trognon::kernel_selection::fastest_plan::planner::Given;
+use trognon::hardware::run::Sequential;
+use trognon_user_program::{Id, Program, Set, Step};
 use trognon_reference::{
     limit::Hardware,
     run::{Patience, Reference},

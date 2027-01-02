@@ -1,0 +1,295 @@
+//! Says whether a place is always inside of a table, with what the conditions around it say.
+
+use crate::{Id, Inside, One, Program, Range, Size, Step, Two, Written, end};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// How many times each step is in a sum, and a number.
+type Sum = (HashMap<Written, f64>, f64);
+
+/// The conditions around some steps, each list as its last condition and the list before it. A step deep inside of others has
+/// as many conditions as it is deep, so writing each list whole would take the square of this.
+#[derive(Default)]
+struct Around {
+    /// The list before, how many conditions there are with this one, and this one. The empty list is number 0, and the first
+    /// one here is number 1.
+    lists: Vec<(usize, usize, (Id, bool))>,
+    known: HashMap<(usize, (Id, bool)), usize>,
+    /// The list of each step.
+    of: Vec<usize>,
+}
+impl Around {
+    fn count(&self, list: usize) -> usize {
+        if list == 0 { 0 } else { self.lists[list - 1].1 }
+    }
+    fn with(&mut self, list: usize, condition: (Id, bool)) -> usize {
+        let count = self.count(list) + 1;
+        *self.known.entry((list, condition)).or_insert_with(|| {
+            self.lists.push((list, count, condition));
+            self.lists.len()
+        })
+    }
+    /// The conditions that are in both lists.
+    fn both(&mut self, mut a: usize, mut b: usize) -> usize {
+        if a == 0 || b == 0 {
+            return 0;
+        }
+        let (mut only_a, mut only_b) = (vec![], HashSet::new());
+        while a != b {
+            if self.count(a) >= self.count(b) {
+                only_a.push(self.lists[a - 1].2);
+                a = self.lists[a - 1].0;
+            } else {
+                only_b.insert(self.lists[b - 1].2);
+                b = self.lists[b - 1].0;
+            }
+        }
+        only_a.into_iter().rev().filter(|x| only_b.contains(x)).fold(a, |all, x| self.with(all, x))
+    }
+    /// The ranks in `lists` of the conditions around this step, the nearest one first.
+    fn all(&self, id: Id) -> impl Iterator<Item = usize> {
+        std::iter::successors(self.of[id.at()].checked_sub(1), |x| self.lists[*x].0.checked_sub(1))
+    }
+}
+
+impl Program {
+    /// What is known of each place where this step reads, before any run.
+    pub fn inside(&self, id: Id) -> &[Inside] {
+        &self.inside.get_or_init(|| self.all_inside())[id.at()]
+    }
+    fn all_inside(&self) -> Vec<Vec<Inside>> {
+        let around = self.conditions();
+        let said: Vec<Vec<(Written, Range)>> = around.lists.iter().map(|x| self.facts(x.2.0, x.2.1)).collect();
+        let of_place = |id: Id, table: Id, place: Id, size: &Size| {
+            let Size::Of(size) = *size else {
+                // What is kept has its start wherever nobody wrote.
+                return if self.is_along_runs(table) && self.known(place).range.low >= 0.0 { Inside::When(vec![]) } else { Inside::Unsure };
+            };
+            if self.is_inside(place, size, &[]) {
+                return Inside::When(vec![]);
+            }
+            // A result has no index, so a condition that goes with an index is never left out.
+            if self.known(id).free.is_empty() {
+                return Inside::Unsure;
+            }
+            // Only what is said of a part of the place or of the size can help. The nearest conditions come first, and mostly the
+            // first one is enough.
+            let parts: BTreeSet<Written> = self.parts([place, size].into_iter()).into_iter().map(|x| self.known(x).written).collect();
+            let (mut needed, mut facts) = (vec![], BTreeMap::new());
+            let is_so = |facts: &BTreeMap<Written, Range>| self.is_inside(place, size, &facts.iter().map(|x| (*x.0, *x.1)).collect::<Vec<_>>());
+            for k in around.all(id) {
+                let mut is_needed = false;
+                for (x, range) in said[k].iter().filter(|x| parts.contains(&x.0)) {
+                    let there = facts.entry(*x).or_insert(Range::ALL);
+                    let new = Range::new(there.low.max(range.low), there.high.min(range.high));
+                    // One that says no more than the nearer ones is not needed.
+                    if new != *there {
+                        *there = new;
+                        is_needed = true;
+                    }
+                }
+                if !is_needed {
+                    continue;
+                }
+                needed.push(around.lists[k].2);
+                // Looked at each time that there are twice as many.
+                if needed.len().is_power_of_two() && is_so(&facts) {
+                    return Inside::When(needed);
+                }
+            }
+            if is_so(&facts) { Inside::When(needed) } else { Inside::Unsure }
+        };
+        let of = |id: Id| match self.step(id) {
+            Step::At { table, places } => places.iter().zip(&self.known(*table).sizes).map(|(&x, size)| of_place(id, *table, x, size)).collect(),
+            _ => vec![],
+        };
+        self.ids().map(of).collect()
+    }
+
+    /// Every step that says something of the range of these ones.
+    fn parts(&self, of: impl Iterator<Item = Id>) -> BTreeSet<Id> {
+        let (mut all, mut left) = (BTreeSet::new(), of.collect::<Vec<Id>>());
+        while let Some(x) = left.pop() {
+            if all.insert(x) {
+                match self.step(x) {
+                    Step::One(..) | Step::Two(..) | Step::Index { .. } | Step::SizeOf { .. } => left.extend(self.step(x).uses()),
+                    Step::If { yes, no, .. } => left.extend([*yes, *no]),
+                    _ => {}
+                }
+            }
+        }
+        all
+    }
+
+    /// Whether this place is inside of a table of this size, for every run where these steps are in these ranges.
+    pub fn is_inside(&self, place: Id, size: Id, facts: &[(Written, Range)]) -> bool {
+        // When the limit changes with an index, the place can come from another value of this index than the size.
+        if matches!(self.step(place), Step::Index { limit } if self.known(*limit).free.is_empty() && self.known(*limit).written == self.known(size).written) {
+            return true;
+        }
+        let mut known = HashMap::new();
+        let range = self.range_where(place, facts, &mut known);
+        range.low >= 0.0 && (range.high < self.known(size).range.low || self.is_below(place, size, facts))
+    }
+
+    /// The range of a step when these other steps are in these ranges.
+    pub fn range_where(&self, id: Id, facts: &[(Written, Range)], known: &mut HashMap<Id, Range>) -> Range {
+        // A step comes after those that it is calculated from, so in this order each one finds them known.
+        let (mut all, mut left) = (BTreeSet::new(), vec![id]);
+        while let Some(x) = left.pop() {
+            if !known.contains_key(&x) && all.insert(x) {
+                match self.step(x) {
+                    Step::One(_, a) => left.push(*a),
+                    Step::Two(_, a, b) => left.extend([*a, *b]),
+                    Step::If { yes, no, .. } => left.extend([*yes, *no]),
+                    _ => {}
+                }
+            }
+        }
+        for id in all {
+            let mut of = |x: Id| end::Value::of(self.known(x).kind, known[&x]);
+            let found = match self.step(id) {
+                Step::One(what, a) => end::one_of(self.steps(), *what, *a, &mut of).range,
+                Step::Two(what, a, b) => end::two_of(self.steps(), |x| self.known(x).written, *what, (*a, *b), &mut of).range,
+                Step::If { yes, no, .. } => of(*yes).range.with(of(*no).range),
+                _ => Range::ALL,
+            };
+            let both = |a: Range, b: Range| Range::new(a.low.max(b.low), a.high.min(b.high));
+            let mine = facts.iter().filter(|x| x.0 == self.known(id).written).map(|x| x.1);
+            known.insert(id, mine.fold(both(found, self.known(id).range), both));
+        }
+        known[&id]
+    }
+
+    /// Whether the place is smaller than the size because the same sizes are on both sides.
+    fn is_below(&self, place: Id, size: Id, facts: &[(Written, Range)]) -> bool {
+        let mut left = (HashMap::new(), 0.0);
+        self.add(place, 1.0, &mut left);
+        // An index is at most its limit less 1.
+        let indices: Vec<(Id, Id)> = left.0.iter().filter(|x| *x.1 > 0.0).filter_map(|(&Written(id), _)| match self.step(id) {
+            Step::Index { limit } if self.known(*limit).free.is_empty() => Some((id, *limit)),
+            _ => None,
+        }).collect();
+        for (id, limit) in indices {
+            let times = left.0.remove(&Written(id)).expect("it was just there");
+            self.add(limit, times, &mut left);
+            left.1 -= times;
+        }
+        self.add(size, -1.0, &mut left);
+        let mut known = HashMap::new();
+        let most = left.0.into_iter().filter(|x| x.1 != 0.0).map(|(Written(id), times)| {
+            let range = self.range_where(id, facts, &mut known);
+            (range.low * times).max(range.high * times)
+        });
+        // A number that is not known on both sides leaves nothing to say.
+        most.fold(left.1, |all, x| all + x) < 0.0
+    }
+    /// Adds a place or a size to a sum, by what it is made of.
+    fn add(&self, id: Id, times: f64, to: &mut Sum) {
+        let number = |x: &Id| if let Step::Number(x) = self.step(*x) { Some(*x) } else { None };
+        // The last step first: everything that needs a step comes after it, so all its times are known when its turn comes.
+        let mut left = BTreeMap::from([(id, times)]);
+        // Numbers that are only added, and never negative, are at most what they make. This is a size, or a place that is
+        // compared with it, and a table that is there has fewer numbers than hardware rounds.
+        let mut under = BTreeSet::from([id]);
+        while let Some((id, times)) = left.pop_last() {
+            if let Step::Two(Two::Add, a, b) = self.step(id)
+                && under.contains(&id)
+                && [a, b].iter().all(|x| self.known(**x).range.low >= 0.0)
+            {
+                under.extend([*a, *b]);
+            }
+            let mut keep = || *to.0.entry(self.known(id).written).or_insert(0.0) += times;
+            let mut more = |x: Id, times: f64| *left.entry(x).or_insert(0.0) += times;
+            // Hardware rounds a larger number, so what it is made of does not say what it is.
+            let is_exact = self.known(id).range.is_exact() || matches!(self.step(id), Step::Two(Two::Add, a, _) if under.contains(&id) && under.contains(a));
+            match self.step(id) {
+                Step::Two(..) if !is_exact => keep(),
+                Step::Number(x) => to.1 += times * x,
+                Step::Two(Two::Add, a, b) => [a, b].into_iter().for_each(|x| more(*x, times)),
+                Step::Two(Two::Subtract, a, b) => {
+                    more(*a, times);
+                    more(*b, -times);
+                }
+                Step::Two(Two::Multiply, a, b) if number(a).is_some() || number(b).is_some() => {
+                    let (by, x) = number(a).map_or_else(|| (number(b).expect("one of them is"), a), |by| (by, b));
+                    more(*x, times * by);
+                }
+                Step::SizeOf { index } if let Step::Index { limit } = self.step(*index) => more(*limit, times),
+                _ => keep(),
+            }
+        }
+    }
+
+    /// What is known of the numbers of a comparison, when it is true or when it is not.
+    fn facts(&self, condition: Id, is: bool) -> Vec<(Written, Range)> {
+        let Step::Two(Two::Less, a, b) = self.step(condition) else { return vec![] };
+        let is_whole = |x: &Id| self.known(*x).kind == crate::Kind::Whole;
+        if !is_whole(a) || !is_whole(b) {
+            return vec![];
+        }
+        let (x, y) = (self.known(*a).range, self.known(*b).range);
+        let (a, b) = (self.known(*a).written, self.known(*b).written);
+        if is {
+            vec![(a, Range::new(f64::NEG_INFINITY, y.high - 1.0)), (b, Range::new(x.low + 1.0, f64::INFINITY))]
+        } else if x == Range::ALL || y == Range::ALL {
+            // One of them can be 0 / 0, which is neither below the other nor above it.
+            vec![]
+        } else {
+            vec![(a, Range::new(y.low, f64::INFINITY)), (b, Range::new(f64::NEG_INFINITY, x.high))]
+        }
+    }
+
+    /// The conditions that hold each time a step is calculated, whoever needs it. What a table or a recursion calculates has
+    /// other values of the indices, so nothing around it is known inside.
+    fn conditions(&self) -> Around {
+        let mut around = Around::default();
+        // None while nobody that needs it was seen.
+        let mut all: Vec<Option<usize>> = vec![None; self.steps().len()];
+        let add = |around: &mut Around, all: &mut Vec<Option<usize>>, to: Id, new: usize| {
+            all[to.at()] = Some(all[to.at()].map_or(new, |old| around.both(old, new)));
+        };
+        // A step comes after those that it needs, but for the next value of a recursion.
+        for id in self.ids() {
+            if let Step::Before { next: Some(next), .. } = self.step(id) {
+                all[next.at()] = Some(0);
+            }
+        }
+        for id in self.ids().collect::<Vec<_>>().into_iter().rev() {
+            let mine = *all[id.at()].get_or_insert_default();
+            match self.step(id) {
+                Step::If { condition, yes, no } => {
+                    add(&mut around, &mut all, *condition, mine);
+                    let is_plain = self.is_plain(*condition);
+                    for (side, is) in [(yes, true), (no, false)] {
+                        // One that says nothing of a number helps nobody.
+                        let new = if is_plain && !self.facts(*condition, is).is_empty() { around.with(mine, (*condition, is)) } else { mine };
+                        add(&mut around, &mut all, *side, new);
+                    }
+                }
+                Step::One(..) | Step::Two(..) => self.step(id).uses().into_iter().for_each(|x| add(&mut around, &mut all, x, mine)),
+                Step::At { table, places } => {
+                    add(&mut around, &mut all, *table, 0);
+                    places.iter().for_each(|x| add(&mut around, &mut all, *x, mine));
+                }
+                x => x.uses().into_iter().for_each(|x| add(&mut around, &mut all, x, 0)),
+            }
+        }
+        around.of = all.into_iter().map(Option::unwrap_or_default).collect();
+        around
+    }
+    /// Whether indices and sizes are enough to calculate it, so that it can be known wherever it is needed.
+    fn is_plain(&self, id: Id) -> bool {
+        let (mut seen, mut left) = (HashSet::new(), vec![id]);
+        while let Some(x) = left.pop() {
+            if !seen.insert(x) {
+                continue;
+            }
+            match self.step(x) {
+                Step::Number(_) | Step::AtMost(_) | Step::Index { .. } | Step::SizeOf { .. } => {}
+                Step::One(One::Floor, _) | Step::Two(..) => left.extend(self.step(x).uses()),
+                _ => return false,
+            }
+        }
+        true
+    }
+}

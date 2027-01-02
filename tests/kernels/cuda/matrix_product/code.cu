@@ -9,6 +9,12 @@ struct given {
     unsigned first[3]; // Of the groups of this launch.
 };
 
+#ifdef JOINED // Trognon writes there what comes next.
+__device__ __forceinline__ void give(float *result, unsigned place, float x) { asm volatile("trognon_give %0, %1, %2;" :: "l"(result), "r"(place), "f"(x)); }
+#else
+__device__ __forceinline__ void give(float *result, size_t place, float x) { result[place] = x; }
+#endif
+
 // The threads that share the terms are in the same warp, because there are 16 of them at most.
 template <unsigned SHARING> __device__ float add(float x)
 {
@@ -37,7 +43,7 @@ template <unsigned HEIGHT, unsigned WIDTH> __device__ void product(const given &
     for (unsigned r = 0; r < HEIGHT; r++)
         for (unsigned c = 0; c < 4; c++) {
             float all = add<SHARING>(sum[r * 4 + c]);
-            if (share == 0 && column + c < given.columns) given.result[(size_t)(row + r) * given.columns + column + c] = all;
+            if (share == 0 && column + c < given.columns) give(given.result, (size_t)(row + r) * given.columns + column + c, all);
         }
 }
 

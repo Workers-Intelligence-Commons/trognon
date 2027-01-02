@@ -33,10 +33,10 @@ impl Project {
     /// Each kernel: its name and its folder.
     pub fn kernels(&self) -> Vec<(String, String)> {
         let mut all: Vec<_> = self
-            .under(&["backends/"])
+            .under(&["kernels/"])
             .filter_map(|x| {
                 let parts: Vec<_> = x.split('/').collect();
-                (parts.len() > 4 && parts[2] == "kernels").then(|| (parts[3].to_owned(), parts[..4].join("/") + "/"))
+                (parts.len() > 3).then(|| (parts[2].to_owned(), parts[..3].join("/") + "/"))
             })
             .collect();
         all.dedup();

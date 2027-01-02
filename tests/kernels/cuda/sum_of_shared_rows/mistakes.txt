@@ -1,0 +1,2 @@
+the last row is forgotten | row < all.rows; | row + 1 < all.rows;
+each head reads rows of its own | head / all.readers | head % all.kept

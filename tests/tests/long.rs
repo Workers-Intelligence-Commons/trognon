@@ -2,8 +2,9 @@
 //! known in advance and are whole numbers, which the hardware calculates exactly, so nothing here needs the reference.
 
 use std::collections::HashMap;
-use trognon::runtime::plan::sequential::{Given, Sequential};
-use trognon_program::{Id, Program, Two, Writing};
+use trognon::kernel_selection::fastest_plan::planner::Given;
+use trognon::hardware::run::Sequential;
+use trognon_user_program::{Id, Program, Two, Writing};
 use trognon_tests::{author::numbers, machines, say, timed::Timed};
 
 /// Another program can take the hardware during a piece, so a piece that is too long is looked at again.
@@ -43,6 +44,24 @@ fn thousands_of_steps() {
     check(&w.end().unwrap(), result, |i| i as f64);
 }
 
+/// The same steps, for the place of a number in a table.
+#[test]
+fn a_place_that_needs_thousands_of_steps() {
+    let mut w = Writing::new();
+    let (four, one) = (w.number(4.0), w.number(1.0));
+    let (i, j) = (w.within(four), w.within(four));
+    let double = w.two(Two::Add, j, j);
+    let table = w.for_all(double, &[j]);
+    let mut place = i;
+    for _ in 0..10_000 {
+        let more = w.two(Two::Add, place, one);
+        place = w.two(Two::Subtract, more, one);
+    }
+    let read = w.read(table, &[place]);
+    let result = w.for_all(read, &[i]);
+    check(&w.end().unwrap(), result, |i| 2.0 * i as f64);
+}
+
 /// A few lines that turn ten million times.
 #[test]
 fn a_loop_that_turns_very_long() {
@@ -51,7 +70,7 @@ fn a_loop_that_turns_very_long() {
     let (i, k) = (w.within(four), w.within(count));
     // It goes up at each even step, and down at the next one.
     let half = w.two(Two::Divide, k, two);
-    let whole = w.one(trognon_program::One::Floor, half);
+    let whole = w.one(trognon_user_program::One::Floor, half);
     let is_even = w.two(Two::Equal, half, whole);
     let before = w.before(k, i);
     let (up, down) = (w.two(Two::Add, before, one), w.two(Two::Subtract, before, one));
