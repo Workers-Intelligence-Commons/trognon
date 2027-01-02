@@ -8,6 +8,7 @@ mod code;
 pub mod cut;
 pub mod long;
 pub mod parts;
+pub mod rewrite;
 mod write;
 
 pub use code::{Code, Given, Line, Type, Var};

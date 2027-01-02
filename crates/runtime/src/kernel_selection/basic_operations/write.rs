@@ -592,9 +592,14 @@ impl<'w, 'a> Writer<'w, 'a> {
         while let Some((x, is_ready)) = waiting.pop() {
             let made = |level| Made::Once { value: x, conditions: vec![], fixed: level, order: vec![] };
             if is_ready {
+                // This part needs a table only where it reads it. Otherwise what it needs would depend on what was there before it.
+                let noted = (self.level_of(x) == Some(0)).then(|| self.parts.stop_noting());
                 if let Some((level, Origin::Table | Origin::Kernel { to: To::Table, .. })) = self.origin(x) {
                     let made = self.parts.named(made(self.parts.fixed(level)));
                     self.parts.need(&made, level)?;
+                }
+                if let Some(noted) = noted {
+                    self.parts.note_again(noted);
                 }
                 continue;
             }

@@ -3,7 +3,7 @@
 use super::{Extent, Given, Made, Room, Planner, Stop, Table, Written};
 use crate::kernel_selection::fastest_plan::cases::encoded;
 use crate::kernel_selection::fastest_plan::kernels::{Compiled, MOST};
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 use crate::kernel_selection::kernel_descriptions::{Values, Way, sizes::size};
 use crate::kernel_selection::basic_operations::parts::{self, Does, Item, Origins, Parts, Placed, Store};
 use crate::kernel_selection::matching::guide::Guide;
@@ -21,6 +21,9 @@ pub(super) struct Used {
     same: usize,
     /// Each table whose numbers say how far the kernel goes, and the size that they never go over.
     pub at_least: Vec<(Table, String)>,
+    /// The kernel, its guide and the rank of this place among those that they found. Two values that ask the same question have
+    /// the same answers.
+    pub answer: (usize, usize, usize),
 }
 
 /// What the description of a kernel says for sizes that it accepts.
@@ -53,13 +56,15 @@ impl Planner {
         let reach = Guide::reach(usable.iter().flat_map(|x| &x.known.guides), MOST);
         let (mut more, mut found) = (More::new(p), vec![]);
         let mut searches = Searches::new(p, &rules, reach);
+        let mut questions: HashMap<Id, Vec<usize>> = HashMap::new();
         for wish in &wishes {
             let wanted = Wanted { value: wish.value, along: &wish.along, has_any_order: matches!(wish.made, Made::Once { .. }) };
-            let search = searches.of(vec![wanted]);
-            for kernel in &usable {
-                for guide in &kernel.known.guides {
+            let (question, search) = searches.of(vec![wanted]);
+            questions.entry(wish.value).or_default().push(question);
+            for (n, kernel) in usable.iter().enumerate() {
+                for (g, guide) in kernel.known.guides.iter().enumerate() {
                     let all = kernel.known.with(|of| search.places(of, guide, &mut more));
-                    found.extend(all.into_iter().filter_map(|x| Some((wish, *kernel, guarded(p, wish.value, x, &mut more)?))));
+                    found.extend(all.into_iter().enumerate().filter_map(|(k, x)| Some((wish, *kernel, guarded(p, wish.value, x, &mut more)?, (n, g, k)))));
                 }
             }
         }
@@ -68,7 +73,7 @@ impl Planner {
             return;
         };
         let (mut placed, mut used): (Vec<Placed>, Vec<Used>) = (vec![], vec![]);
-        for (wish, kernel, x) in found {
+        for (wish, kernel, x, answer) in found {
             // A table that the kernel knows by heart is a constant with exactly these numbers.
             let mut is_known = true;
             for (name, id) in &kernel.known.what.tables {
@@ -83,7 +88,7 @@ impl Planner {
             if !is_known {
                 continue;
             }
-            if let Some((mine, how)) = whole(&program, wish, kernel, &x)
+            if let Some((mine, how)) = whole(&program, wish, kernel, &x, answer)
                 // Two kernels can do the same calculation, and only their times tell them apart.
                 && !placed.iter().zip(&used).any(|x| *x.0 == mine && x.1.kernel.content == kernel.content)
             {
@@ -91,7 +96,7 @@ impl Planner {
                 used.push(how);
             }
         }
-        (self.program, self.placed, self.used, self.written) = (program, placed, used, Written::default());
+        (self.program, self.placed, self.used, self.questions, self.written) = (program, placed, used, questions, Written::default());
     }
 
     /// The same for a kernel whose program is this one: what its description says that it calculates. Nothing has to be looked
@@ -105,7 +110,7 @@ impl Planner {
         let itself = |x: &Id| (*x, *x);
         let x = place::Placed { sizes: what.sizes.values().map(itself).collect(), tables: what.tables.values().map(itself).collect(), from: Default::default(), same: vec![], at_least: vec![], orders: vec![] };
         let wish = Wish { made: Made::Whole(result.all), value: result.value, along: result.along.clone() };
-        let Some((placed, used)) = whole(&self.program, &wish, kernel, &x) else { return false };
+        let Some((placed, used)) = whole(&self.program, &wish, kernel, &x, (0, 0, 0)) else { return false };
         (self.placed, self.used, self.written) = (vec![placed], vec![used], Written::default());
         true
     }
@@ -199,7 +204,7 @@ impl Used {
 }
 
 /// The tables of the kernel as those of a plan, when each one has the format that the kernel reads or writes.
-fn whole(p: &trognon_user_program::Program, wish: &Wish, kernel: &Arc<Compiled>, x: &place::Placed) -> Option<(Placed, Used)> {
+fn whole(p: &trognon_user_program::Program, wish: &Wish, kernel: &Arc<Compiled>, x: &place::Placed, answer: (usize, usize, usize)) -> Option<(Placed, Used)> {
     let (of, what) = (&kernel.known.of, &kernel.known.what);
     let table = |id: Id| match p.step(id) {
         Step::Given { .. } | Step::Constant { .. } => Table::Numbers(id),
@@ -235,7 +240,7 @@ fn whole(p: &trognon_user_program::Program, wish: &Wish, kernel: &Arc<Compiled>,
             sizes.extend([Extent::Of(*size), Extent::Largest(*value)]);
         }
     }
-    let used = Used { kernel: kernel.clone(), names: names.into_iter().map(|x| x.0.clone()).collect(), same: x.same.len(), at_least };
+    let used = Used { kernel: kernel.clone(), names: names.into_iter().map(|x| x.0.clone()).collect(), same: x.same.len(), at_least, answer };
     Some((Placed { order: x.orders.first().cloned().unwrap_or_default(), gives: wish.made.clone(), tables, sizes }, used))
 }
 

@@ -206,6 +206,8 @@ pub struct Planner {
     /// Each place where a kernel fits, and what has to be true for it to serve.
     placed: Vec<Placed>,
     used: Vec<Used>,
+    /// The questions that were asked for each value. The layers of a model ask the same ones.
+    questions: HashMap<Id, Vec<usize>>,
     /// The settings of a kernel for the runs of this size, where those that were chosen do not serve.
     others: HashMap<(usize, u64), u32>,
     /// By what they give, and by the ways that were chosen.
@@ -375,7 +377,7 @@ fn bytes(numbers: u64, bits: u64) -> u64 {
 
 impl Planner {
     pub fn new(program: Program, limits: Limits) -> Planner {
-        Planner { program, asks: Asks::default(), limits, constants: HashMap::new(), kept: HashMap::new(), placed: vec![], used: vec![], others: HashMap::new(), plans: HashMap::new(), written: Written::default(), cuts: HashMap::new(), found: HashMap::new(), runs: 0, codes: vec![], ranks: HashMap::new(), ranks_of_kernels: HashMap::new(), is_always_large: false, is_large_now: false, smallest: HashMap::new(), is_cut: false, at_once: PIECES.len(), is_wrong: false, refused: 0, side_by_side: 0, joined: 0, wary: HashSet::new(), restarts: 0 }
+        Planner { program, asks: Asks::default(), limits, constants: HashMap::new(), kept: HashMap::new(), placed: vec![], used: vec![], questions: HashMap::new(), others: HashMap::new(), plans: HashMap::new(), written: Written::default(), cuts: HashMap::new(), found: HashMap::new(), runs: 0, codes: vec![], ranks: HashMap::new(), ranks_of_kernels: HashMap::new(), is_always_large: false, is_large_now: false, smallest: HashMap::new(), is_cut: false, at_once: PIECES.len(), is_wrong: false, refused: 0, side_by_side: 0, joined: 0, wary: HashSet::new(), restarts: 0 }
     }
     pub fn asks(&self) -> Asks {
         self.asks.clone()

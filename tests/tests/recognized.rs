@@ -479,7 +479,7 @@ fn the_same_maths_at_another_place_get_their_own_tables() {
     for (value, along) in values.iter().chain(&values) {
         let wanted = || vec![Wanted { value: *value, along, has_any_order: false }];
         let alone = all_places(&mut Search::new(&program, wanted(), &rules, reach), &kernel, &program);
-        assert!(!alone.is_empty() && all_places(searches.of(wanted()), &kernel, &program) == alone, "the value {value:?} does not get its own places");
+        assert!(!alone.is_empty() && all_places(searches.of(wanted()).1, &kernel, &program) == alone, "the value {value:?} does not get its own places");
     }
     // With other tables, the maths are the same. One table read twice, a turned table, a turned result and a sum of four terms in place
     // of three are other maths.

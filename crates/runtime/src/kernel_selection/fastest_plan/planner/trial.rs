@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 use crate::kernel_selection::basic_operations::parts::{self, Origin, Origins, Store, To};
+use crate::kernel_selection::basic_operations::rewrite::{Changed, Pieces};
 use trognon_user_program::{Id, Set};
 
 /// A part with these sizes and this number of threads: always the same work.
@@ -25,6 +26,27 @@ enum Time {
     Is(f64),
     Over(f64),
 }
+
+/// The seconds as whole nanoseconds, which is how the clock gives them. Their sum does not depend on the order.
+fn nanoseconds(time: f64) -> i64 {
+    (time * 1e9).round() as i64
+}
+fn seconds(time: i64) -> f64 {
+    time as f64 / 1e9
+}
+
+/// The plan that the next tries change a little.
+struct Near {
+    ways: HashMap<Id, Origin>,
+    pieces: Pieces,
+    /// The addresses of its items, and how many pieces ask for each size that only the hardware can say.
+    items: HashSet<usize>,
+    asked: HashMap<Made, usize>,
+    nanoseconds: i64,
+}
+
+/// The seconds of a try, when it is not given up, and the addresses of its items.
+type Total = (Option<f64>, HashSet<usize>);
 
 /// The trials with some sizes.
 #[derive(Default)]
@@ -38,6 +60,7 @@ struct Try {
     asked: HashMap<Made, f64>,
     /// The fastest settings of each kernel, or 0 when none serves.
     settings: HashMap<usize, u32>,
+    near: Option<Near>,
 }
 
 impl Try {
@@ -335,6 +358,57 @@ impl Planner {
         };
         all.into_iter().filter(|x| *x != now).map(with).collect()
     }
+    /// The same change everywhere else where the program asks the same questions, and every value that changes with it. Which
+    /// values stand together in another layer is a guess from their order, so only the time of this plan says whether it serves.
+    fn everywhere(&self, before: &Ways, after: &Ways, values: &[usize], settings: &HashMap<usize, u32>) -> Option<(Ways, Vec<usize>)> {
+        let mut alike: HashMap<&Vec<usize>, Vec<usize>> = HashMap::new();
+        for (k, (id, _)) in before.iter().enumerate() {
+            if let Some(questions) = self.questions.get(id) {
+                alike.entry(questions).or_default().push(k);
+            }
+        }
+        let like = |k: usize| alike.get(self.questions.get(&before[k].0)?);
+        // The same origin, for another value.
+        let there = |k: usize, origin: Origin| {
+            let Origin::Kernel { rank, to, .. } = origin else { return Some(origin) };
+            let is_whole = |x: usize| matches!(self.placed[x].gives, Made::Whole(_));
+            let is_same = |x: &usize| self.placed[*x].gives.value() == Some(before[k].0) && self.used[*x].answer == self.used[rank].answer && is_whole(*x) == is_whole(rank);
+            let rank = (0..self.placed.len()).find(is_same)?;
+            Some(Origin::Kernel { rank, setting: settings.get(&rank).copied().filter(|x| *x > 0)?, to })
+        };
+        let first = like(values[0])?;
+        let here = first.iter().position(|x| *x == values[0])?;
+        let (mut ways, mut all) = (after.clone(), values.to_vec());
+        for other in (0..first.len()).filter(|x| *x != here) {
+            let mut moved = vec![];
+            for &k in values {
+                let Some(like) = like(k).filter(|x| x.len() % first.len() == 0) else { break };
+                let (Some(rank), each) = (like.iter().position(|x| *x == k), like.len() / first.len()) else { break };
+                let Some(&to) = (rank + other * each).checked_sub(here * each).and_then(|x| like.get(x)) else { break };
+                match there(to, after[k].1) {
+                    Some(origin) if there(to, before[k].1) == Some(before[to].1) && !all.contains(&to) => moved.push((to, origin)),
+                    _ => break,
+                }
+            }
+            if moved.len() == values.len() {
+                moved.iter().for_each(|x| ways[x.0].1 = x.1);
+                all.extend(moved.iter().map(|x| x.0));
+            }
+        }
+        (all.len() > values.len()).then_some((ways, all))
+    }
+    /// This faster plan, or the one that makes the same change everywhere when it is faster still.
+    async fn replay(&mut self, now: &Ways, found: Better, x: &mut Try, all: &[Made], most: &mut u64) -> Result<Better, Stop> {
+        if let Some((ways, values)) = self.everywhere(now, &found.0, &found.3, &x.settings)
+            && let Some((Some(time), items)) = self.total(all, &ways, x, found.1).await?
+            && time < found.1
+            && let Ok(mut plan) = self.plan(all, &ways)
+            && self.fits(&mut plan, x, all, most).await?
+        {
+            return Ok((ways, time, items, values));
+        }
+        Ok(found)
+    }
     fn is_small(&self, ways: &Ways, values: &[usize], settings: &HashMap<usize, u32>) -> bool {
         is_small(&values.iter().map(|&k| self.others(ways, k, settings).len()).collect::<Vec<_>>())
     }
@@ -385,6 +459,7 @@ impl Planner {
         {
             (now, best, items) = (near, time, new);
         }
+        self.stay_near(&now, x, all).await?;
         // The items that change with each value. Two values that change the same one have to be judged together.
         let mut changed: Vec<HashSet<usize>> = vec![HashSet::new(); now.len()];
         // Those that would be faster with more memory. Any other one can make room for them.
@@ -403,9 +478,12 @@ impl Planner {
                     }
                     // A value can also count only inside of what another one would change, so all of them are tried once more.
                     (judged, is_whole) = (HashSet::new(), true);
+                    self.stay_near(&now, x, all).await?;
                     continue;
                 };
                 is_whole = false;
+                let (ways, time, new, pair) = self.replay(&now, (ways, time, new, pair), x, all, most).await?;
+                self.stay_near(&ways, x, all).await?;
                 forget(&mut judged, &changed, &items, &new, &pair);
                 waiting.extend((0..now.len()).filter(|i| !pair.contains(i) && pair.iter().any(|&k| !changed[*i].is_disjoint(&changed[k]))));
                 (now, best, items) = (ways, time, new);
@@ -428,9 +506,14 @@ impl Planner {
             changed[k] = touched.unwrap_or_else(|| std::mem::take(&mut changed[k]));
             let Some((ways, time, new)) = better else { continue };
             is_whole &= judged.is_empty();
-            forget(&mut judged, &changed, &items, &new, &[k]);
+            let (ways, time, new, values) = self.replay(&now, (ways, time, new, vec![k]), x, all, most).await?;
+            self.stay_near(&ways, x, all).await?;
+            forget(&mut judged, &changed, &items, &new, &values);
             (now, best, items) = (ways, time, new);
-            waiting.extend((0..now.len()).filter(|&i| i != k && !waiting.contains(&i) && !changed[i].is_disjoint(&changed[k])).collect::<Vec<_>>());
+            // What the others became by following this value was not tried against their other ways.
+            let is_touched = |i: &usize| *i != k && (values.contains(i) || values.iter().any(|&k| !changed[*i].is_disjoint(&changed[k])));
+            let more: Vec<usize> = (0..now.len()).filter(|i| !waiting.contains(i)).filter(is_touched).collect();
+            waiting.extend(more);
         }
         Ok(Some(now))
     }
@@ -568,6 +651,7 @@ impl Planner {
             }
             let Some((_, k, faster)) = next else { break };
             ways = faster;
+            self.stay_near(&ways, x, all).await?;
             let Some((Some(found), new)) = self.total(all, &ways, x, f64::INFINITY).await? else { break };
             known.retain(|_, x| items.symmetric_difference(&new).all(|item| !x.1.contains(item)));
             (time, items) = (found, new);
@@ -615,38 +699,112 @@ impl Planner {
     }
     /// The seconds that a plan takes, when it is at most `most`, and the addresses of its items. None when it cannot be
     /// prepared.
-    async fn total(&mut self, all: &[Made], ways: &Ways, x: &mut Try, most: f64) -> Result<Option<(Option<f64>, HashSet<usize>)>, Stop> {
+    async fn total(&mut self, all: &[Made], ways: &Ways, x: &mut Try, most: f64) -> Result<Option<Total>, Stop> {
+        if let Some(near) = x.near.take() {
+            let found = self.total_near(&near, ways, x, most).await;
+            x.near = Some(near);
+            if let Some(found) = found? {
+                debug_assert!(self.write(all, ways).is_ok_and(|x| x.0.iter().map(Item::address).collect::<HashSet<_>>() == found.1), "the parts that changed do not make the whole plan");
+                return Ok(Some(found));
+            }
+        }
+        self.total_of_all(all, ways, x, most).await
+    }
+    /// Makes the next tries start from these ways, whose parts are all measured.
+    async fn stay_near(&mut self, ways: &Ways, x: &mut Try, all: &[Made]) -> Result<(), Stop> {
+        x.near = None;
+        let Some((Some(time), items)) = self.total_of_all(all, ways, x, f64::INFINITY).await? else { return Ok(()) };
+        let ways: HashMap<Id, Origin> = ways.iter().copied().collect();
+        let origins = Origins { chosen: &|id| ways.get(&id).copied(), placed: &self.placed, ..Origins::FIRST };
+        let pieces = Pieces::new(all, Parts::new(&self.program, all, origins, &mut self.written)?);
+        let mut asked = HashMap::new();
+        pieces.all().flat_map(|piece| self.asked_by_piece(&piece)).for_each(|made| *asked.entry(made).or_default() += 1);
+        x.near = Some(Near { ways, pieces, items, asked, nanoseconds: nanoseconds(time) });
+        Ok(())
+    }
+    fn asked_by_piece(&self, piece: &Changed) -> Vec<Made> {
+        self.sizes_of(piece.item.as_slice(), piece.makes.iter()).1
+    }
+    /// The same as [`Planner::total`], from the parts that change alone. None when they do not say it.
+    async fn total_near(&mut self, near: &Near, ways: &Ways, x: &mut Try, most: f64) -> Result<Option<Total>, Stop> {
+        let changed: HashMap<Id, Origin> = ways.iter().filter(|x| near.ways.get(&x.0) != Some(&x.1)).copied().collect();
+        if ways.len() != near.ways.len() {
+            return Ok(None);
+        }
+        let values: Vec<Id> = changed.keys().copied().collect();
+        let origins = Origins { chosen: &|id| changed.get(&id).or_else(|| near.ways.get(&id)).copied(), placed: &self.placed, ..Origins::FIRST };
+        let Some(change) = near.pieces.changed(&self.program, &values, origins, &mut self.written) else { return Ok(None) };
+        let (mut time, mut addresses, mut asked) = (near.nanoseconds, near.items.clone(), near.asked.clone());
+        for piece in &change.gone {
+            if let Some(item) = &piece.item {
+                addresses.remove(&item.address());
+                time -= nanoseconds(x.items[&item.address()]);
+            }
+            self.asked_by_piece(piece).iter().for_each(|made| *asked.get_mut(made).expect("this piece asked for it") -= 1);
+        }
+        change.new.iter().flat_map(|piece| self.asked_by_piece(piece)).for_each(|made| *asked.entry(made).or_default() += 1);
+        let items: Vec<Item> = change.new.into_iter().filter_map(|x| x.item).collect();
+        addresses.extend(items.iter().map(Item::address));
+        let needed: Vec<Made> = asked.iter().filter(|x| *x.1 > 0).map(|x| x.0.clone()).collect();
+        match self.asked_for(&needed, &items, x).await {
+            Ok(()) => {}
+            Err(Stop::Hardware(failure)) => return Err(Stop::Hardware(failure)),
+            Err(_) => return Ok(None),
+        }
+        for (made, count) in &asked {
+            match (near.asked.contains_key(made), *count > 0) {
+                (true, false) => time -= nanoseconds(x.asked[made]),
+                (false, true) => {
+                    let Some(found) = self.time_to_ask(made, x).await? else { return Ok(None) };
+                    time += nanoseconds(found);
+                }
+                _ => {}
+            }
+        }
+        Ok(self.with_items(&items, time, x, most).await?.map(|time| (time, addresses)))
+    }
+    /// The seconds to calculate a size that only the hardware can say.
+    async fn time_to_ask(&mut self, asked: &Made, x: &mut Try) -> Result<Option<f64>, Stop> {
+        if let Some(time) = x.asked.get(asked) {
+            return Ok(Some(*time));
+        }
+        let Some((Some(found), _)) = Box::pin(self.total_of_all(std::slice::from_ref(asked), &vec![], x, f64::INFINITY)).await? else { return Ok(None) };
+        x.asked.insert(asked.clone(), found);
+        Ok(Some(found))
+    }
+    /// The seconds of these items after this time, when it is at most `most`. None when one of them cannot be prepared.
+    async fn with_items(&mut self, items: &[Item], mut time: i64, x: &mut Try, most: f64) -> Result<Option<Option<f64>>, Stop> {
+        let (known, new): (Vec<&Item>, Vec<&Item>) = items.iter().partition(|item| x.items.contains_key(&item.address()));
+        time += known.iter().map(|item| nanoseconds(x.items[&item.address()])).sum::<i64>();
+        let new: Vec<Item> = new.into_iter().cloned().collect();
+        for (item, work) in new.iter().zip(&mut self.ready(&new).all) {
+            let found = match Box::pin(self.time_of(std::slice::from_mut(work), x, most - seconds(time))).await {
+                Err(Stop::Hardware(Failure::Lacks(_) | Failure::Refused)) => return Ok(None),
+                found => found?,
+            };
+            let Some(found) = found else { return Ok(Some(None)) };
+            x.items.insert(item.address(), found);
+            time += nanoseconds(found);
+        }
+        Ok(Some(Some(seconds(time)).filter(|x| *x <= most)))
+    }
+    /// The same as [`Planner::total`], with the whole plan written.
+    async fn total_of_all(&mut self, all: &[Made], ways: &Ways, x: &mut Try, most: f64) -> Result<Option<Total>, Stop> {
         let Ok((items, made, _)) = self.write(all, ways) else { return Ok(None) };
         let addresses = items.iter().map(Item::address).collect();
-        let new: Vec<Item> = items.iter().filter(|item| !x.items.contains_key(&item.address())).cloned().collect();
         let (_, asked) = self.sizes_of(&items, made.keys());
         match self.asked_for(&asked, &items, x).await {
             Ok(()) => {}
             Err(Stop::Hardware(failure)) => return Err(Stop::Hardware(failure)),
             Err(_) => return Ok(None),
         }
-        let mut time: f64 = items.iter().filter_map(|item| x.items.get(&item.address())).sum();
+        let mut time = 0;
         // Each run asks the hardware again for the sizes that only it can calculate.
-        for asked in asked {
-            time += match x.asked.get(&asked) {
-                Some(time) => *time,
-                None => {
-                    let Some((Some(found), _)) = Box::pin(self.total(std::slice::from_ref(&asked), &vec![], x, f64::INFINITY)).await? else { return Ok(None) };
-                    x.asked.insert(asked, found);
-                    found
-                }
-            };
+        for asked in &asked {
+            let Some(found) = self.time_to_ask(asked, x).await? else { return Ok(None) };
+            time += nanoseconds(found);
         }
-        for (item, work) in new.iter().zip(&mut self.ready(&new).all) {
-            let found = match Box::pin(self.time_of(std::slice::from_mut(work), x, most - time)).await {
-                Err(Stop::Hardware(Failure::Lacks(_) | Failure::Refused)) => return Ok(None),
-                found => found?,
-            };
-            let Some(found) = found else { return Ok(Some((None, addresses))) };
-            x.items.insert(item.address(), found);
-            time += found;
-        }
-        Ok(Some(((time <= most).then_some(time), addresses)))
+        Ok(self.with_items(&items, time, x, most).await?.map(|time| (time, addresses)))
     }
 
     /// The seconds that this work takes. None when it takes more than `most`, or when a part has no room.

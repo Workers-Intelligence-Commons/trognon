@@ -90,23 +90,29 @@ pub struct Searches<'a> {
     rules: &'a [Rule],
     reach: Reach,
     questions: Questions,
-    known: HashMap<Question, Search<'a>>,
+    /// The search of each question, with its rank among them.
+    known: HashMap<Question, (usize, Search<'a>)>,
 }
 impl<'a> Searches<'a> {
     /// `reach` is that of the guides.
     pub fn new(program: &'a Program, rules: &'a [Rule], reach: Reach) -> Searches<'a> {
         Searches { program, rules, reach, questions: Questions::default(), known: HashMap::new() }
     }
-    /// The search for these values, which stands at their place.
-    pub fn of(&mut self, wanted: Vec<Wanted<'a>>) -> &mut Search<'a> {
+    /// The search for these values, which stands at their place, and the rank of their question. Values with the same maths ask the
+    /// same question.
+    pub fn of(&mut self, wanted: Vec<Wanted<'a>>) -> (usize, &mut Search<'a>) {
         let (written, asked) = Written::new(self.program, wanted, self.reach, &mut self.questions);
+        let next = self.known.len();
         match self.known.entry(asked.question.clone()) {
             Entry::Occupied(there) => {
-                let search = there.into_mut();
+                let (rank, search) = there.into_mut();
                 search.here = search.at(written, asked);
-                search
+                (*rank, search)
             }
-            Entry::Vacant(new) => new.insert(Search::first(written, asked, self.rules)),
+            Entry::Vacant(new) => {
+                let (rank, search) = new.insert((next, Search::first(written, asked, self.rules)));
+                (*rank, search)
+            }
         }
     }
     /// How many different questions were asked.
